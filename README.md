@@ -99,6 +99,8 @@ session before continuing it.
 - Executables are located on PATH and in common Homebrew, local and fnm
   directories. Use `CODEX_BINARY` or `CLAUDE_BINARY` for an explicit executable.
   Absolute `CODEX_HOME` and `CLAUDE_CONFIG_DIR` paths override default discovery.
+  Leave `CLAUDE_CONFIG_DIR` unset for the standard Claude Code login. On macOS,
+  setting it explicitly can select separate credentials even for `~/.claude`.
   The terminal commands in Settings apply to external terminal launches.
 - Session discovery and search read local history. Optional semantic search
   downloads a model and runs locally. App settings and snoozes live in

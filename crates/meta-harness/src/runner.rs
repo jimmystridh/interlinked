@@ -3,6 +3,7 @@
 mod approvals;
 pub use approvals::{Approval, Prompt, Reply};
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -251,6 +252,15 @@ async fn codex(req: Request, ui: &Channel) -> Result<()> {
 
 async fn claude(req: Request, ui: &Channel) -> Result<()> {
     let approvals = ui.clone();
+    let mut env = HashMap::from([("PATH".into(), req.path.to_string_lossy().into_owned())]);
+    // On macOS, even an explicit ~/.claude selects a separate Claude Code login.
+    // Leave the default profile's environment exactly as the app inherited it.
+    if dirs::home_dir().is_none_or(|home| req.home != home.join(".claude")) {
+        env.insert(
+            "CLAUDE_CONFIG_DIR".into(),
+            req.home.to_string_lossy().into_owned(),
+        );
+    }
     let options = ClaudeAgentOptions {
         cli_path: Some(req.binary),
         cwd: Some(req.cwd.into()),
@@ -267,14 +277,7 @@ async fn claude(req: Request, ui: &Channel) -> Result<()> {
             SettingSource::Project,
             SettingSource::Local,
         ]),
-        env: [
-            ("PATH".into(), req.path.to_string_lossy().into_owned()),
-            (
-                "CLAUDE_CONFIG_DIR".into(),
-                req.home.to_string_lossy().into_owned(),
-            ),
-        ]
-        .into(),
+        env,
         ..Default::default()
     }
     .with_can_use_tool(move |tool, input, _| {
@@ -485,6 +488,25 @@ mod tests {
         let (_, messages) = exercise(Harness::Codex, true).await;
         assert!(messages.iter().any(|m| m["method"] == "turn/interrupt"));
         assert!(!messages.iter().any(|m| m["result"]["decision"] == "accept"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn claude_default_profile_preserves_the_inherited_login_environment() {
+        let (dir, mut req) = fixture(Harness::Claude);
+        req.home = dirs::home_dir().unwrap().join(".claude");
+        let (channel, _stop) = Channel::new(|update| {
+            if let Update::Approval(question) = update {
+                question.answer.send(Reply::Decline).unwrap();
+            }
+        });
+        timeout(Duration::from_secs(10), claude(req, &channel))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("home")).unwrap(),
+            std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_else(|_| "<unset>".into())
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

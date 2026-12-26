@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 printf '%s\n' "$@" > args
-printf '%s' "$CLAUDE_CONFIG_DIR" > home
+printf '%s' "${CLAUDE_CONFIG_DIR-<unset>}" > home
 while IFS= read -r line; do
     printf '%s\n' "$line" >> requests
     case "$line" in
