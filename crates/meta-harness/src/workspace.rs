@@ -190,6 +190,7 @@ impl Record {
 pub enum Panel {
     Goal(crate::goal::Editor),
     Activity,
+    Voice,
     Usage,
     Mcp(Box<crate::mcp::Manager>),
     Remote,
@@ -516,6 +517,9 @@ impl App {
         }
         for (key, native, mut r) in ready {
             r.start = None;
+            if let Some(recording) = self.voice.recording.as_mut().filter(|r| r.key == key) {
+                recording.key = native.clone();
+            }
             if let Some(choice) = &r.choice {
                 if let Err(e) = self
                     .models

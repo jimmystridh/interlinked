@@ -15,6 +15,7 @@ mod labeling;
 mod links;
 mod mcp;
 mod models;
+mod native;
 mod providers;
 mod remote;
 mod runner;
@@ -80,6 +81,7 @@ pub fn demo_app(background: bool) -> App {
 
 fn setup(s: &mut App, waker: rune::Waker) {
     s.workers.set_waker(waker);
+    s.setup_native();
     s.start_remote(false);
 }
 
@@ -105,6 +107,7 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
     let command = shortcuts::command_for(event);
     if s.panel.is_some() {
         if event.key == Key::Escape {
+            s.stop_voice(true);
             s.panel = None;
             return true;
         }
@@ -173,6 +176,7 @@ fn main() {
     rune::App::new(spec(init))
         .chrome(chrome)
         .keep_running()
+        .on_ready(native::ready)
         .on_close_request(service::close)
         .run();
 }

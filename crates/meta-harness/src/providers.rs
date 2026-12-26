@@ -194,7 +194,10 @@ impl App {
         self.work.flush()?;
         self.providers.save(Profiles { chosen: id, saved })?;
         let waker = self.workers.waker();
+        self.stop_voice(true);
+        self.silence();
         *self = App::new(HistoryRoots::discover(), None, None, true);
+        self.setup_native();
         if let Some(w) = waker {
             self.workers.set_waker(w);
             self.start_remote(false);

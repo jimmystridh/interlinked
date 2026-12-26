@@ -68,6 +68,7 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
     };
     let (heading, contents) = match panel {
         Panel::New { path, harness } => ("New session", new_session(s, k, path, *harness)),
+        Panel::Voice => ("Voice", activity::voice(s, k)),
         Panel::Activity => ("Activity", activity::overview(s, k)),
         Panel::Usage => ("Usage dashboard", activity::usage(s, k)),
         Panel::Goal(edit) => ("Session goal", activity::goal(s, k, edit)),
@@ -127,7 +128,10 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         .fit()
         .open(true)
         .body_padded(false)
-        .on_close(|s: &mut App| s.panel = None)
+        .on_close(|s: &mut App| {
+            s.stop_voice(true);
+            s.panel = None;
+        })
         .child(
             col()
                 .w_full()

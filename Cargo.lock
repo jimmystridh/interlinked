@@ -2845,6 +2845,7 @@ dependencies = [
  "agent-history-lib",
  "anyhow",
  "axum",
+ "cc",
  "chrono",
  "claude-agents-sdk",
  "codex-sdk-rs",

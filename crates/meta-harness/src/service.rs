@@ -9,12 +9,21 @@ const SECTION: &str = "service";
 #[derive(Default)]
 pub struct Service {
     pub background: bool,
+    pub alerts: bool,
+    pub requesting: bool,
+    pub profile: u64,
 }
 
 impl Service {
     pub fn load(settings: &Settings) -> Self {
         let values = settings.section(SECTION);
         Self {
+            profile: crate::native::id(),
+            requesting: false,
+            alerts: values
+                .get("alerts")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
             background: values
                 .get("background")
                 .and_then(|v| v.as_bool())
@@ -41,6 +50,8 @@ impl App {
 }
 
 pub fn close(s: &mut App, tx: &mut Tx) -> rune::CloseResponse {
+    s.stop_voice(true);
+    s.silence();
     if !s.service.background || s.demo.is_some() {
         tx.quit();
     } else if s.scope == SessionScope::Archive {

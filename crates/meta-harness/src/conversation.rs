@@ -562,6 +562,7 @@ impl App {
                     return false;
                 }
                 composer.approvals.push_back(approval);
+                self.notify_session(&key, "Approval needed");
                 self.set_snooze(&key, None);
                 if self.selected.as_ref() != Some(&key) {
                     self.toast(
@@ -585,7 +586,8 @@ impl App {
                         "Steering unconfirmed. Check the transcript before sending again.".into(),
                     );
                 }
-                if std::mem::take(&mut composer.goal_turn) {
+                let goal_turn = std::mem::take(&mut composer.goal_turn);
+                if goal_turn {
                     if let Some(goal) = composer.record.goal.as_mut() {
                         let reply = composer
                             .preview
@@ -624,12 +626,31 @@ impl App {
                 {
                     composer.record.linking = None;
                 }
+                let alert = if stopped {
+                    None
+                } else if result.is_err() {
+                    Some("Turn failed")
+                } else if goal_turn {
+                    use crate::goal::Status;
+                    match composer.record.goal.as_ref().map(|g| g.status) {
+                        Some(Status::Active) => None,
+                        Some(Status::Blocked) => Some("Goal needs input"),
+                        Some(Status::Limit) => Some("Goal budget reached"),
+                        Some(Status::Complete) => Some("Goal complete"),
+                        _ => Some("Goal paused"),
+                    }
+                } else {
+                    composer.record.queue.is_empty().then_some("Turn complete")
+                };
                 if result.is_ok() && !stopped {
                     self.accept_session(&key);
                 } else if let Some(error) = result.err().filter(|_| !stopped) {
                     composer.error = Some(error.clone());
                     self.set_snooze(&key, None);
                     self.toast("Couldn't continue session", Some(error), true);
+                }
+                if let Some(title) = alert {
+                    self.notify_session(&key, title);
                 }
                 self.save_draft(&key);
                 self.check_blocker(&key);

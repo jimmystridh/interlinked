@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Meta Harness
 
+- Enable macOS alerts, dictate a draft or listen to the latest reply.
 - Track goals and usage in Activity and keep working after closing the window.
 - Show project images, bar charts and linear diagrams in live and saved replies.
 - Start and resume Antigravity sessions with model choice, tool approvals and handoffs.

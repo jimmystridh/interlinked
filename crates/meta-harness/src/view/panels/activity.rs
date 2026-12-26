@@ -17,11 +17,13 @@ pub fn overview(s: &App, k: &'static Kit) -> El {
         .child(line()
             .child(submit(k,"Usage dashboard",App::show_dashboard))
             .child(action(k,"Session goal",|s|s.edit_goal("")))
+            .child(action(k,"Voice",App::show_voice))
         )
         .child(card(k)
             .child(line().justify_between()
                 .child(title(k,"Keep working when the window closes"))
                 .child(action(k,if s.service.background {"Turn off"} else {"Turn on"}, App::toggle_background)))
+            .child(line().justify_between().child(title(k,"Mac notifications")).child(action(k,if s.service.requesting {"Waiting…"} else if s.service.alerts {"Disable alerts"} else {"Enable alerts"}, App::toggle_alerts)))
             .child(note(k,"Turns, queues, goals and T3 Remote stay active while your Mac is awake. Reopen from the Dock. Quit with ⌘Q to stop.")));
     let mut jobs = s
         .composers
@@ -232,4 +234,31 @@ pub fn usage(s: &App, k: &'static Kit) -> El {
         body = body.child(note(k, "Showing the 30 largest groups."))
     }
     body
+}
+
+pub fn voice(s: &App, k: &'static Kit) -> El {
+    let mut body = col().w_full().gap(12.);
+    if let Some(error) = &s.voice.error {
+        body = body.child(note(k, error));
+    }
+    if let Some(r) = &s.voice.recording {
+        return body
+            .child(
+                card(k)
+                    .child(title(k, &r.status))
+                    .child(note(k, &r.partial)),
+            )
+            .child(
+                line()
+                    .justify_between()
+                    .child(action(k, "Cancel", |s| s.stop_voice(true)))
+                    .child(submit(k, "Finish dictation", |s| s.stop_voice(false))),
+            );
+    }
+    body.child(card(k).child(title(k,"Dictate a draft"))
+        .child(note(k,"Speak for up to one minute, then review the draft before sending. Speech recognition runs on this Mac when available. Otherwise Apple may process the audio."))
+        .child(line().child(submit(k,"Dictate",App::dictate))))
+        .child(card(k).child(title(k,"Latest assistant reply"))
+            .child(line().child(action(k,"Read aloud",App::read_aloud))
+                .child(action(k,"Stop reading",|s|s.silence()))))
 }

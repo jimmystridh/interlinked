@@ -143,6 +143,7 @@ mod scenes_match_their_goldens {
     scene!(models, "models");
     scene!(visual_reply, "visual-reply");
     scene!(goal, "goal");
+    scene!(voice, "voice");
     scene!(activity, "activity");
     scene!(usage, "usage");
     scene!(handoff, "handoff");

@@ -44,6 +44,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSLocalNetworkUsageDescription</key><string>Connect a paired T3 Code device to Meta Harness over Tailscale.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Record a spoken draft when you choose Dictate.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Transcribe your spoken draft so you can review it before sending.</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
 </dict>

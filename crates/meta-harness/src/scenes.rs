@@ -72,6 +72,10 @@ pub const SCENES: &[Scene] = &[
         open(s, "Fix flaky webhook");
         s.edit_goal("Stabilize webhook delivery and verify the retry tests");
     }),
+    ("voice", |s| {
+        open(s, "Fix flaky webhook");
+        s.show_voice();
+    }),
     ("activity", |s| {
         open(s, "Fix flaky webhook");
         s.service.background = true;

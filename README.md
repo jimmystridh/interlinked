@@ -179,6 +179,21 @@ the service. It runs inside the app and does not start at login.
   include *whole sessions* by last activity. Missing counts are excluded.
   Use **Refresh** to rescan or **/accounts** for current provider limits.
 
+## Notifications and voice
+
+Use **Activity → Enable alerts** in the bundled Mac app to request permission
+for notifications about approvals, completed queues, failures, goal status
+and snooze reminders. Banners include the session title. Click to return to
+the app. Disable alerts in Activity.
+
+Open **Activity → Voice** or type **/voice**. Choose **Dictate** to request
+microphone and speech recognition access. Speech recognition uses the
+current locale and runs on device when supported. Otherwise Apple may
+process the audio. Choose **Finish dictation** or wait up to one minute.
+Review the text in the original draft and press Return to send. Cancel
+discards the recording. **Read aloud** speaks the latest reply, up to 20,000
+characters. Demo mode never uses these system services.
+
 ## Visual replies
 
 Use **/visual** with a question to ask for a chart or a diagram. Live replies

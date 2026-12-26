@@ -149,6 +149,14 @@ impl App {
         if self.snoozes.next_wake().is_none_or(|ms| ms > now) {
             return false;
         }
+        if self.service.alerts {
+            for entry in self.catalog.entries() {
+                let key = entry.key();
+                if self.snoozes.until(&key).is_some_and(|ms| ms <= now) {
+                    self.notify_session(&key, "Snooze ended");
+                }
+            }
+        }
         self.snoozes
             .deadlines
             .retain(|_, ms| ms.as_i64().is_some_and(|ms| ms > now));
