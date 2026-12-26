@@ -403,12 +403,17 @@ mod tests {
             preview.reply = "![Sample](sample.png)".into();
             s.composers.get_mut(&open.key).unwrap().preview = Some(preview);
         });
+        // The first frame starts the image worker and can include cold font loading.
+        rt.frame(1. / 60.);
         let until = std::time::Instant::now() + std::time::Duration::from_secs(8);
         while rt.presented("reply-picture").is_none() {
-            rt.frame(1. / 60.);
             rt.update(|s, _| {
                 s.drain();
             });
+            rt.frame(1. / 60.);
+            if rt.presented("reply-picture").is_some() {
+                break;
+            }
             assert!(std::time::Instant::now() < until, "image did not render");
             std::thread::sleep(std::time::Duration::from_millis(15));
         }
