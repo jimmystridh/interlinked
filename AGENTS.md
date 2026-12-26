@@ -73,6 +73,7 @@ crates/meta-harness/src/
   shortcuts.rs  The one keyboard-shortcut table (keys, menu hints, tooltips, ? sheet)
   labeling.rs semantic.rs links.rs scenes.rs view/
 crates/meta-harness-host/src/
+  main.rs protocol.rs   SSH helper and versioned stdio messages
   runner.rs runner/ Shared Codex app-server, Claude Code SDK and Antigravity ACP workers
   catalog.rs models.rs workspace.rs  Session keys and portable turn settings
   mcp.rs providers.rs handoff.rs     Shared provider and context handling

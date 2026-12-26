@@ -62,7 +62,11 @@ impl Channel {
         )
     }
 
-    async fn stopped(&self) {
+    pub fn send(&self, update: Update) {
+        (self.emit)(update);
+    }
+
+    pub async fn stopped(&self) {
         let _ = self.stop.clone().wait_for(|stop| *stop).await;
     }
 
@@ -107,7 +111,7 @@ pub fn executable(harness: Harness) -> Result<(PathBuf, OsString)> {
     dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
     let path = std::env::join_paths(dirs)?;
     let name = std::env::var_os(variable).unwrap_or_else(|| binary.into());
-    let exe = which::which_in(name, Some(&path), "/")
+    let exe = which::which_in(name, Some(&path), std::env::current_dir()?)
         .with_context(|| format!("Install {binary} or set {variable} to its executable path"))?;
     Ok((exe, path))
 }

@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 
 use super::{Channel, Update};
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Prompt {
     Once,
     Command,
@@ -20,7 +20,7 @@ pub enum Prompt {
     Url,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Reply {
     #[default]
     Decline,
@@ -46,7 +46,7 @@ impl Drop for Withdraw<'_> {
 }
 
 impl Channel {
-    pub(super) async fn ask(&self, prompt: Prompt, title: String, detail: String) -> Reply {
+    pub async fn ask(&self, prompt: Prompt, title: String, detail: String) -> Reply {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let (answer, response) = oneshot::channel();

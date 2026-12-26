@@ -13,6 +13,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  host:
+    name: Remote host on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: linux-x86_64
+            binary: meta-harness-host
+          - os: windows-latest
+            artifact: windows-x86_64
+            binary: meta-harness-host.exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - run: cargo test --locked -p meta-harness-host
+      - run: cargo build --locked --release -p meta-harness-host
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meta-harness-host-${{ matrix.artifact }}
+          path: target/release/${{ matrix.binary }}
+          if-no-files-found: error
+
   desktop:
     name: Test and bundle on macOS
     runs-on: macos-latest
