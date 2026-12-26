@@ -147,6 +147,7 @@ impl Row {
         let path = self.entry.meta.path.as_deref().unwrap_or_default();
         let title = self.entry.title.trim();
         json!({"id":self.id,"createdBy":"user","creationSource":"server","projectId":project_id(path),
+            "group":self.group,
             "title":if title.is_empty() {"Session"} else {title},"providerInstanceId":instance(self.choice.id.harness),
             "modelSelection":selection(&self.choice),"runtimeMode":mode(self.mode),"interactionMode":"default",
             "branch":null,"worktreePath":null,"activeProviderThreadId":null,"forkedFrom":null,
@@ -183,9 +184,14 @@ pub fn shell(run: Uuid, rows: Vec<Row>) -> Value {
     for row in rows {
         let thread = row.shell();
         let path = row.entry.meta.path.as_deref().unwrap_or_default();
-        projects.entry(path.to_owned()).or_insert_with(||{
-            let title = Path::new(path).file_name().and_then(|v|v.to_str()).unwrap_or(path).trim();
-            json!({"id":thread["projectId"],"title":crate::computers::project_title(path).unwrap_or_else(||title.to_owned()),"workspaceRoot":path.trim(),
+        projects.entry(path.to_owned()).or_insert_with(|| {
+            let title = match (&row.group, crate::computers::split(path)) {
+                (Some(group), Some((_, cwd))) => {
+                    format!("{} · {}", group.name, crate::computers::project_folder(cwd))
+                }
+                _ => Path::new(path).file_name().and_then(|v| v.to_str()).unwrap_or(path).to_owned(),
+            };
+            json!({"id":thread["projectId"],"title":title.trim(),"workspaceRoot":path.trim(),
                 "defaultModelSelection":null,"scripts":[],"createdAt":thread["createdAt"],"updatedAt":thread["updatedAt"]})
         });
         threads.push(thread);

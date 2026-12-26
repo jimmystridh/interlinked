@@ -50,13 +50,15 @@ pub fn split(path: &str) -> Option<(&str, &str)> {
 
 pub fn project_title(path: &str) -> Option<String> {
     let (destination, cwd) = split(path)?;
-    let name = cwd
-        .trim_end_matches(['/', '\\'])
+    Some(format!("{destination} · {}", project_folder(cwd)))
+}
+
+pub fn project_folder(cwd: &str) -> &str {
+    cwd.trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
         .next()
         .filter(|s| !s.is_empty())
-        .unwrap_or(cwd);
-    Some(format!("{destination} · {name}"))
+        .unwrap_or(cwd)
 }
 
 type Snapshot = (Arc<Transcript>, Option<Blocker>);
@@ -186,6 +188,15 @@ pub struct Computer {
 }
 
 impl Computer {
+    pub fn system_name(&self) -> &'static str {
+        match self.os.as_str() {
+            "linux" => "Linux",
+            "windows" => "Windows",
+            "macos" => "macOS",
+            _ => "Remote",
+        }
+    }
+
     fn new(host: Host) -> Self {
         Self {
             host,
@@ -290,6 +301,16 @@ impl Computers {
         for c in self.hosts.values().filter(|c| c.connected) {
             entries.extend(c.entries.iter().cloned());
         }
+    }
+
+    pub fn matches_computer(&self, entry: &Entry, needle: &str) -> bool {
+        let Some((destination, _)) = entry.meta.path.as_deref().and_then(split) else {
+            return false;
+        };
+        self.hosts.get(destination).is_some_and(|c| {
+            c.system_name().to_ascii_lowercase().contains(needle)
+                || destination.to_ascii_lowercase().contains(needle)
+        })
     }
 
     pub fn draft_id(&self, path: &str) -> String {
@@ -697,6 +718,27 @@ pub fn demo(s: &mut App) {
 mod tests {
     use super::*;
     use agent_history_lib::SessionOperation;
+
+    #[test]
+    fn search_finds_the_computer_even_when_the_session_title_omits_it() {
+        let mut s = crate::demo_app(false);
+        demo(&mut s);
+        let entry = s.computers.hosts["office-pc"].entries[0].clone();
+        s.catalog.get_mut_for_tests(&entry.key()).unwrap().title = "Invoicing tests".into();
+        s.open_palette();
+        for term in ["Windows", "office-pc"] {
+            s.palette.as_mut().unwrap().edit.text = term.into();
+            s.update_palette();
+            assert!(s
+                .palette
+                .as_ref()
+                .unwrap()
+                .hits
+                .iter()
+                .any(|hit| hit.key == entry.key()));
+        }
+    }
+
     #[test]
     fn host_keys_isolate_identical_native_ids_and_paths_survive_round_trips() {
         let mut s = crate::demo_app(false);

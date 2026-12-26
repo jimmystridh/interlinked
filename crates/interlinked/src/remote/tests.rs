@@ -356,6 +356,7 @@ fn t3_client_interop() {
     let path = std::env::var("T3_CONTRACTS").expect("path to T3 Code packages/contracts");
     let mut app = fixture();
     crate::computers::demo(&mut app);
+    app.share_computer("dev-linux");
     let external = app
         .catalog
         .entries()

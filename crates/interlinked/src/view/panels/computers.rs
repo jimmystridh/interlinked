@@ -49,12 +49,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         let status = if c.loading {
             "Connecting…".to_string()
         } else if c.connected {
-            let system = match c.os.as_str() {
-                "linux" => "Linux",
-                "windows" => "Windows",
-                "macos" => "macOS",
-                other => other,
-            };
+            let system = c.system_name();
             let count = c.count();
             format!(
                 "{system}  ·  {count} {}",

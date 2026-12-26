@@ -1355,7 +1355,8 @@ impl App {
                 let matches = needle.is_empty()
                     || snippet.is_some()
                     || entry.title.to_lowercase().contains(&needle)
-                    || entry.project.name().to_lowercase().contains(&needle);
+                    || entry.project.name().to_lowercase().contains(&needle)
+                    || self.computers.matches_computer(entry, &needle);
                 matches.then(|| PaletteHit {
                     key: entry.key(),
                     snippet,

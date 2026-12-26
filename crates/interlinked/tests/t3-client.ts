@@ -75,17 +75,64 @@ const external = shell.threads.find((t) => t.title.includes("Fix flaky webhook")
 assert(external);
 assert.equal(external.status, "running");
 assert.equal(external.activeRunId, null);
-assert(!shell.threads.some((t) => t.title.includes("Linux billing server")));
+assert.equal(external.group, null);
+const linux = shell.threads.find((t) => t.title === "Linux billing server");
 const thread = shell.threads.find((t) => t.title.includes("Windows invoicing tests"));
 assert(thread);
-
-assert(shell.projects.some((p) => p.id === thread.projectId && p.title.includes("office-pc")));
+assert(linux);
+assert.equal(linux.group.name, "Linux");
+assert.equal(thread.group.name, "Windows");
+assert.notEqual(linux.group.id, thread.group.id);
+assert.notEqual(linux.projectId, thread.projectId);
+for (const row of [linux, thread]) {
+  const project = shell.projects.find((p) => p.id === row.projectId);
+  assert.equal(project.title, row.group.name + " · billing");
+}
+const runtime = process.env.T3_CLIENT_RUNTIME;
+if (runtime) {
+  const { buildThreadListItems } = await import(
+    runtime + "/src/state/threadListLayout.ts"
+  );
+  const { toggleThreadGroupCollapse } = await import(
+    runtime + "/src/state/threadGroups.ts"
+  );
+  const { scopeThreadShell } = await import(runtime + "/src/state/models.ts");
+  const environmentId = descriptor.environmentId;
+  const copies = (row, count) =>
+    Array.from({ length: count }, (_, n) =>
+      scopeThreadShell(environmentId, {
+        ...row,
+        id: row.id + "-" + n,
+        title: "Check invoice " + n,
+      }),
+    );
+  const input = {
+    environmentId,
+    threads: [...copies(thread, 105), ...copies(linux, 4)],
+    searchQuery: "",
+    projectTitleByKey: new Map(
+      shell.projects.map((p) => [environmentId + ":" + p.id, p.title]),
+    ),
+    now: new Date().toISOString(),
+  };
+  const collapsed = buildThreadListItems({
+    ...input,
+    toggledGroupKeys: new Set(toggleThreadGroupCollapse([], "active", thread.group.id)),
+  });
+  assert.equal(collapsed.groupHeadings.length, 2);
+  for (const list of [collapsed, buildThreadListItems({ ...input, searchQuery: "linux" })]) {
+    assert.equal(list.items.length, 4);
+    assert(list.items.every((item) => item.thread.group.id === linux.group.id));
+  }
+  console.log("T3 group collapse and project search passed");
+}
 const detail = await decode(
   OrchestrationV2ThreadBoundedSnapshot,
   "/api/orchestration/threads/" + thread.id + "/bounded",
   { headers },
 );
 assert(detail.projection.visibleTurnItems.length > 0);
+assert.deepEqual(detail.projection.thread.group, thread.group);
 const { ticket } = await decode(
   AuthWebSocketTicketResult,
   "/api/auth/websocket-ticket/rpc",
@@ -209,6 +256,7 @@ await Effect.runPromise(
       initialMessage: { text: "Hello", attachments: [], messageId: "first" },
     });
     assert.equal(launched.threadId, "another");
+    assert.deepEqual(launched.projection.thread.group, thread.group);
     assert.equal((yield* Fiber.join(catalogChanges))._tag, "Some");
     console.log("T3 HTTP and RPC contracts passed");
   }).pipe(

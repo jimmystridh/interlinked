@@ -70,7 +70,8 @@ the list and leaves its local data and CLI login intact.
 
 ## Continue a session
 
-1. Select a row or use **⌘K** to find a session by title, project, message or ID.
+1. Select a row or use **⌘K** to find a session by title, project, message,
+   ID, remote operating system or SSH destination.
 2. Click the message box or press **Return** to focus it. **Shift-Return**
    inserts a line break. **Return** or the up arrow sends the message.
 3. Review any tool requests, then **Allow once** or **Decline**. **Stop**
@@ -255,6 +256,13 @@ computers. Choose the provider default if a model is unavailable on a host.
 4. Select **Interlinked** and open a session. The agent runs on the computer
    named in the project, or on the Mac for local projects. You can also start
    a supervised session in an existing project.
+
+In **Threads**, tap **Windows** or **Linux** to collapse or expand that
+computer's sessions. Search for `linux` or `windows` to find projects by
+computer, even when the group is collapsed. To narrow the list to a folder,
+use **Filter → Project** and choose a project such as **Linux · billing**.
+When several shared computers run the same OS, their labels include the SSH
+destination. All shared computers use the existing Interlinked pairing.
 
 **Only pair a trusted phone.** It can read the active profile's live Codex,
 Claude Code and Antigravity sessions, send text prompts, switch models and providers, stop a
@@ -496,10 +504,13 @@ installed, run the following from the Interlinked root.
 
 ```sh
 T3_CONTRACTS="$HOME/code/3rd/t3code/packages/contracts" \
+  T3_CLIENT_RUNTIME="$HOME/code/3rd/t3code/packages/client-runtime" \
   cargo test --workspace --bin interlinked t3_client_interop -- --ignored
 ```
 
-The test uses a temporary fixture profile and loopback. Set
+The test uses a temporary fixture profile and loopback. The optional
+`T3_CLIENT_RUNTIME` enables checks for collapsing groups and finding
+sessions by operating system in T3's thread list. Set
 `T3_TEST_TAILSCALE=1` to bind the test server to this Mac's Tailscale
 address. The client contracts from iOS 2.6.2 (`695890a4554`) and 2.6.3
 (`3cc1bfe2f72`) cover pairing, visibility, activity, live updates,

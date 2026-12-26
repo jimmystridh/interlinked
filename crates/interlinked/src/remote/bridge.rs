@@ -16,8 +16,42 @@ use uuid::Uuid;
 #[derive(Default)]
 pub(super) struct Commands(VecDeque<(String, [u8; 32], String)>);
 
+#[derive(serde::Serialize)]
+pub(super) struct ComputerGroup {
+    id: Uuid,
+    pub name: String,
+}
+
+fn computer_group(app: &App, entry: &Entry) -> Option<ComputerGroup> {
+    let (destination, _) = crate::computers::split(entry.meta.path.as_deref()?)?;
+    let hosts = &app.computers.hosts;
+    let computer = hosts.get(destination)?;
+    let id = computer.host.id;
+    let system = computer.system_name();
+    let duplicate = hosts.values().any(|other| {
+        other.host.id != id
+            && other.host.enabled
+            && other.host.shared
+            && other.connected
+            && other.system_name() == system
+    });
+    let name = if duplicate {
+        let mut label = format!("{system} · {destination}");
+        if label.len() > 80 {
+            // T3 caps group names at 80 characters. SSH destinations are ASCII.
+            label.truncate(68);
+            label.push_str(&format!("… {}", &id.simple().to_string()[..8]));
+        }
+        label
+    } else {
+        system.to_owned()
+    };
+    Some(ComputerGroup { id, name })
+}
+
 pub(super) struct Row {
     pub id: String,
+    pub group: Option<ComputerGroup>,
     pub entry: Entry,
     pub choice: Choice,
     pub mode: Mode,
@@ -112,6 +146,7 @@ fn row(app: &App, entry: &Entry) -> Row {
         .map(|p| p.started_ms);
     let id = thread_id(app, &key);
     Row {
+        group: computer_group(app, entry),
         visited: app.remote.visits.get(&id).copied(),
         id,
         entry: entry.clone(),
@@ -158,6 +193,14 @@ fn available_models(
     list
 }
 
+fn shared_rows(app: &App) -> Vec<Row> {
+    app.catalog
+        .entries()
+        .filter(|e| exposed(app, e))
+        .map(|e| row(app, e))
+        .collect()
+}
+
 impl Desktop {
     pub async fn config(&self, env: Uuid) -> Result<Value> {
         self.request(move |app| {
@@ -181,12 +224,7 @@ impl Desktop {
                     app.scope == SessionScope::Live && app.catalog.is_loaded(),
                     "Live sessions loading"
                 );
-                Ok(app
-                    .catalog
-                    .entries()
-                    .filter(|e| exposed(app, e))
-                    .map(|e| row(app, e))
-                    .collect::<Vec<_>>())
+                Ok(shared_rows(app))
             })
             .await?;
         let run = self.run;
@@ -545,4 +583,55 @@ pub(super) fn execute(app: &mut App, cmd: &Value, launch: bool, hash: [u8; 32]) 
     }
     commands.push_back((command.to_owned(), hash, id.clone()));
     Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn groups_follow_sharing_without_changing_project_or_thread_ids() {
+        let mut app = crate::demo_app(false);
+        crate::computers::demo(&mut app);
+        let shell = |app: &App| wire::shell(Uuid::nil(), shared_rows(app));
+        let thread = |snapshot: &Value, title: &str| {
+            snapshot["threads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["title"] == title)
+                .cloned()
+        };
+        let initial = shell(&app);
+        let windows = thread(&initial, "Windows invoicing tests").unwrap();
+        assert_eq!(windows["group"]["name"], "Windows");
+        assert!(thread(&initial, "Linux billing server").is_none());
+        app.share_computer("dev-linux");
+        let both = shell(&app);
+        let linux = thread(&both, "Linux billing server").unwrap();
+        assert_eq!(linux["group"]["name"], "Linux");
+        assert_ne!(linux["group"]["id"], windows["group"]["id"]);
+        assert_ne!(linux["projectId"], windows["projectId"]);
+        for project in both["projects"].as_array().unwrap() {
+            let path = project["workspaceRoot"].as_str().unwrap();
+            assert_eq!(project["id"], wire::project_id(path));
+            if let Some((dest, _)) = crate::computers::split(path) {
+                assert_eq!(
+                    project["title"],
+                    format!("{} · billing", app.computers.hosts[dest].system_name())
+                );
+            }
+        }
+        app.computers.hosts.get_mut("dev-linux").unwrap().os = "windows".into();
+        let renamed = thread(&shell(&app), "Windows invoicing tests").unwrap();
+        assert_eq!(renamed["group"]["name"], "Windows · office-pc");
+        assert_eq!(windows["group"]["id"], renamed["group"]["id"]);
+        assert_eq!(windows["id"], renamed["id"]);
+        assert_eq!(windows["projectId"], renamed["projectId"]);
+        app.share_computer("dev-linux");
+        assert_eq!(
+            thread(&shell(&app), "Windows invoicing tests").unwrap()["group"],
+            windows["group"]
+        );
+    }
 }

@@ -301,7 +301,12 @@ session state, one-use 30-second WebSocket tickets, HTTP shell and history
 snapshots and Effect JSON RPC over `/ws` for orchestration protocol 2.
 It publishes model discovery, lifecycle, project and Session changes. Each
 continuable live Session gets one thread, including a linked pair. Projects
-map to recorded working directories. A thread launched from the phone keeps
+map to recorded working directories. Each shared SSH computer has one
+collapsible T3 thread group keyed by the saved computer ID. Its name is the
+operating system, with the SSH destination added if needed to distinguish
+connected computers. Remote project titles start with that name so Threads
+search finds them. These labels leave thread IDs, project IDs and working
+directories unchanged. A thread launched from the phone keeps
 its ID as the draft becomes a native Session. Reconnecting requests a fresh
 snapshot. History pages contain up to 80 messages.
 
