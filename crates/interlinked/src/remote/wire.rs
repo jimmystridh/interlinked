@@ -29,7 +29,8 @@ pub fn descriptor(id: Uuid) -> Value {
 
 pub fn auth() -> Value {
     json!({"policy":"remote-reachable","bootstrapMethods":["one-time-token"],
-        "sessionMethods":["bearer-access-token"],"sessionCookieName":"unused"})
+        "sessionMethods":["bearer-access-token"],"sessionCookieName":"unused",
+        "serverUpdateScope":"environment:maintain"})
 }
 
 pub fn config(env: Uuid, providers: [Value; crate::models::PROVIDERS.len()]) -> Value {

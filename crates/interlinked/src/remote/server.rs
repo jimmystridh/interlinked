@@ -227,12 +227,14 @@ impl Credentials {
     }
 }
 
+// T3 treats a permissions array containing only orchestration scopes as a
+// legacy grant. Its scopes-only path uses the split-scope marker in auth().
 async fn session(State(host): State<Arc<Host>>, headers: HeaderMap) -> Json<Value> {
     let auth = host.credentials.lock().await;
     Json(match auth.authorize(&headers) {
         Some(grant) => {
             json!({"authenticated":true,"auth":wire::auth(),"sessionMethod":"bearer-access-token",
-            "sessionId":grant.session.to_string(),"permissions":SCOPES,"scopes":SCOPES,"expiresAt":wire::date(grant.expires*1000)})
+            "sessionId":grant.session.to_string(),"scopes":SCOPES,"expiresAt":wire::date(grant.expires*1000)})
         }
         None => json!({"authenticated":false,"auth":wire::auth()}),
     })

@@ -14,6 +14,9 @@ import { WsRpcGroup } from "./src/rpc.ts";
 import {
   AuthAccessTokenResult,
   AuthSessionState,
+  AuthEnvironmentScope,
+  sessionGrantsScope,
+  sessionHasLegacyPermissions,
   AuthWebSocketTicketResult,
 } from "./src/auth.ts";
 import { ExecutionEnvironmentDescriptor } from "./src/environment.ts";
@@ -58,6 +61,11 @@ const session = await decode(AuthSessionState, "/api/auth/session", {
   headers,
 });
 assert(session.authenticated);
+assert.equal(sessionHasLegacyPermissions(session), false);
+assert.deepEqual(
+  AuthEnvironmentScope.literals.filter((scope) => sessionGrantsScope(session, scope)),
+  ["orchestration:read", "orchestration:operate"],
+);
 const shell = await decode(
   OrchestrationV2ShellHttpSnapshot,
   "/api/orchestration/shell",

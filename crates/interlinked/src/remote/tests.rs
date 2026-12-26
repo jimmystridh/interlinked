@@ -172,6 +172,21 @@ async fn client(url: String) -> String {
         .unwrap();
     assert_eq!(exchange(code).send().await.unwrap().status(), 401);
     let token = grant["access_token"].as_str().unwrap();
+    let state = http
+        .get(format!("{base}/api/auth/session"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(state["auth"]["serverUpdateScope"], "environment:maintain");
+    assert_eq!(
+        state["scopes"],
+        json!(["orchestration:read", "orchestration:operate"])
+    );
+    assert!(state.get("permissions").is_none());
     let snapshot = http
         .get(&shell)
         .bearer_auth(token)
