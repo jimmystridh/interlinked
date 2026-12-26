@@ -172,7 +172,11 @@ an answer back inserts it into the parent draft for review.
 
 ### Models and handoffs
 
-The model control and ⇧⌘M open a searchable picker for Codex and Claude Code.
+The model control and ⇧⌘M open a searchable picker for Codex, Claude Code and Antigravity.
+Antigravity opens an ACP connection per turn and prefers session/resume,
+using session/load only if resume is unavailable. The client advertises no
+file or terminal capabilities, handles single-use permission requests and
+cancels the active session on Stop. A failed setup never starts a replacement.
 Discovery runs on workers in a temporary directory on first open and on
 Refresh. The picker offers favorites, custom model IDs, a legacy toggle and
 the reasoning effort and service tiers the CLI reports. In the picker ⌘D

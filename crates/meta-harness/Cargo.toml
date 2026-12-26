@@ -20,7 +20,7 @@ sha2 = "0.10"
 which = "8"
 claude-agents-sdk = { git = "https://github.com/jimmystridh/claude-agents-sdk", rev = "bde33f79cf92367d8629ff303e5eec0dee26ebc4" }
 codex-sdk-rs = { git = "https://github.com/jimmystridh/codex-sdk-rs", rev = "10be9d6aad03cd8a2e9afb76c9f34a43673a65b5", default-features = false }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros","process","io-util"] }
 tokio-stream = "0.1"
 
 agent-history-lib = { path = "../agent-history-lib", features = ["fixtures"] }

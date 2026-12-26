@@ -117,7 +117,7 @@ impl AgentHistory {
         match operation {
             SessionOperation::Resume => meta.kind.supports_resume() && !archived,
             SessionOperation::Continue => {
-                writable && !archived && !meta.archived && meta.kind.supports_resume()
+                archivable && !archived && !meta.archived && meta.kind.supports_resume()
             }
             SessionOperation::Rename => archivable && !archived,
             SessionOperation::Duplicate | SessionOperation::Repath => writable && !archived,

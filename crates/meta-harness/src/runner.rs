@@ -1,5 +1,6 @@
 //! One SDK connection per turn. The harness keeps the conversation and releases
 //! its writer lock when the turn ends.
+mod antigravity;
 mod approvals;
 pub use approvals::{Approval, Prompt, Reply};
 
@@ -93,6 +94,7 @@ pub fn executable(harness: Harness) -> Result<(PathBuf, OsString)> {
     let (binary, variable) = match harness {
         Harness::Codex => ("codex", "CODEX_BINARY"),
         Harness::Claude => ("claude", "CLAUDE_BINARY"),
+        Harness::Antigravity => ("agy", "AGY_BINARY"),
         _ => bail!("Unsupported harness"),
     };
     let mut dirs: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
@@ -218,6 +220,7 @@ pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()
     );
     let (binary, path) = executable(harness)?;
     let home = match harness {
+        Harness::Antigravity => dir,
         Harness::Codex => history.codex_reader().home().root(),
         Harness::Claude => history
             .claude_projects_dir()
@@ -256,6 +259,7 @@ pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()
         match harness {
             Harness::Codex => codex(request, &channel).await,
             Harness::Claude => claude(request, &channel).await,
+            Harness::Antigravity => antigravity::run(request, &channel).await,
             _ => bail!("Unsupported harness"),
         }
     })
@@ -732,6 +736,9 @@ async fn check_account(
     use claude_agents_sdk::_internal::{SubprocessTransport, Transport};
     use serde_json::{json, Value};
 
+    if h == Harness::Antigravity {
+        return antigravity::health(binary, path, dir).await;
+    }
     if h == Harness::Codex {
         let config = CodexConfig {
             codex_bin: Some(binary),
@@ -847,6 +854,7 @@ pub fn list_models(harness: Harness, home: PathBuf) -> Result<Vec<Model>> {
         .block_on(async {
             timeout(Duration::from_secs(30), async {
                 match harness {
+                    Harness::Antigravity => antigravity::models(binary, path, dir.path()).await,
                     Harness::Codex => {
                         let config = CodexConfig {
                             codex_bin: Some(binary),
@@ -964,6 +972,7 @@ mod tests {
         let script = match harness {
             Harness::Codex => include_str!("../tests/fixtures/codex.sh"),
             Harness::Claude => include_str!("../tests/fixtures/claude.sh"),
+            Harness::Antigravity => include_str!("../tests/fixtures/agy.sh"),
             _ => unreachable!(),
         };
         fs::write(&binary, script).unwrap();
@@ -1075,6 +1084,45 @@ mod tests {
             }
             let edit = requests.iter().find(|r| r["id"] == "edit").unwrap();
             assert_eq!(edit["result"]["decision"], "accept");
+        }
+    }
+
+    #[tokio::test]
+    async fn antigravity_resumes_and_streams_without_falling_back_on_failure() {
+        for fail in [true, false] {
+            let (dir, mut req) = fixture(Harness::Antigravity);
+            req.choice.id.slug = "test-model".into();
+            if fail {
+                fs::write(dir.path().join("mismatch"), "1").unwrap();
+            }
+            let (tx, rx) = mpsc::channel();
+            let (ui, _stop) = Channel::new(move |u| match u {
+                Update::Delta(text) => tx.send(text).unwrap(),
+                other => decline(other),
+            });
+            let result = timeout(Duration::from_secs(8), antigravity::run(req, &ui))
+                .await
+                .unwrap();
+            let messages = calls(&dir);
+            assert!(messages.iter().any(
+                |m| m["method"] == "session/resume" && m["params"]["sessionId"] == "session-1"
+            ));
+            assert!(!messages.iter().any(|m| m["method"] == "session/new"));
+            if fail {
+                assert!(result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("different session"));
+                assert!(!messages.iter().any(|m| m["method"] == "session/prompt"));
+            } else {
+                result.unwrap();
+                assert_eq!(rx.try_recv().unwrap(), "hello");
+                assert!(messages
+                    .iter()
+                    .any(|m| m["result"]["outcome"]["outcome"] == "cancelled"));
+                assert!(messages.iter().any(|m| m["method"] == "session/prompt"
+                    && m["params"]["prompt"][0]["text"] == PROMPT));
+            }
         }
     }
 

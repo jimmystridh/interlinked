@@ -48,7 +48,10 @@ impl Server {
             "Use 1–64 letters, digits, underscores or dashes for the name"
         );
         ensure!(
-            matches!(self.harness, None | Some(Harness::Claude | Harness::Codex)),
+            matches!(
+                self.harness,
+                None | Some(Harness::Claude | Harness::Codex | Harness::Antigravity)
+            ),
             "Unsupported harness"
         );
         if let Some(path) = &self.folder {

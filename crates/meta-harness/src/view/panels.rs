@@ -139,7 +139,7 @@ fn remote(s: &App, k: &'static Kit) -> El {
     let remote = &s.remote;
     let mut body=col().w_full().gap(12.)
         .child(title(k,"Connect through Tailscale"))
-        .child(note(k,"A paired phone can read live Codex and Claude Code sessions, send prompts and approve actions on this Mac. Keep Meta Harness open and both devices connected to your tailnet."));
+        .child(note(k,"A paired phone can read live Codex, Claude Code and Antigravity sessions, send prompts and approve actions on this Mac. Keep Meta Harness open and both devices connected to your tailnet."));
     if s.demo.is_some() && remote.qr.is_none() {
         return body.child(note(k, "Remote access is off in the demo."));
     }
@@ -417,7 +417,7 @@ fn providers(s: &App, k: &'static Kit) -> El {
             .on_edit(|s: &mut App| &mut s.providers.name)
             .build(k),
     );
-    for h in PROVIDERS {
+    for h in [Harness::Codex, Harness::Claude] {
         let path = if h == Harness::Codex {
             &p.edit.codex
         } else {
@@ -844,7 +844,7 @@ fn mcp(s: &App, k: &'static Kit, m: &crate::mcp::Manager) -> El {
             };
             let summary = format!(
                 "{} · {transport} · {scope}",
-                server.harness.map_or("Both harnesses", Harness::label)
+                server.harness.map_or("All harnesses", Harness::label)
             );
             let controls = if m.confirm == Some(i) {
                 line()
@@ -953,9 +953,14 @@ fn mcp(s: &App, k: &'static Kit, m: &crate::mcp::Manager) -> El {
         ));
     }
     let mut providers = line();
-    for h in [None, Some(Harness::Codex), Some(Harness::Claude)] {
+    for h in [
+        None,
+        Some(Harness::Codex),
+        Some(Harness::Claude),
+        Some(Harness::Antigravity),
+    ] {
         providers = providers.child(choice(
-            h.map_or("Both harnesses", Harness::label),
+            h.map_or("All harnesses", Harness::label),
             h == editor.harness,
             Box::new(move |e| e.harness = h),
         ));

@@ -41,10 +41,10 @@ impl Pairs {
     }
 
     fn insert(&mut self, pair: Pair) {
-        if !matches!(
-            (pair.root.harness, pair.peer.harness),
-            (Harness::Codex, Harness::Claude) | (Harness::Claude, Harness::Codex)
-        ) || self.aliases.contains_key(&pair.root)
+        if pair.root.harness == pair.peer.harness
+            || !crate::models::PROVIDERS.contains(&pair.root.harness)
+            || !crate::models::PROVIDERS.contains(&pair.peer.harness)
+            || self.aliases.contains_key(&pair.root)
             || self.roots.contains_key(&pair.peer)
             || (pair.active != pair.root.harness && pair.active != pair.peer.harness)
             || self

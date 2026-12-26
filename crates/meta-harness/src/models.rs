@@ -9,7 +9,7 @@ use crate::catalog::SessionKey;
 use crate::state::App;
 use crate::workers::Message;
 
-pub const PROVIDERS: [Harness; 2] = [Harness::Codex, Harness::Claude];
+pub const PROVIDERS: [Harness; 3] = [Harness::Codex, Harness::Claude, Harness::Antigravity];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ModelId {
@@ -93,11 +93,12 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::All,
         Self::Favorites,
         Self::Provider(Harness::Codex),
         Self::Provider(Harness::Claude),
+        Self::Provider(Harness::Antigravity),
     ];
 
     pub fn title(self) -> &'static str {
@@ -629,6 +630,14 @@ impl App {
         if self.selected.as_ref() != Some(&key) || self.running(&key) {
             return;
         }
+        if !self.can_link(&key, choice.id.harness) {
+            self.toast(
+                "This session already links two harnesses",
+                Some("Start a side chat to use another harness.".into()),
+                true,
+            );
+            return;
+        }
         if let Some(c) = self.composers.get_mut(&key) {
             c.choice = Some(choice.clone());
             c.draft.focused = true;
@@ -705,6 +714,18 @@ mod tests {
         let key = rt.state.selected.clone().unwrap();
         rt.state.open_models();
         rt.frame(0.);
+        rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: Mods {
+                shift: true,
+                ..Default::default()
+            },
+        });
+        rt.frame(1. / 60.);
+        assert!(matches!(
+            rt.state.models.picker.as_ref().unwrap().tab,
+            Tab::Provider(Harness::Antigravity)
+        ));
         rt.key(KeyEvent {
             key: Key::Tab,
             mods: Mods {

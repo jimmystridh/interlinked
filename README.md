@@ -4,10 +4,10 @@
 
 <h1 align="center">Meta Harness</h1>
 
-Start a Codex or Claude Code session on your Mac or pick an existing one
+Start a Codex, Claude Code or Antigravity session on your Mac or pick an existing one
 and send the next message in its recorded working directory. You can switch projects while it works, see tool calls,
 review requests and stop a turn. Change models or hand the conversation to
-the other agent without leaving the session.
+another agent without leaving the session.
 
 <p align="center">
   <picture>
@@ -79,9 +79,9 @@ queue. Otherwise it returns to the editor.
 The footer shows the working directory. Move a session whose directory no
 longer exists before sending.
 
-The composer is available for live Codex and Claude Code sessions, including
+The composer is available for live Codex, Antigravity and Claude Code sessions, including
 ordinary Claude Code sessions listed in the Claude desktop app. Cowork,
-Droid, OpenCode and Antigravity keep their existing browsing and supported
+Droid and OpenCode keep their existing browsing and supported
 actions. **R** still opens a supported session in a terminal. **T** copies
 a conversation to a different harness with a new ID.
 
@@ -113,7 +113,7 @@ only the focused pane. Closing a pane leaves its running turn alone.
 ## Manage MCP servers
 
 Open **Settings → MCP servers → Add server**. Choose a local command or an
-HTTP endpoint, then select Codex, Claude Code or both. **Current folder**
+HTTP endpoint, then select one or all harnesses. **Current folder**
 matches the selected session's exact working directory. A more specific
 entry with the same name overrides an all-folders entry, even when disabled.
 
@@ -143,8 +143,8 @@ their original CLI. Settings here also apply to turns started from T3 Remote.
    that profile's CLI login and permissions. You can also start a supervised
    session in an existing project.
 
-**Only pair a trusted phone.** It can read the active profile's live Codex and
-Claude Code sessions, send text prompts, switch models and providers, stop a
+**Only pair a trusted phone.** It can read the active profile's live Codex,
+Claude Code and Antigravity sessions, send text prompts, switch models and providers, stop a
 turn, snooze or wake a session and respond to approvals and questions. A prompt
 can change files or run commands. Keep the QR private. To revoke access, use
 **Settings → T3 Remote → Disconnect and forget phone**. One phone can pair per
@@ -198,11 +198,11 @@ and send it to start work. No separate worktree is created.
 ## Switch models or agents
 
 Click the model below the draft, or press **⇧⌘M**. The first time you open
-the picker, it asks the installed Codex and Claude Code CLIs which models
+the picker, it asks the installed agent CLIs which models
 they support. **Refresh** repeats discovery. No prompt is sent during discovery.
 
 - Search by name, model ID or agent. **Tab** cycles through All models,
-  Favorites, Codex and Claude Code. **Show legacy** reveals older models.
+  Favorites, Codex, Claude Code and Antigravity. **Show legacy** reveals older models.
   To add a custom ID, pick its agent first, type the ID and click **Use**.
 - Click the star or press **⌘D** to favorite a model. Favorites appear first
   and have their own tab. These stars are independent of session stars.
@@ -263,7 +263,12 @@ session before continuing it.
 - [claude-agents-sdk](https://github.com/jimmystridh/claude-agents-sdk)
   starts Claude Code with the selected session ID, the Claude Code system
   prompt, the selected permission mode and user, project and local settings.
-- Both agents use the local CLI's authentication. Sending a message can
+- Antigravity uses `agy acp --stdio` and your current `agy login`. Set
+  `AGY_BINARY` to override the executable. Select a model listed by `agy models`
+  or enter a custom ID. A failed resume never creates a replacement session.
+  Use the CLI for compaction. New forks use a context snapshot. Each linked
+  conversation supports two harnesses. Start a side chat to use a third.
+- All three agents use the local CLI's authentication. Sending a message can
   transmit session context to that agent's service, incur usage and change
   files. Review the project before running its agent. The app forwards
   approval requests from the CLI. Actions already permitted by its settings

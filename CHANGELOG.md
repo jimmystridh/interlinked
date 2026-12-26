@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Meta Harness
 
+- Start and resume Antigravity sessions with model choice, tool approvals and handoffs.
 - Open a libghostty-vt terminal in the session folder with ⌘J on macOS.
 - Follow two sessions in resizable panes and move the composer between them.
 - Manage stdio and HTTP MCP servers by profile, folder and harness in Settings.

@@ -233,7 +233,7 @@ async fn client(url: String) -> String {
                         .as_array()
                         .unwrap()
                         .len(),
-                    2
+                    crate::models::PROVIDERS.len()
                 );
             } else if n == 1 {
                 assert_eq!(reply["values"][0]["projection"]["thread"]["id"], *id);

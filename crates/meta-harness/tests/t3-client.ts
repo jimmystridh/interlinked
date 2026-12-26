@@ -105,7 +105,10 @@ await Effect.runPromise(
       config.config.environment.environmentId,
       descriptor.environmentId,
     );
-    assert.equal(config.config.providers.length, 2);
+    assert.deepEqual(
+      config.config.providers.map((provider) => provider.instanceId),
+      ["codex", "claudeAgent", "antigravity"],
+    );
     const welcome = yield* first(client.subscribeServerLifecycle({}));
     assert.equal(welcome.type, "welcome");
     const snapshot = yield* first(client["orchestration.subscribeShell"]({}));

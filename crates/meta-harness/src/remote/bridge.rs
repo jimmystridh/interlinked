@@ -324,6 +324,10 @@ fn send(app: &mut App, key: &SessionKey, message: &Value) -> Result<()> {
     } else {
         choice(app, &message["modelSelection"], Some(&current))?
     };
+    ensure!(
+        app.can_link(key, model.id.harness),
+        "Use a side chat for a third harness"
+    );
     ensure!(app.can_send(key), "Wake this session before sending");
     let c = app
         .composers

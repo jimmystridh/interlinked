@@ -145,6 +145,9 @@ impl Providers {
 }
 
 pub fn home(roots: &HistoryRoots, h: Harness) -> PathBuf {
+    if h == Harness::Antigravity {
+        return roots.gemini_home.clone();
+    }
     if h == Harness::Codex {
         roots.codex_home.clone()
     } else {
@@ -153,6 +156,9 @@ pub fn home(roots: &HistoryRoots, h: Harness) -> PathBuf {
 }
 
 pub fn env_home(h: Harness, dir: &Path) -> Option<(&'static str, PathBuf)> {
+    if h == Harness::Antigravity {
+        return None;
+    }
     if h == Harness::Claude
         && dirs::home_dir().is_some_and(|p| p.join(".claude") == dir)
         && std::env::var_os("CLAUDE_CONFIG_DIR").is_none()
@@ -234,7 +240,7 @@ impl App {
                 let mut argv = vec!["/usr/bin/env".into()];
                 if let Some((name, path)) = env_home(h, &dir) {
                     argv.push(format!("{name}={}", path.display()));
-                } else {
+                } else if h == Harness::Claude {
                     argv.extend(["-u".into(), "CLAUDE_CONFIG_DIR".into()]);
                 }
                 argv.push(bin.display().to_string());
@@ -261,7 +267,8 @@ impl App {
         meta: &agent_history_lib::ConversationMeta,
     ) -> agent_history_lib::Result<ResumeCommand> {
         let mut command = ResumeCommand::for_session(meta, &self.settings)?;
-        if !self.providers.active.id.is_empty() && crate::models::PROVIDERS.contains(&meta.harness)
+        if !self.providers.active.id.is_empty()
+            && matches!(meta.harness, Harness::Codex | Harness::Claude)
         {
             if let Some((var, path)) = env_home(meta.harness, &home(&self.roots, meta.harness)) {
                 command.argv.splice(

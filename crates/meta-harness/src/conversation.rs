@@ -124,6 +124,11 @@ impl Composer {
 }
 
 impl App {
+    pub fn can_link(&self, key: &SessionKey, h: Harness) -> bool {
+        self.pairs
+            .pair(key)
+            .is_none_or(|p| h == key.harness || h == p.peer.harness)
+    }
     pub fn running(&self, key: &SessionKey) -> bool {
         self.composers.get(key).is_some_and(Composer::running)
     }
@@ -199,11 +204,16 @@ impl App {
             return;
         };
         let choice = self.choice(key);
+        if !self.can_link(key, choice.id.harness) {
+            self.toast("Use a side chat for a third harness", None, true);
+            return;
+        }
         let local = self.work.local(key);
         if self.composers.get(key).is_some_and(|c| {
-            c.record.linking.as_ref().is_some_and(|target| {
-                target.harness == Harness::Codex && target.harness == choice.id.harness
-            })
+            c.record
+                .linking
+                .as_ref()
+                .is_some_and(|target| target.harness == choice.id.harness)
         }) {
             self.workers.refresh_catalog(self.scope);
             self.toast(
@@ -290,7 +300,7 @@ impl App {
             draft
         };
         let (sender, steering) = tokio::sync::mpsc::unbounded_channel();
-        c.steer = (!compact).then_some(sender);
+        c.steer = (!compact && choice.id.harness != Harness::Antigravity).then_some(sender);
         c.record.active = (!compact).then(|| draft.clone());
         c.error = None;
         c.pending = None;

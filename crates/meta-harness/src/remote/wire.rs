@@ -32,7 +32,7 @@ pub fn auth() -> Value {
         "sessionMethods":["bearer-access-token"],"sessionCookieName":"unused"})
 }
 
-pub fn config(env: Uuid, providers: [Value; 2]) -> Value {
+pub fn config(env: Uuid, providers: [Value; crate::models::PROVIDERS.len()]) -> Value {
     json!({"environment":descriptor(env),"auth":auth(),"cwd":"/","keybindingsConfigPath":"/",
         "keybindings":[],"issues":[],"providers":providers,"availableEditors":[],
         "observability":{"logsDirectoryPath":"/","localTracingEnabled":false,"otlpTracesEnabled":false,"otlpMetricsEnabled":false},
@@ -50,6 +50,7 @@ pub fn instance(h: Harness) -> &'static str {
     match h {
         Harness::Claude => "claudeAgent",
         Harness::Codex => "codex",
+        Harness::Antigravity => "antigravity",
         _ => unreachable!(),
     }
 }

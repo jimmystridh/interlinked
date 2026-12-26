@@ -422,8 +422,11 @@ impl App {
         };
         let seed = crate::handoff::excerpt(&open.key, t, until);
         let choice = self.choice(&open.key);
-        let fork = (kind == Kind::Fork && until.is_none() && self.pairs.pair(&open.key).is_none())
-            .then(|| open.key.clone());
+        let fork = (kind == Kind::Fork
+            && choice.id.harness != Harness::Antigravity
+            && until.is_none()
+            && self.pairs.pair(&open.key).is_none())
+        .then(|| open.key.clone());
         self.create_local(cwd, choice, Some(relation), Some(seed), fork, prompt);
     }
 

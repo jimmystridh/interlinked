@@ -22,8 +22,15 @@ fn navigate(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
                 .iter()
                 .position(|t| *t == p.tab)
                 .unwrap_or_default();
-            s.models
-                .tab(Tab::ALL[(at + if event.mods.shift { 3 } else { 1 }) % 4]);
+            s.models.tab(
+                Tab::ALL[(at
+                    + if event.mods.shift {
+                        Tab::ALL.len() - 1
+                    } else {
+                        1
+                    })
+                    % Tab::ALL.len()],
+            );
             tx.scroll_into_view("model-row-0");
             return true;
         }

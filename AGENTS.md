@@ -59,7 +59,7 @@ crates/meta-harness/src/
   mcp.rs           Profile-scoped MCP servers and per-turn SDK configuration
   models.rs        Model discovery state, favorites, defaults and picker actions
   handoff.rs       Logical Sessions, context transfer and merged transcripts
-  runner.rs        Codex app-server and Claude Code streaming SDK workers
+  runner.rs        Codex app-server, Claude Code SDK and Antigravity ACP workers
   snooze.rs        Persistent wake times and the Snoozed view
   blocks.rs     Transcript → rendered blocks with Step groups
   actions.rs    The Session actions menu and what each item does
