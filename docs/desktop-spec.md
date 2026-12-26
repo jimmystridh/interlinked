@@ -259,12 +259,14 @@ and the matching interlinked-host executable on the remote PATH. Successful
 connections are saved in the active profile under `ssh_computers`. Disconnect
 disables reconnect at launch. Forget removes the saved destination.
 
-The sidebar lists This Mac and the saved computers, using the destination
-to disambiguate computers with the same OS. Each row filters the Session
-list and search and shows connectivity and active Session counts. A failed
-connection preserves loaded Sessions and drafts. Retry backs off to a
-minute. Online catalogs refresh every minute and open remote Transcripts
-poll every five seconds until the pane closes or changes Session.
+With saved computers, a monitor button beside Search opens a menu with
+connection status and active Session counts. Computers with the same OS
+use their SSH destinations as labels. Selecting a computer filters the
+Session list and search. The Search label shows the selected computer.
+All computers clears the filter. A failed connection preserves loaded
+Sessions and drafts. Retry backs off to a minute. Online catalogs refresh
+every minute and open remote Transcripts poll every five seconds until
+the pane closes or changes Session.
 
 The system SSH client runs `interlinked-host --stdio` for JSON lines and
 `interlinked-host --shell` with an encoded directory for the integrated

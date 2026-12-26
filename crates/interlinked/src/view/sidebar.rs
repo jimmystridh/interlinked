@@ -10,6 +10,7 @@ use rune::{col, icon, row, text, Cursor, El, PopupMenu, Tx};
 use rune_kit::shell::{RowStatus, Sidebar, SidebarHeader, SidebarRow};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit};
 use rune_theme_opencode::icons;
+use uuid::Uuid;
 
 use crate::catalog::{relative_time, Entry, RecentOrder, SessionKey, SidebarItem, SidebarMode};
 use crate::state::App;
@@ -23,9 +24,32 @@ fn height(s: &App) -> f32 {
     }
 }
 
-fn computer_rows(s: &App, k: &'static Kit) -> El {
+const COMPUTER_FILTER: &str = "computer-filter";
+
+fn computer_label<'a>(s: &App, c: &'a crate::computers::Computer) -> &'a str {
+    if c.os.is_empty()
+        || s.computers
+            .hosts
+            .values()
+            .any(|other| other.host.id != c.host.id && other.os == c.os)
+    {
+        &c.host.destination
+    } else {
+        c.system_name()
+    }
+}
+
+fn selected_computer(s: &App) -> Option<&str> {
+    let id = s.computers.filter?;
+    if id.is_nil() {
+        return Some("This Mac");
+    }
+    let c = s.computers.hosts.values().find(|c| c.host.id == id)?;
+    Some(computer_label(s, c))
+}
+
+fn computer_menu(s: &App) -> PopupMenu {
     use agent_history_lib::Activity;
-    use uuid::Uuid;
 
     let mut active = std::collections::HashSet::new();
     for (key, owner) in &s.live.owners {
@@ -41,51 +65,29 @@ fn computer_rows(s: &App, k: &'static Kit) -> El {
             active.insert(s.pairs.root(key));
         }
     }
-    let choice = |name: String, id: Option<Uuid>, detail: String| {
-        SidebarRow::new(name)
-            .detail(detail)
-            .height(26.)
-            .selected(s.computers.filter == id)
-            .on_select(move |s: &mut App, _| s.filter_computer(id))
-            .build(k)
-            .key(format!("computer-{id:?}"))
-    };
-    let detail = |count: usize| format!("Online · {count} active");
     let mac = active
         .iter()
         .filter(|key| !key.id.starts_with("ssh-"))
         .count();
-    let mut group = col()
-        .w_full()
-        .gap(1.)
-        .child(choice(
-            "All computers".into(),
-            None,
-            format!("{} active", active.len()),
-        ))
-        .child(choice("This Mac".into(), Some(Uuid::nil()), detail(mac)));
-    for (name, c) in &s.computers.hosts {
-        let system = c.system_name();
-        let label = if c.os.is_empty()
-            || s.computers
-                .hosts
-                .values()
-                .filter(|other| other.os == c.os)
-                .count()
-                > 1
-        {
-            name.clone()
-        } else {
-            system.into()
-        };
+    let mut options = vec![
+        (
+            "all".to_owned(),
+            format!("All computers · {} active", active.len()),
+        ),
+        (
+            Uuid::nil().to_string(),
+            format!("This Mac · Online · {mac} active"),
+        ),
+    ];
+    for c in s.computers.hosts.values() {
+        let label = computer_label(s, c);
         let prefix = c.host.scope("");
         let state = if c.online() {
-            detail(
-                active
-                    .iter()
-                    .filter(|key| key.id.starts_with(&prefix))
-                    .count(),
-            )
+            let count = active
+                .iter()
+                .filter(|key| key.id.starts_with(&prefix))
+                .count();
+            format!("Online · {count} active")
         } else if c.loading {
             "Connecting…".into()
         } else if c.host.enabled {
@@ -93,15 +95,34 @@ fn computer_rows(s: &App, k: &'static Kit) -> El {
         } else {
             "Disconnected".into()
         };
-        group = group.child(choice(label, Some(c.host.id), state).help(name.clone()));
+        options.push((c.host.id.to_string(), format!("{label} · {state}")));
     }
-    group
+    let selected = s.computers.filter.map(|id| id.to_string());
+    PopupMenu::picker(options, selected.as_deref().unwrap_or("all"))
+}
+
+fn open_computer_menu(s: &mut App, tx: &mut Tx) {
+    tx.popup_menu(
+        computer_menu(s),
+        COMPUTER_FILTER,
+        |s: &mut App, picked, _| {
+            if let Some(id) = picked {
+                s.filter_computer(Uuid::parse_str(id).ok());
+            }
+        },
+    );
 }
 
 pub fn view(s: &App, k: &'static Kit) -> El {
     let items = s.items();
     let archive = s.scope == SessionScope::Archive;
-    let search = SidebarRow::new("Search sessions")
+    let computer = selected_computer(s);
+    let search_label = match computer {
+        None => "Search sessions".to_owned(),
+        Some("This Mac") => "Search this Mac".to_owned(),
+        Some(name) => format!("Search {name}"),
+    };
+    let search = SidebarRow::new(search_label)
         .icon(&icons::MAGNIFYING_GLASS)
         .detail("⌘K")
         .height(32.0)
@@ -170,6 +191,19 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 .w_full()
                 .gap(4.)
                 .child(row().grow(1.).min_w(0.).child(search))
+                .children((!s.computers.hosts.is_empty()).then(|| {
+                    IconButton::new(&icons::MONITOR)
+                        .variant(IconButtonVariant::GhostMuted)
+                        .label("Filter by computer")
+                        .help(format!(
+                            "Filter by computer · {}",
+                            computer.unwrap_or("All computers")
+                        ))
+                        .pressed(computer.is_some())
+                        .on_press(open_computer_menu)
+                        .build(k)
+                        .key(COMPUTER_FILTER)
+                }))
                 .child(
                     IconButton::new(&glyphs::COMMAND)
                         .label("Commands")
@@ -194,9 +228,6 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 ),
         )
         .header(controls);
-    if !s.computers.hosts.is_empty() {
-        sidebar = sidebar.header(computer_rows(s, k));
-    }
     if let Some(order) = order {
         sidebar = sidebar.header(order);
     }
@@ -613,4 +644,54 @@ fn mode_toggle(current: SidebarMode, k: &Kit) -> El {
         })
         .child(segment("Projects", SidebarMode::ByProject))
         .child(segment("Recent", SidebarMode::ByDate))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computer_filter_preserves_the_session_list_height() {
+        let mut rt = rune::App::new(crate::spec(|| crate::demo_app(false)))
+            .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        let list = |rt: &mut rune::Runtime<App>| {
+            for _ in 0..15 {
+                rt.frame(1. / 60.);
+            }
+            rt.presented("sidebar-scroll").unwrap().0
+        };
+        let original = list(&mut rt);
+        assert!(rt.presented(COMPUTER_FILTER).is_none());
+        rt.update(|s, _| crate::computers::demo(s));
+        assert_eq!(list(&mut rt), original);
+        assert!(rt.presented(COMPUTER_FILTER).is_some());
+        rt.update(|s, _| s.filter_computer(Some(s.computers.hosts["office-pc"].host.id)));
+        assert_eq!(list(&mut rt), original);
+    }
+
+    #[test]
+    fn computer_picker_shows_the_scope_and_current_status_on_demand() {
+        let mut s = crate::demo_app(false);
+        crate::computers::demo(&mut s);
+        let id = s.computers.hosts["dev-linux"].host.id;
+        let menu = computer_menu(&s);
+        assert!(menu.find("all").unwrap().is_checked());
+        assert_eq!(
+            menu.find(&id.to_string()).unwrap().title(),
+            "Linux · Online · 0 active"
+        );
+        s.filter_computer(Some(id));
+        assert_eq!(selected_computer(&s), Some("Linux"));
+        s.computers.hosts.get_mut("dev-linux").unwrap().failures = 1;
+        let menu = computer_menu(&s);
+        let selected = menu.find(&id.to_string()).unwrap();
+        assert!(selected.is_checked());
+        assert_eq!(selected.title(), "Linux · Offline");
+        s.computers.hosts.get_mut("office-pc").unwrap().os = "linux".into();
+        assert_eq!(selected_computer(&s), Some("dev-linux"));
+        s.filter_computer(Some(Uuid::nil()));
+        assert_eq!(selected_computer(&s), Some("This Mac"));
+        s.filter_computer(None);
+        assert_eq!(selected_computer(&s), None);
+    }
 }

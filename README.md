@@ -225,10 +225,11 @@ connections in this profile and reconnects at launch.
   including responding to approvals, select **Share with T3**. Sharing is
   off by default. Tap the checked option to revoke it. **Disconnect** also
   stops automatic reconnection. **Forget** removes the saved destination.
-- Select **This Mac**, **Windows** or **Linux** above the session list to
-  filter by computer. Each row shows connection status and active sessions.
-  **All computers** clears the filter. Open transcripts refresh every few
-  seconds. The session list refreshes about once a minute and after a turn.
+- Click the monitor icon beside **Search sessions** to see connection status
+  and active session counts. Choose **This Mac**, **Windows** or **Linux** to
+  filter the list and search. Choose **All computers** to clear the filter.
+  Open transcripts refresh every few seconds. The session list refreshes
+  about once a minute and after a turn.
 - **Terminal** opens an SSH shell in the selected session's working directory
   using the integrated Ghostty terminal. Windows uses PowerShell. A shell
   ends when its connection closes.
