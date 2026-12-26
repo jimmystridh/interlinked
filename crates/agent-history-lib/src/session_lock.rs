@@ -117,16 +117,34 @@ fn codex_activity(path: &Path) -> Option<Activity> {
         let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else {
             continue;
         };
+        let event = value["payload"]["type"].as_str();
+        // A long tool result may push task_started outside the bounded read.
+        if value["type"] == "response_item"
+            && matches!(
+                event,
+                Some(
+                    "reasoning"
+                        | "function_call"
+                        | "function_call_output"
+                        | "custom_tool_call"
+                        | "custom_tool_call_output"
+                        | "web_search_call"
+                        | "image_generation_call"
+                )
+            )
+        {
+            return Some(Activity::Working);
+        }
         if value["type"] != "event_msg" {
             continue;
         }
-        match value["payload"]["type"].as_str() {
+        match event {
             Some("task_complete" | "turn_aborted" | "turn_complete") => {
                 return Some(Activity::Idle)
             }
             Some(
                 "task_started" | "turn_started" | "user_message" | "exec_command_begin"
-                | "agent_message",
+                | "agent_message" | "item_started" | "exec_command_end",
             ) => return Some(Activity::Working),
             _ => {}
         }
@@ -292,6 +310,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(codex_activity(&path), Some(Activity::Idle));
+    }
+
+    #[test]
+    fn long_codex_turns_remain_working_between_tools_until_completion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("rollout.jsonl");
+        for kind in ["custom_tool_call", "function_call_output", "reasoning"] {
+            let item = json!({"type":"response_item","payload":{"type":kind}});
+            let tail = format!("{}\n{item}\n", "x".repeat(150_000));
+            fs::write(&path, &tail).unwrap();
+            assert_eq!(codex_activity(&path), Some(Activity::Working));
+            let complete = json!({"type":"event_msg","payload":{"type":"task_complete"}});
+            fs::write(&path, format!("{tail}{complete}\n")).unwrap();
+            assert_eq!(codex_activity(&path), Some(Activity::Idle));
+        }
     }
 
     #[test]
