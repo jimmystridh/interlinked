@@ -17,6 +17,7 @@ use interlinked_host::{
     protocol::{self, Control, Event, Message, Request, Session, Target},
     providers,
     runner::{self, Channel, Reply, RunSpec, Update},
+    transfer::{self, move_session, resolve, resolve_in},
     workspace::{Draft, Mode, Start},
 };
 use tokio::sync::{oneshot, watch};
@@ -82,6 +83,7 @@ fn sessions(history: &AgentHistory, archived: bool) -> Vec<Session> {
 
 fn list(history: &AgentHistory) -> Event {
     Event::Catalog {
+        transfers: true,
         jobs: true,
         archived: sessions(history, true),
         presence: true,
@@ -93,45 +95,6 @@ fn list(history: &AgentHistory) -> Event {
             .collect(),
         sessions: sessions(history, false),
     }
-}
-
-fn resolve(history: &AgentHistory, key: &SessionKey, cwd: &str) -> Result<ConversationMeta> {
-    resolve_in(history, key, cwd, false)
-}
-
-fn resolve_in(
-    history: &AgentHistory,
-    key: &SessionKey,
-    cwd: &str,
-    archived: bool,
-) -> Result<ConversationMeta> {
-    ensure!(PROVIDERS.contains(&key.harness), "Unsupported provider");
-    let list = if archived {
-        history.list_archived_sessions(Some(key.harness))
-    } else {
-        history.list_sessions(Some(key.harness))
-    };
-    let mut matches = list.into_iter().filter(|m| {
-        m.id == key.id
-            && m.harness == key.harness
-            && m.path.as_deref() == Some(cwd)
-            && history.supports(
-                m,
-                if archived {
-                    SessionOperation::Unarchive
-                } else {
-                    SessionOperation::Continue
-                },
-            )
-    });
-    let meta = matches
-        .next()
-        .context("Session missing, moved or archived. Refresh this computer before continuing.")?;
-    ensure!(
-        matches.next().is_none(),
-        "Multiple matching native sessions. Refusing to guess."
-    );
-    Ok(meta)
 }
 
 fn transcript(
@@ -382,6 +345,9 @@ fn serve() -> Result<()> {
             send(transcript(&history, key, &cwd, before, true)?)
         }
         Request::List => send(list(&history)),
+        Request::Transfer(operation) => {
+            send(Event::Transfer(transfer::execute(&roots, operation)?))
+        }
         Request::Presence { watching } => {
             let owners = history.live_sessions();
             let checked = watching
@@ -458,51 +424,6 @@ fn main() -> Result<()> {
         return Ok(());
     }
     send(Event::Done(serve().map_err(|e| format!("{e:#}"))))
-}
-
-fn move_session(
-    history: &AgentHistory,
-    key: SessionKey,
-    cwd: &str,
-    peer: Option<SessionKey>,
-    archive: bool,
-) -> Result<()> {
-    let root = resolve_in(history, &key, cwd, !archive)?;
-    ensure!(
-        peer.as_ref().is_none_or(|p| p.harness != key.harness),
-        "Invalid linked session"
-    );
-    let other = peer
-        .map(|p| resolve_in(history, &p, cwd, !archive))
-        .transpose()?;
-    for meta in std::iter::once(&root).chain(other.iter()) {
-        if let Some(b) = history.blocker(meta) {
-            anyhow::bail!("{}", b.reason("move this session"));
-        }
-    }
-    let change = |meta: &ConversationMeta, archive: bool| {
-        if archive {
-            history.archive(meta)
-        } else {
-            history.unarchive(meta)
-        }
-    };
-    let moved = other.as_ref().map(|m| change(m, archive)).transpose()?;
-    if let Err(e) = change(&root, archive) {
-        if let (Some(peer), Some(outcome)) = (other, moved) {
-            change(
-                &ConversationMeta {
-                    file: outcome.file,
-                    archived: archive,
-                    ..peer
-                },
-                !archive,
-            )
-            .with_context(|| format!("{e}. Cannot roll back linked session"))?;
-        }
-        return Err(e.into());
-    }
-    Ok(())
 }
 
 fn unpack(dir: &Path, files: Vec<protocol::Attachment>) -> Result<Vec<PathBuf>> {

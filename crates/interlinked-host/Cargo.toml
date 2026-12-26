@@ -23,6 +23,8 @@ url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 tempfile = "3.12"
 base64 = "0.22"
+zstd = "0.13"
+sha2 = "0.10"
 
 [dev-dependencies]
 agent-history-lib = { path = "../agent-history-lib", features = ["fixtures"] }

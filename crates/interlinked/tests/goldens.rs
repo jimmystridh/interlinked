@@ -147,6 +147,7 @@ mod scenes_match_their_goldens {
     scene!(visual_reply, "visual-reply");
     scene!(goal, "goal");
     scene!(computers, "computers");
+    scene!(move_computer, "move-computer");
     scene!(remote_session, "remote-session");
     scene!(jira, "jira");
     scene!(voice, "voice");

@@ -231,7 +231,7 @@ pub(crate) fn read_thread(home: &CodexHome, id: &str) -> Option<ThreadRow> {
 }
 
 /// Line reader over a rollout, transparently decompressing `.zst`.
-pub(crate) fn rollout_lines(path: &Path) -> std::io::Result<Box<dyn BufRead>> {
+pub fn rollout_lines(path: &Path) -> std::io::Result<Box<dyn BufRead>> {
     let file = File::open(path)?;
     let is_compressed = path.extension().is_some_and(|ext| ext == "zst");
     let reader: Box<dyn Read> = if is_compressed {

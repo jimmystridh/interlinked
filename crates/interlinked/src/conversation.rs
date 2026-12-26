@@ -189,7 +189,8 @@ impl App {
     }
 
     pub(crate) fn can_send(&self, key: &SessionKey) -> bool {
-        self.scope == SessionScope::Live
+        self.computers.transferring.as_ref() != Some(key)
+            && self.scope == SessionScope::Live
             && self.supports(key, SessionOperation::Continue)
             && self.snoozes.until(key).is_none()
     }

@@ -122,6 +122,12 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
     if supports(SessionOperation::Transfer) {
         menu = menu.submenu("Copy to", copy_to_menu(&meta));
     }
+    if crate::computers::transfer::available(s, key) {
+        let ready = blocker.is_none() && s.computers.transferring.is_none();
+        menu = menu
+            .item(PopupItem::new("copy-computer", "Copy to computer…").enabled(ready))
+            .item(PopupItem::new("move-computer", "Move to computer…").enabled(ready));
+    }
     if s.scope == SessionScope::Live {
         menu = if s.snoozes.until(key).is_some() {
             menu.item(hinted(PopupItem::new("wake", "Wake now"), Command::Snooze))
@@ -237,6 +243,7 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
         return;
     }
     match action {
+        "copy-computer" | "move-computer" => s.open_transfer(key, action == "move-computer"),
         "wake" => s.set_snooze(key, None),
         _ if action.starts_with("snooze:") => {
             if let Ok(ms) = action["snooze:".len()..].parse() {

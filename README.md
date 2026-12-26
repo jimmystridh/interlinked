@@ -243,6 +243,32 @@ connections in this profile and reconnects at launch.
   service** for access after quitting Interlinked. If the desktop is open,
   keep its live session list selected.
 
+### Copy or move a session between computers
+
+In Interlinked on your Mac, right-click an idle Codex or Claude Code session
+and choose **Copy to computer…** or **Move to computer…**. You can also use
+the session’s **⋯** menu. Update the helper on each remote computer first.
+
+1. Choose **This Mac** or a connected computer with the same agent installed.
+   You can transfer directly between Windows and Linux through the Mac.
+2. Check the **Working directory** on the destination. Interlinked suggests
+   a folder if exactly one known project folder matches by name. Pick a
+   recent folder, choose **Home** or **Browse…** to navigate, or enter an
+   absolute path. The destination folder must already exist.
+3. Choose **Copy session** to keep both sessions live. **Move session**
+   verifies the new copy and archives the original if it is still idle
+   and unchanged. Restore the original from **Archived** if needed.
+
+Each copy gets a new native ID and keeps the conversation and tool history.
+Linked Codex and Claude Code sessions travel together. The destination
+computer receives the full transcript, including any sensitive tool output.
+Only transfer to a computer you trust. Project files, separate child sessions,
+drafts, labels and account settings stay on the original computer. Check out the
+project on the destination before continuing. If the connection drops, check
+both session lists before retrying.
+
+### Reconnecting
+
 Interlinked reconnects automatically after sleep or a network interruption.
 A running turn has one ID and one worker on its computer. Reconnecting
 follows that worker and recovers pending approvals without resending the
@@ -437,8 +463,8 @@ different session. Check for an existing copy first.
 
 The original row keeps its title, star, labels and snooze. Archive, Restore
 and Undo move both sessions. Export includes both histories. Terminal resume,
-Copy ID and Reveal use the active agent. Move and Duplicate are unavailable
-for linked sessions. A failed resume never starts a replacement session.
+Copy ID and Reveal use the active agent. **Move to directory…** and
+**Duplicate** are unavailable for linked sessions. A failed resume never starts a replacement session.
 
 ## Organize work
 

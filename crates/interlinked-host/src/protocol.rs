@@ -70,6 +70,7 @@ pub struct Attachment {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
+    Transfer(crate::transfer::Operation),
     Start {
         id: Uuid,
         job: Box<Job>,
@@ -142,6 +143,7 @@ impl Busy {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Event {
+    Transfer(crate::transfer::Response),
     Hello {
         version: u32,
     },
@@ -150,6 +152,8 @@ pub enum Event {
         checked: Vec<(SessionKey, Option<Busy>)>,
     },
     Catalog {
+        #[serde(default)]
+        transfers: bool,
         #[serde(default)]
         presence: bool,
         #[serde(default)]

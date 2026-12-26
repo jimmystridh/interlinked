@@ -319,7 +319,7 @@ fn list_in_codex(
     )
 }
 
-fn target_path(
+pub fn target_path(
     new_id: &str,
     cwd: &str,
     created_ms: i64,

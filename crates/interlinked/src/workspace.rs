@@ -114,6 +114,7 @@ pub enum Panel {
     Goal(crate::goal::Editor),
     Activity,
     Computers,
+    Transfer(Box<crate::computers::transfer::Editor>),
     Voice,
     Jira,
     Usage,

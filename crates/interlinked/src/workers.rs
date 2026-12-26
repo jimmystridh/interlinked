@@ -39,6 +39,15 @@ const SEMANTIC_INTERVAL: Duration = Duration::from_secs(120);
 const SEARCH_HITS: usize = 50;
 
 pub enum Message {
+    Folders(
+        uuid::Uuid,
+        Result<interlinked_host::transfer::Folders, String>,
+    ),
+    Copied(
+        Box<crate::computers::transfer::Plan>,
+        Result<crate::computers::transfer::Receipt, String>,
+    ),
+    TransferFinished(Box<crate::computers::transfer::Plan>, Result<(), String>),
     Presence(crate::presence::Sample),
     Tailnet(Result<Vec<crate::computers::Peer>, String>),
     ComputerModels {

@@ -248,7 +248,7 @@ Parts distinct. Search results point to the original row. The active Harness
 owns terminal Resume, Copy ID, Reveal and usage. Export combines both
 Transcripts. Rename, Star, Labels and Snooze use the original row. Archive,
 Restore and Undo move both Sessions and try to reverse a partial move if the
-second operation fails. Move and Duplicate apply only to unlinked Sessions.
+second operation fails. Move to directory and Duplicate apply only to unlinked Sessions.
 
 ### Windows and Linux computers
 
@@ -276,6 +276,24 @@ The Mac scopes keys by computer UUID, including new drafts. A first
 provider switch links the new native Session to the original on that
 computer. Further switches resume the existing IDs. Archive and restore
 move the pair together, rolling back the first move if the second fails.
+
+Copy to computer and Move to computer appear in the actions menu for idle
+live Codex and Claude Code Sessions. The Mac coordinates both ends, including
+remote to remote. The destination picker excludes the source computer.
+Each destination supplies its own directory listing. The editable absolute
+path defaults to a unique matching folder name in that computer’s catalog.
+The destination verifies a readable, existing directory and installed
+Harness before writing. No project checkout or folder creation is implied.
+
+Native JSONL records travel compressed over SSH, subject to a 256 MiB limit
+per uncompressed transcript and the 16 MiB encoded SSH frame limit for the
+group. The receiver generates fresh IDs, rewrites working directory metadata,
+keeps message content and tool calls, and reopens the files to verify the
+IDs, paths and turn counts. Linked Codex and Claude Code Sessions get new
+links and retain their active Harness. Move archives the source only after
+verification and a new source revision and blocker check. A lost reply
+never triggers an automatic retry. Project files, child Session files,
+drafts and local annotations stay on their original computer.
 
 A new turn reserves a UUID before the helper invokes the Harness. Followers
 read the worker's event log. Reconnecting only follows the saved ID. A lost

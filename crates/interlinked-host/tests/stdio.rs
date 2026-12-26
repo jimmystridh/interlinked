@@ -408,3 +408,74 @@ fn remote_archive_can_be_read_and_restored_in_the_same_project() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn transfer_round_trips_native_history_between_isolated_homes_over_stdio() {
+    use interlinked_host::transfer::{Operation, Response, Source};
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let cwd = dest.path().join("remote project");
+    fs::create_dir(&cwd).unwrap();
+    let path = cwd.to_str().unwrap().to_string();
+    let cli = dest.path().join("fixture");
+    fs::write(&cli, include_str!("fixtures/codex.sh")).unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let key = sample(home.path());
+    let source = Source {
+        key: key.clone(),
+        peer: None,
+        cwd: home.path().display().to_string(),
+    };
+    let run = |root: &Path, op| {
+        let mut events = invoke(root, Request::Transfer(op));
+        assert!(
+            matches!(events.last(), Some(Event::Done(Ok(())))),
+            "{:?}",
+            events.last()
+        );
+        let Event::Transfer(r) = events.remove(0) else {
+            panic!()
+        };
+        r
+    };
+    let Response::Folders(f) = run(
+        dest.path(),
+        Operation::Browse {
+            path: Some(dest.path().display().to_string()),
+        },
+    ) else {
+        panic!()
+    };
+    assert_eq!(f.children, std::slice::from_ref(&path));
+    let Response::Exported(sessions) = run(home.path(), Operation::Export(source.clone())) else {
+        panic!()
+    };
+    let Response::Imported(ids) = run(
+        dest.path(),
+        Operation::Import {
+            cwd: path.clone(),
+            sessions,
+        },
+    ) else {
+        panic!()
+    };
+    assert_ne!(ids[0], key);
+    for (root, cwd, key) in [
+        (home.path(), source.cwd, key),
+        (dest.path(), path, ids[0].clone()),
+    ] {
+        let read = invoke(
+            root,
+            Request::Read {
+                key,
+                cwd,
+                before: None,
+            },
+        );
+        assert!(
+            matches!(&read[..],[Event::Transcript{messages,..},Event::Done(Ok(()))] if messages[0].body=="Remote project")
+        );
+    }
+}

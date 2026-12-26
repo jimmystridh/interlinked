@@ -175,6 +175,7 @@ async fn transfer(
             data @ (Event::Presence { .. }
             | Event::Catalog { .. }
             | Event::Transcript { .. }
+            | Event::Transfer(_)
             | Event::Archived
             | Event::Models(_))
                 if turn.is_none() =>

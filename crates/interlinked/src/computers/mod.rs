@@ -2,6 +2,7 @@
 //! Only the helper resolves native paths and invokes a remote CLI.
 pub(crate) mod ssh;
 mod tailnet;
+pub mod transfer;
 pub use tailnet::Peer;
 
 use std::collections::{BTreeMap, HashMap};
@@ -311,6 +312,7 @@ pub struct Computer {
     pub providers: Vec<Harness>,
     pub connected: bool,
     pub presence: bool,
+    pub transfers: bool,
     pub jobs: bool,
     pub retry_at: Option<Instant>,
     pub failures: u32,
@@ -341,6 +343,7 @@ impl Computer {
             caches: HashMap::new(),
             connected: false,
             presence: false,
+            transfers: false,
             jobs: false,
             retry_at: None,
             failures: 0,
@@ -356,6 +359,7 @@ impl Computer {
 
     fn apply(&mut self, data: Event) -> Result<bool> {
         let Event::Catalog {
+            transfers,
             presence,
             jobs,
             archived,
@@ -368,10 +372,12 @@ impl Computer {
             bail!("Expected a session list");
         };
         let capabilities_changed = !self.online()
+            || self.transfers != transfers
             || self.jobs != jobs
             || self.presence != presence
             || self.providers != available;
         self.presence = presence;
+        self.transfers = transfers;
         self.jobs = jobs;
         self.os = os;
         self.home = home;
@@ -447,6 +453,7 @@ pub struct Computers {
     pub address: TextEdit,
     pub error: Option<String>,
     pub new_on: Option<String>,
+    pub transferring: Option<SessionKey>,
 }
 
 impl Computers {
@@ -975,6 +982,7 @@ pub fn demo(s: &mut App) {
         };
         let mut c = Computer::new(host);
         c.apply(Event::Catalog {
+            transfers: true,
             presence: true,
             jobs: true,
             archived: vec![],

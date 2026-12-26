@@ -509,6 +509,15 @@ impl App {
 
     fn apply(&mut self, message: Message) -> bool {
         match message {
+            Message::Folders(id, result) => self.folders_loaded(id, result),
+            Message::Copied(plan, result) => {
+                self.copy_received(plan, result);
+                true
+            }
+            Message::TransferFinished(plan, result) => {
+                self.transfer_finished(&plan, result);
+                true
+            }
             Message::Tailnet(result) => {
                 self.computers.discovering = false;
                 match result {

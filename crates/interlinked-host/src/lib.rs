@@ -6,4 +6,5 @@ pub mod models;
 pub mod protocol;
 pub mod providers;
 pub mod runner;
+pub mod transfer;
 pub mod workspace;

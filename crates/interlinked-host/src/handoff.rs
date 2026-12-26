@@ -43,6 +43,17 @@ fn unpack(text: &str) -> Option<(History, &str)> {
     Some((serde_json::from_str(json).ok()?, prompt))
 }
 
+pub(crate) fn rebind_receipt(text: &mut String, previous: &SessionKey, new: &SessionKey) {
+    if let Some((mut history, prompt)) = unpack(text) {
+        if history.source == *previous {
+            history.source = new.clone();
+            let json = serde_json::to_string(&history).unwrap();
+            let suffix = if text.contains(MESSAGE) { MESSAGE } else { "" };
+            *text = format!("{APP_NAME}{HANDOFF}{json}{suffix}{prompt}");
+        }
+    }
+}
+
 fn quote(turn: &Turn) -> Option<String> {
     let mut lines = Vec::new();
     for part in &turn.parts {

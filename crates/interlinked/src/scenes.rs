@@ -112,6 +112,20 @@ pub const SCENES: &[Scene] = &[
         crate::computers::demo(s);
         s.show_computers();
     }),
+    ("move-computer", |s| {
+        if s.demo.is_none() {
+            return;
+        }
+        crate::computers::demo(s);
+        let key = s
+            .catalog
+            .entries()
+            .find(|e| e.title == "Windows invoicing tests")
+            .unwrap()
+            .key();
+        s.open_transfer(&key, true);
+        s.choose_destination(1);
+    }),
     ("remote-session", |s| {
         if s.demo.is_none() {
             return;
