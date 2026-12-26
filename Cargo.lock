@@ -2458,6 +2458,66 @@ dependencies = [
 ]
 
 [[package]]
+name = "interlinked"
+version = "0.1.0"
+dependencies = [
+ "agent-history-lib",
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "cc",
+ "chrono",
+ "dirs 5.0.1",
+ "fs2",
+ "futures-util",
+ "ghostty-vt",
+ "image",
+ "interlinked-host",
+ "notify",
+ "png",
+ "portable-pty",
+ "pulldown-cmark 0.13.6",
+ "qrcode",
+ "reqwest",
+ "rune",
+ "rune-kit",
+ "rune-theme-opencode",
+ "serde",
+ "serde_json",
+ "sha2",
+ "shlex",
+ "similar",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "ureq 2.12.1",
+ "url",
+ "uuid",
+ "which",
+]
+
+[[package]]
+name = "interlinked-host"
+version = "0.1.0"
+dependencies = [
+ "agent-history-lib",
+ "anyhow",
+ "chrono",
+ "claude-agents-sdk",
+ "codex-sdk-rs",
+ "dirs 5.0.1",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "toml_edit",
+ "url",
+ "uuid",
+ "which",
+]
+
+[[package]]
 name = "ipnet"
 version = "2.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2836,66 +2896,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
-]
-
-[[package]]
-name = "meta-harness"
-version = "0.1.0"
-dependencies = [
- "agent-history-lib",
- "anyhow",
- "axum",
- "base64 0.22.1",
- "cc",
- "chrono",
- "dirs 5.0.1",
- "fs2",
- "futures-util",
- "ghostty-vt",
- "image",
- "meta-harness-host",
- "notify",
- "png",
- "portable-pty",
- "pulldown-cmark 0.13.6",
- "qrcode",
- "reqwest",
- "rune",
- "rune-kit",
- "rune-theme-opencode",
- "serde",
- "serde_json",
- "sha2",
- "shlex",
- "similar",
- "tempfile",
- "tokio",
- "tokio-tungstenite",
- "ureq 2.12.1",
- "url",
- "uuid",
- "which",
-]
-
-[[package]]
-name = "meta-harness-host"
-version = "0.1.0"
-dependencies = [
- "agent-history-lib",
- "anyhow",
- "chrono",
- "claude-agents-sdk",
- "codex-sdk-rs",
- "dirs 5.0.1",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-stream",
- "toml_edit",
- "url",
- "uuid",
- "which",
 ]
 
 [[package]]

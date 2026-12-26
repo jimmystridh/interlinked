@@ -27,7 +27,7 @@ pub struct HistoryRoots {
     /// The Claude desktop app's folder, which keeps its Cowork sessions and
     /// the titles of its Code-tab sessions.
     pub claude_desktop: PathBuf,
-    /// agent-history's own data: search index, backups.
+    /// Application data, including the search index and backups.
     pub data_dir: PathBuf,
 }
 
@@ -65,7 +65,7 @@ impl HistoryRoots {
                 .join("opencode.db"),
             gemini_home: home.join(".gemini"),
             claude_desktop: Self::desktop_under(home),
-            data_dir: home.join(".local").join("share").join("meta-harness"),
+            data_dir: crate::paths::app_dir(&home.join(".local").join("share")),
         }
     }
 }

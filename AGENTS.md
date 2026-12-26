@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Meta Harness is a native macOS workspace for continuing Claude Code and Codex sessions, forked from Agent History.
+Interlinked is a native macOS workspace for continuing Claude Code and Codex sessions, forked from Agent History.
 
 Read these first:
 
@@ -15,13 +15,13 @@ Read these first:
 
 ## What it is
 
-Three frontends over one library, all reading the same Harness storage and Meta Harness data:
+Three frontends over one library, all reading the same Harness storage and Interlinked data:
 
 | Frontend | Binary | Crate / path |
 |---|---|---|
 | Terminal UI | `agent-history` | `crates/agent-history-tui` (ratatui) |
 | CLI | `ah` | `crates/agent-history-cli` |
-| Desktop app (macOS) | `meta-harness`, bundled as `Meta Harness.app` | `crates/meta-harness` (Rune) |
+| Desktop app (macOS) | `interlinked`, bundled as `Interlinked.app` | `crates/interlinked` (Rune) |
 
 Harnesses read: **Claude Code** (plus the Claude desktop app's Code-tab and Cowork sessions), **Codex**, **Factory Droid**, **OpenCode** and **Google Antigravity**. What each supports (continue, resume, rename, archive, duplicate, repath, transfer, export) comes from one capability query, `AgentHistory::supports(meta, SessionOperation)`, and every frontend hides what a Session doesn't support.
 
@@ -46,7 +46,7 @@ crates/agent-history-lib/src/
   settings.rs resume.rs terminal.rs export.rs project.rs tail.rs head_cache.rs
   fixtures.rs fixtures/    A fake $HOME with every Harness, for --demo and tests
 crates/agent-history-cli/src/commands/   one file per `ah` command
-crates/meta-harness/src/
+crates/interlinked/src/
   main.rs       AppSpec, key handling, live-tail and scroll tests
   state.rs      App state, Dialog, toasts, selection
   workers.rs    Background threads and the Message channel back to the UI
@@ -73,7 +73,7 @@ crates/meta-harness/src/
   view/split.rs    Resizable Session panes backed by independent live tails
   shortcuts.rs  The one keyboard-shortcut table (keys, menu hints, tooltips, ? sheet)
   labeling.rs semantic.rs links.rs scenes.rs view/
-crates/meta-harness-host/src/
+crates/interlinked-host/src/
   main.rs protocol.rs   SSH helper and versioned stdio messages
   runner.rs runner/ Shared Codex app-server, Claude Code SDK and Antigravity ACP workers
   catalog.rs models.rs workspace.rs  Session keys and portable turn settings
@@ -91,7 +91,7 @@ cargo run -p agent-history -- --demo           # TUI on fixture data
 cargo run -p agent-history-cli -- list         # ah
 
 cargo test --all                               # full suite, including all golden screenshots on macOS
-cargo test -p meta-harness shortcut       # by name
+cargo test -p interlinked shortcut       # by name
 cargo test -- --ignored                        # tests against real data on this machine
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all
@@ -101,12 +101,12 @@ Before every commit, all three must be clean: `cargo fmt --all`, clippy with `-D
 
 ### Golden screenshots (desktop app)
 
-`crates/meta-harness/tests/goldens.rs` renders every scene in `scenes.rs`, light and dark, at 1280×820, and compares them with `tests/golden/*.png`. It runs on macOS only, because fonts render differently elsewhere.
+`crates/interlinked/tests/goldens.rs` renders every scene in `scenes.rs`, light and dark, at 1280×820, and compares them with `tests/golden/*.png`. It runs on macOS only, because fonts render differently elsewhere.
 
 ```bash
-cargo test -p meta-harness --test goldens -- scenes_match_their_goldens::settings --exact
-RUNE_BLESS=1 cargo test -p meta-harness --test goldens   # write new goldens
-target/debug/meta-harness --snap /tmp/x.png --scene settings --settle \
+cargo test -p interlinked --test goldens -- scenes_match_their_goldens::settings --exact
+RUNE_BLESS=1 cargo test -p interlinked --test goldens   # write new goldens
+target/debug/interlinked --snap /tmp/x.png --scene settings --settle \
   --size 1280x820 --scale 1 --theme dark --demo                # one scene
 ```
 
@@ -117,12 +117,12 @@ target/debug/meta-harness --snap /tmp/x.png --scene settings --settle \
 ### Building and installing the apps
 
 ```bash
-crates/meta-harness/bundle.sh             # → target/release/bundle/Meta Harness.app (ad-hoc signed)
-ditto "target/release/bundle/Meta Harness.app" "/Applications/Meta Harness.app"
+crates/interlinked/bundle.sh             # → target/release/bundle/Interlinked.app (ad-hoc signed)
+ditto "target/release/bundle/Interlinked.app" "/Applications/Interlinked.app"
 install -m 755 target/release/ah target/release/agent-history ~/.local/bin/
 ```
 
-Quit the running app first (`pkill -f "Meta Harness.app/Contents/MacOS"`). The bundled binary won't match `target/release/meta-harness` byte for byte, because signing changes it. That's expected.
+Quit the running app first (`pkill -f "Interlinked.app/Contents/MacOS"`). The bundled binary won't match `target/release/interlinked` byte for byte, because signing changes it. That's expected.
 
 ## Rules that matter here
 
@@ -137,12 +137,13 @@ Quit the running app first (`pkill -f "Meta Harness.app/Contents/MacOS"`). The b
 - **One source of truth per concept**:
   - shortcuts live only in `shortcuts.rs`;
   - capabilities only in the library's capability query;
-  - Stars and Labels only in the Meta Harness data dir, never written into a Harness.
+  - Stars and Labels only in the Interlinked data dir, never written into a Harness.
 - **The UI thread never does I/O that can take long.** Listing, blocker checks (is the Session open elsewhere?), search, embedding and actions run in `workers.rs` threads and report back as `Message`s.
 - **Live tail must not flicker** (see the spec's "Live tail" rules): keep Part keys stable, and append rather than rebuild.
-- **Meta Harness files:**
-  - Data lives in `~/.local/share/meta-harness/`: `search.sqlite`, `semantic.sqlite`, `models/`, `stars.json`, `labels.json`, `workspace/`, `t3-remote.json`, `profiles/` and `backups/`.
-  - Settings live in `~/.config/meta-harness/config.json`, with the desktop app's view state under `"desktop"`.
+- **Interlinked files:**
+  - On upgrades, each XDG root reuses its existing `meta-harness` directory if `interlinked` is absent. Use the shared path helpers.
+  - Data lives in `~/.local/share/interlinked/`: `search.sqlite`, `semantic.sqlite`, `models/`, `stars.json`, `labels.json`, `workspace/`, `t3-remote.json`, `profiles/` and `backups/`.
+  - Settings live in `~/.config/interlinked/config.json`, with the desktop app's view state under `"desktop"`.
   - Write both by re-reading, merging and replacing atomically: the TUI, `ah` and the app may run at once.
 
 ## Code style
@@ -155,7 +156,7 @@ Quit the running app first (`pkill -f "Meta Harness.app/Contents/MacOS"`). The b
 
 ## SDK checks
 
-Use the local process fixtures in `crates/meta-harness-host/tests/fixtures` for all three harnesses. Tests must not contact a real agent account.
+Use the local process fixtures in `crates/interlinked-host/tests/fixtures` for all three harnesses. Tests must not contact a real agent account.
 Keep the session ID, harness and working directory together. New turns resume the
 existing session. A first send from an explicit new draft, fork, side chat,
 delegated task or first switch to another Harness may create a Session.
@@ -165,5 +166,5 @@ Do not use the Codex SDK default approval callback.
 
 ## Git
 
-The private repository is `jimmystridh/meta-harness`. The original Agent History
+The private repository is `jimmystridh/interlinked`. The original Agent History
 repository is the read-only upstream. Only push this fork to `origin`.

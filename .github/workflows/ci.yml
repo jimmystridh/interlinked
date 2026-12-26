@@ -1,4 +1,4 @@
-name: Meta Harness
+name: Interlinked
 
 on:
   push:
@@ -23,19 +23,19 @@ jobs:
         include:
           - os: ubuntu-latest
             artifact: linux-x86_64
-            binary: meta-harness-host
+            binary: interlinked-host
           - os: windows-latest
             artifact: windows-x86_64
-            binary: meta-harness-host.exe
+            binary: interlinked-host.exe
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-      - run: cargo test --locked -p meta-harness-host
-      - run: cargo build --locked --release -p meta-harness-host
+      - run: cargo test --locked -p interlinked-host
+      - run: cargo build --locked --release -p interlinked-host
       - uses: actions/upload-artifact@v4
         with:
-          name: meta-harness-host-${{ matrix.artifact }}
+          name: interlinked-host-${{ matrix.artifact }}
           path: target/release/${{ matrix.binary }}
           if-no-files-found: error
 
@@ -59,7 +59,7 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace
       - name: Check desktop and helper together
-        run: META_TEST_HOST="$PWD/target/debug/meta-harness-host" cargo test --locked --workspace --bin meta-harness host_round_trip_with_two_approvals -- --ignored
+        run: INTERLINKED_TEST_HOST="$PWD/target/debug/interlinked-host" cargo test --locked --workspace --bin interlinked host_round_trip_with_two_approvals -- --ignored
       - name: Keep mismatching screenshots
         if: failure()
         uses: actions/upload-artifact@v4
@@ -67,12 +67,12 @@ jobs:
           name: golden-mismatches
           path: target/tmp/golden-mismatch-*.png
           if-no-files-found: ignore
-      - name: Bundle Meta Harness
+      - name: Bundle Interlinked
         run: |
-          crates/meta-harness/bundle.sh
+          crates/interlinked/bundle.sh
           cd target/release/bundle
-          ditto -c -k --keepParent "Meta Harness.app" "$GITHUB_WORKSPACE/meta-harness-macos.zip"
+          ditto -c -k --keepParent "Interlinked.app" "$GITHUB_WORKSPACE/interlinked-macos.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: meta-harness-macos
-          path: meta-harness-macos.zip
+          name: interlinked-macos
+          path: interlinked-macos.zip

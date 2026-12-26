@@ -1,4 +1,4 @@
-# Meta Harness desktop app
+# Interlinked desktop app
 
 Decisions from the design interview that are not recorded as ADRs. Terms are defined in [`CONTEXT.md`](../CONTEXT.md); architectural decisions live in [`docs/adr/`](adr/).
 
@@ -10,7 +10,7 @@ Decisions from the design interview that are not recorded as ADRs. Terms are def
 
 ## Packaging
 
-- Crate `crates/meta-harness`, binary `meta-harness`, macOS bundle `Meta Harness.app` (ad-hoc signed; no notarisation in v1).
+- Crate `crates/interlinked`, binary `interlinked`, macOS bundle `Interlinked.app` (ad-hoc signed; no notarisation in v1).
 - Rune is pinned to one `dev` rev; its `[patch.crates-io]` block lives in the root `Cargo.toml`. The virtual workspace defaults to the native app. The terminal UI lives in crates/agent-history-tui.
 - CI builds the GUI and checks goldens on macOS only.
 
@@ -28,10 +28,14 @@ Decisions from the design interview that are not recorded as ADRs. Terms are def
 
 ## Settings and data
 
-- Settings: `~/.config/meta-harness/config.json`. Shared keys (Harness commands, preferred terminal) are read by every frontend; TUI view state keeps its existing top-level keys; GUI view state lives under `"desktop": { … }`. Writes re-read, merge only changed keys, and replace the file atomically (temp file + rename).
+For each XDG root, Interlinked uses the existing `meta-harness` directory
+when the new directory is absent. Profiles retain their T3 environment IDs
+and grants. The Jira Keychain service identifier stays unchanged.
+
+- Settings: `~/.config/interlinked/config.json`. Shared keys (Harness commands, preferred terminal) are read by every frontend; TUI view state keeps its existing top-level keys; GUI view state lives under `"desktop": { … }`. Writes re-read, merge only changed keys, and replace the file atomically (temp file + rename).
 - Claude desktop app (read-only): Cowork sessions are listed from the app's `local-agent-mode-sessions` records and the transcripts its VM kept, with the app's title, archive state and the user-picked folder as Working directory; they show "Cowork" instead of the Harness name and offer no Resume, rename, archive, duplicate or move. Code-tab sessions are ordinary Claude Code transcripts that the app also lists; they show "Claude desktop" instead of the Harness name and take the app's title unless renamed. Copying to "Claude Code (desktop app)" writes the Claude Code transcript and opens `claude://resume?session=<id>`, the app's own link for taking a terminal session into its Code tab: the app, launched if needed, writes its record under the account it is signed in to and opens the copy, with no restart (it reads its session list only at start). It needs the Session's folder to exist. Demo mode never opens the link; if opening fails, the copy stays in Claude Code's history and the app lists it after a restart. The app's session folders are watched.
 - Transcript links: web links open in the browser; links to local files and folders (absolute, `~/`, `file://`, or relative to the Working directory, with any `:line`, `:line:col` or `#L12` suffix dropped) open in their default app; files that would run are revealed in Finder instead; a file that is gone says so.
-- Data: `~/.local/share/meta-harness/` — `labels.json` (Labels and which Sessions have them, written and watched like Stars), `stars.json` (Stars; the TUI marks them `★` and toggles with `*`, `ah star` / `ah unstar` / `ah list --starred` in the CLI; written like settings: re-read, merge, atomic replace; watched so other frontends' changes show live), `search.sqlite`, `semantic.sqlite` and `models/` (Semantic search, removed by turning it off), and `backups/codex/<id>/<timestamp>.jsonl` before every Codex mutation.
+- Data: `~/.local/share/interlinked/` — `labels.json` (Labels and which Sessions have them, written and watched like Stars), `stars.json` (Stars; the TUI marks them `★` and toggles with `*`, `ah star` / `ah unstar` / `ah list --starred` in the CLI; written like settings: re-read, merge, atomic replace; watched so other frontends' changes show live), `search.sqlite`, `semantic.sqlite` and `models/` (Semantic search, removed by turning it off), and `backups/codex/<id>/<timestamp>.jsonl` before every Codex mutation.
 - Settings window (⌘,): Harness commands, terminal, theme (system/light/dark), search-tool-output default, index status + rebuild, Semantic search (turn on, rebuild, remove).
 
 ## Window layout
@@ -104,7 +108,7 @@ Each leaves `cargo fmt`, `cargo clippy --all-targets --all-features -- -D warnin
 5. GUI behaviour: actions and dialogs, resume launchers, ⌘K/⌘F, live tail, Settings.
 6. `.app` bundle and macOS CI job.
 
-## Continuing work in Meta Harness
+## Continuing work in Interlinked
 
 The desktop composer takes precedence over the external Resume workflow.
 A live, writable Codex or Claude Code Session accepts a follow-up in place.
@@ -216,12 +220,12 @@ second operation fails. Move and Duplicate apply only to unlinked Sessions.
 Settings → Computers and /computers manage SSH destinations. Browse Tailscale
 reads the local Tailscale peer list on demand. Choosing a device only fills
 in the address. Connect requires noninteractive SSH access, a known host key
-and the matching meta-harness-host executable on the remote PATH. Successful
+and the matching interlinked-host executable on the remote PATH. Successful
 connections are saved in the active profile under `ssh_computers`. Disconnect
 disables reconnect at launch. Forget removes the saved destination.
 
 Each operation starts a helper through the system SSH client. The only remote
-command is `meta-harness-host --stdio`. A versioned JSON-lines protocol carries
+command is `interlinked-host --stdio`. A versioned JSON-lines protocol carries
 catalogs, paged Transcripts, models, turns, approvals, answers and cancellation.
 The helper uses the remote user's Harness roots, agent binaries and settings.
 Resume verifies the Harness, native ID and Working directory. A failed

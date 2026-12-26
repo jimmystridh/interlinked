@@ -1,4 +1,4 @@
-# Meta Harness
+# Interlinked
 
 A native macOS workspace for continuing Claude Code and Codex Sessions. The original history tools and readers remain available.
 
@@ -7,14 +7,14 @@ A native macOS workspace for continuing Claude Code and Codex Sessions. The orig
 ### Sources
 
 **Harness**:
-A coding-agent tool whose local history Meta Harness reads: Claude Code, Codex, Droid, OpenCode, or Antigravity.
+A coding-agent tool whose local history Interlinked reads: Claude Code, Codex, Droid, OpenCode, or Antigravity.
 _Avoid_: Provider, agent, backend, source
 
 **Desktop session**:
 A Claude Code Session the Claude desktop app's Code tab lists. Its transcript sits with the terminal's, but the terminal and the app keep separate lists, so a copy into Claude Code goes to one or the other.
 
 **Cowork session**:
-A Claude Code Session the Claude desktop app ran in its own virtual machine. It belongs to the Claude Code Harness, but the app owns its files, so Meta Harness reads it and never changes it, and it cannot be resumed from a terminal. Its Project is the folder the user picked for it in the app.
+A Claude Code Session the Claude desktop app ran in its own virtual machine. It belongs to the Claude Code Harness, but the app owns its files, so Interlinked reads it and never changes it, and it cannot be resumed from a terminal. Its Project is the folder the user picked for it in the app.
 
 **Session**:
 One continuous interaction between a user and a Harness, stored by that Harness as a single file, mission, or database record.
@@ -66,11 +66,11 @@ The directory a Session was run in, as recorded by its Harness.
 _Avoid_: Path, cwd
 
 **Star**:
-A user's own mark on a Top-level Session, kept by Meta Harness for every Harness and never written into a Harness's storage. It belongs to the Session's Harness and id, so it survives rename, Working-directory moves and archiving, and is not carried over to copies.
+A user's own mark on a Top-level Session, kept by Interlinked for every Harness and never written into a Harness's storage. It belongs to the Session's Harness and id, so it survives rename, Working-directory moves and archiving, and is not carried over to copies.
 _Avoid_: Pin (Codex's own flag), favourite, bookmark
 
 **Label**:
-A name and colour the user gives Sessions to find them again; a Session can have any number. Like a Star it is kept by Meta Harness for every Harness, never written into a Harness's storage, belongs to the Session's Harness and id, and is not carried over to copies. Deleting a Label takes it off every Session and never touches the Sessions.
+A name and colour the user gives Sessions to find them again; a Session can have any number. Like a Star it is kept by Interlinked for every Harness, never written into a Harness's storage, belongs to the Session's Harness and id, and is not carried over to copies. Deleting a Label takes it off every Session and never touches the Sessions.
 _Avoid_: Tag (Antigravity's own field), category, folder
 
 **Semantic search**:

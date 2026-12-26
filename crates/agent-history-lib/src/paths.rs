@@ -3,14 +3,14 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{HistoryError, Result};
 
-/// meta-harness's own data (search index, backups): `$XDG_DATA_HOME/meta-harness`,
-/// defaulting to `~/.local/share/meta-harness` on every platform.
+/// Interlinked data under `$XDG_DATA_HOME/interlinked`,
+/// defaulting to `~/.local/share/interlinked` on every platform.
 pub fn data_dir() -> PathBuf {
     xdg_dir("XDG_DATA_HOME", &[".local", "share"])
 }
 
-/// meta-harness's settings: `$XDG_CONFIG_HOME/meta-harness`, defaulting to
-/// `~/.config/meta-harness`.
+/// Interlinked settings under `$XDG_CONFIG_HOME/interlinked`, defaulting to
+/// `~/.config/interlinked`.
 pub fn config_dir() -> PathBuf {
     xdg_dir("XDG_CONFIG_HOME", &[".config"])
 }
@@ -25,7 +25,18 @@ fn xdg_dir(variable: &str, fallback: &[&str]) -> PathBuf {
                 |path, part| path.join(part),
             )
         });
-    base.join("meta-harness")
+    app_dir(&base)
+}
+
+/// Use existing profiles in place so absolute paths in drafts and backups remain valid.
+pub(crate) fn app_dir(base: &Path) -> PathBuf {
+    let current = base.join("interlinked");
+    let previous = base.join("meta-harness");
+    if !current.exists() && previous.is_dir() {
+        previous
+    } else {
+        current
+    }
 }
 
 /// Returns the archive directory path for the given projects directory.
@@ -64,6 +75,20 @@ pub fn compute_relative_path(source: &Path, projects_dir: &Path) -> Result<PathB
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_installs_use_interlinked_and_upgrades_keep_their_existing_profiles() {
+        let home = tempfile::tempdir().unwrap();
+        let base = home.path();
+        let previous = base.join("meta-harness");
+        let current = base.join("interlinked");
+        assert_eq!(app_dir(base), current);
+        fs::create_dir(&previous).unwrap();
+        assert_eq!(app_dir(base), previous);
+        assert!(!current.exists());
+        fs::create_dir(&current).unwrap();
+        assert_eq!(app_dir(base), current);
+    }
 
     #[test]
     fn test_encode_path_to_dir_name() {

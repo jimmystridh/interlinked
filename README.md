@@ -2,7 +2,7 @@
   <img src="docs/images/icon.png" width="104" height="104" alt="">
 </p>
 
-<h1 align="center">Meta Harness</h1>
+<h1 align="center">Interlinked</h1>
 
 Start a Codex, Claude Code or Antigravity session on your Mac or pick an existing one
 and send the next message in its recorded working directory. You can switch projects while it works, see tool calls,
@@ -12,7 +12,7 @@ another agent without leaving the session. You can also [work on Windows and Lin
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshot-dark.png">
-    <img src="docs/images/screenshot-light.png" alt="Meta Harness showing a Codex session and its message composer" width="100%">
+    <img src="docs/images/screenshot-light.png" alt="Interlinked showing a Codex session and its message composer" width="100%">
   </picture>
 </p>
 
@@ -30,13 +30,26 @@ cargo run               # Your local sessions
 To build an ad-hoc signed app you can open from Finder, run
 
 ```sh
-crates/meta-harness/bundle.sh
-open "target/release/bundle/Meta Harness.app"
+crates/interlinked/bundle.sh
+open "target/release/bundle/Interlinked.app"
 ```
 
-For a development bundle, use `crates/meta-harness/bundle.sh --debug`.
+For a development bundle, use `crates/interlinked/bundle.sh --debug`.
 It writes to `target/debug/bundle/`. The development profile omits debug
 symbols and incremental artifacts to keep Rune builds smaller.
+
+### Upgrading from Meta Harness
+
+Open **Interlinked.app** after quitting the previous version. Interlinked
+reuses existing `meta-harness` settings and data directories in place, including
+profiles, drafts, saved computers and T3 pairings. New installs use
+`~/.config/interlinked` and `~/.local/share/interlinked`. If both names exist
+under the same XDG root, the `interlinked` directory takes precedence.
+macOS may ask for permissions again under the new bundle identifier.
+
+The SSH helper is now called `interlinked-host` (`interlinked-host.exe` on
+Windows). [Install the matching helper](#set-up-each-computer-once) on any
+computer running the previous version before reconnecting.
 
 ## Start a session
 
@@ -125,13 +138,13 @@ entry with the same name overrides an all-folders entry, even when disabled.
 - **Edit**, **Disable** and **Remove** affect the next turn. Only add
   servers you trust. Local commands run with your account's access.
 
-This list belongs to the active Meta Harness profile. It supplements the
+This list belongs to the active Interlinked profile. It supplements the
 configuration that each CLI loads on its own. Manage those entries in
 their original CLI. These settings apply to Mac sessions started from T3 Remote.
 
 ## Work on Windows and Linux computers
 
-Meta Harness on your Mac can start and resume sessions on another computer
+Interlinked on your Mac can start and resume sessions on another computer
 over SSH. Your paired T3 Code app reaches the same sessions through the Mac.
 The host runs the agent in its own project folder with its own CLI login and
 MCP configuration. You don't need a second checkout on the Mac.
@@ -147,16 +160,16 @@ MCP configuration. You don't need a second checkout on the Mac.
 2. As the account you will SSH into, install and sign in to Codex, Claude Code
    or Antigravity. Check that the CLI works from that account's SSH shell.
 3. Download the matching artifact from a successful
-   [Meta Harness workflow run](https://github.com/jimmystridh/meta-harness/actions/workflows/ci.yml).
+   [Interlinked workflow run](https://github.com/jimmystridh/interlinked/actions/workflows/ci.yml).
    Use the same run as the Mac app. Extract the archive on the computer.
 
-   - **Windows x64** — `meta-harness-host-windows-x86_64`. Put
-     `meta-harness-host.exe` in a folder on that user's PATH.
-   - **Linux x86_64** — `meta-harness-host-linux-x86_64`. To install the
+   - **Windows x64** — `interlinked-host-windows-x86_64`. Put
+     `interlinked-host.exe` in a folder on that user's PATH.
+   - **Linux x86_64** — `interlinked-host-linux-x86_64`. To install the
      extracted file in a directory on your SSH PATH, for example, run
-     `install -Dm755 meta-harness-host "$HOME/.local/bin/meta-harness-host"`.
+     `install -Dm755 interlinked-host "$HOME/.local/bin/interlinked-host"`.
    - **From source** — with Rust installed, run
-     `cargo build --locked --release -p meta-harness-host` from the workspace
+     `cargo build --locked --release -p interlinked-host` from the workspace
      root and copy the executable from `target/release/` to your SSH PATH.
 
 4. In Terminal on the Mac, use the actual SSH username and Tailscale name.
@@ -166,7 +179,7 @@ MCP configuration. You don't need a second checkout on the Mac.
    ```sh
    ssh sam@office-pc
    # Exit the remote shell, then run this on the Mac
-   ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes sam@office-pc meta-harness-host --version
+   ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes sam@office-pc interlinked-host --version
    ```
 
    If the second command fails, check the noninteractive PATH, SSH key
@@ -191,14 +204,14 @@ connections in this profile and reconnects at launch.
   including responding to approvals, select **Share with T3**. Sharing is
   off by default. Tap the checked option to revoke it. **Disconnect** also
   removes the computer from the sidebar and stops automatic reconnection.
-- Keep the Mac awake, Meta Harness running and the live session list selected
+- Keep the Mac awake, Interlinked running and the live session list selected
   for phone access. **Activity → Keep working when the window closes** lets
-  you close the Mac window. On the phone, use the existing Meta Harness
+  you close the Mac window. On the phone, use the existing Interlinked
   environment. New phone sessions use an existing project on the selected
   computer.
 - Use **Refresh** after working directly on the other computer. A dropped
   connection can leave the outcome of a turn uncertain. Review the
-  transcript before resending. Meta Harness never retries a prompt on its own.
+  transcript before resending. Interlinked never retries a prompt on its own.
 
 Remote transcripts show recent messages and tool summaries. Earlier pages
 stay on the host after roughly 1,200 turns or 8 MB, and long messages can
@@ -211,15 +224,15 @@ computers. Choose the provider default if a model is unavailable on a host.
 
 ## Connect the T3 Code iPhone app over Tailscale
 
-1. Connect the Mac and iPhone to the same tailnet. Keep Meta Harness open
+1. Connect the Mac and iPhone to the same tailnet. Keep Interlinked open
    on the Mac with the live session list selected and the Mac awake.
 2. Open **Settings → T3 Remote → Pair phone**. If macOS asks, allow incoming
-   connections for **Meta Harness**.
+   connections for **Interlinked**.
 3. In [T3 Code from the App Store](https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824),
    tap **Connect locally instead** on the welcome screen or **Add environment**
    if already connected. Tap **Scan QR code**, scan the code on the Mac and
    tap the checkmark. The code works once and expires in five minutes.
-4. Select **Meta Harness** and open a session. The agent runs on the computer
+4. Select **Interlinked** and open a session. The agent runs on the computer
    named in the project, or on the Mac for local projects. You can also start
    a supervised session in an existing project.
 
@@ -352,7 +365,7 @@ they support. **Refresh** repeats discovery. No prompt is sent during discovery.
 
 Choosing a model keeps your draft. Sending to a different model in the same
 agent resumes the original session. **Sending to the other agent shares
-context with that service.** On the first switch, Meta Harness starts one
+context with that service.** On the first switch, Interlinked starts one
 session with the receiving agent in the same directory. Subsequent switches
 resume the matching native session. Both appear in one desktop row. The
 terminal tools and each agent's own history still show the native sessions.
@@ -421,8 +434,8 @@ session before continuing it.
 - Search indexes local history. Connected computers supply their own session lists. Optional semantic search
   downloads a model and runs locally. App settings, snoozes, model preferences
   and linked session IDs live in
-  `~/.config/meta-harness/config.json`. Stars, labels, search indexes, exports
-  and backups live under `~/.local/share/meta-harness/`. Both respect XDG paths.
+  `~/.config/interlinked/config.json`. Stars, labels, search indexes, exports
+  and backups live under `~/.local/share/interlinked/`. Both respect XDG paths.
   The `workspace/` data folder holds plain-text drafts, goals, queues, related
   session links, handoff receipts and pasted PNGs. Treat it as sensitive.
   Pasted images are retained locally. Additional profiles use separate
@@ -434,18 +447,18 @@ To exercise the Mac transport and compiled SSH helper with a fixture CLI,
 run the following on the Mac. The test uses pipes and a temporary home.
 
 ```sh
-cargo build --locked -p meta-harness-host
-META_TEST_HOST="$PWD/target/debug/meta-harness-host" \
-  cargo test --workspace --bin meta-harness host_round_trip_with_two_approvals -- --ignored
+cargo build --locked -p interlinked-host
+INTERLINKED_TEST_HOST="$PWD/target/debug/interlinked-host" \
+  cargo test --workspace --bin interlinked host_round_trip_with_two_approvals -- --ignored
 ```
 
 The remote interoperability check runs against T3 Code's own Effect RPC
 client and HTTP schemas. With Bun and a T3 Code checkout with its dependencies
-installed, run the following from the Meta Harness root.
+installed, run the following from the Interlinked root.
 
 ```sh
 T3_CONTRACTS="$HOME/code/3rd/t3code/packages/contracts" \
-  cargo test --workspace --bin meta-harness t3_client_interop -- --ignored
+  cargo test --workspace --bin interlinked t3_client_interop -- --ignored
 ```
 
 It uses a temporary fixture profile and loopback. The reference iOS production
@@ -453,7 +466,7 @@ build is 2.6.2 (`695890a4554`). See [desktop behavior](docs/desktop-spec.md)
 for protocol coverage.
 
 This is a fork of [Agent History](https://github.com/jimmystridh/agent-history)
-at `624da0e`. The native Rune app in `crates/meta-harness` is the default
+at `624da0e`. The native Rune app in `crates/interlinked` is the default
 workspace member. The shared readers, original terminal browser and CLI
 remain in `crates/agent-history-{lib,tui,cli}`. Use `cargo run -p agent-history`
 or `cargo run -p agent-history-cli -- --help` for the terminal tools.

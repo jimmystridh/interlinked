@@ -6,7 +6,7 @@ description: Find, read, resume, tag and manage the user's coding-agent sessions
 # Agent history (`ah`)
 
 `ah` reads every local coding-agent session from all five harnesses in one
-place. The Meta Harness desktop app and the `agent-history` TUI share its
+place. The Interlinked desktop app and the `agent-history` TUI share its
 stars, labels and search index.
 
 ## Ground rules

@@ -1,12 +1,12 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
-default-members = ["crates/meta-harness"]
+default-members = ["crates/interlinked"]
 
 [workspace.package]
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/jimmystridh/meta-harness"
+repository = "https://github.com/jimmystridh/interlinked"
 keywords = ["claude-code", "codex", "coding-agents", "session-history", "tui"]
 categories = ["command-line-utilities", "development-tools"]
 

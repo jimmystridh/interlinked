@@ -1,5 +1,5 @@
 //! Settings shared by every agent-history frontend, in
-//! `$XDG_CONFIG_HOME/meta-harness/config.json`.
+//! `$XDG_CONFIG_HOME/interlinked/config.json`.
 //!
 //! The file is one JSON object. Harness commands and the terminal live at the
 //! top level and are shared; each frontend may keep its own view state, the

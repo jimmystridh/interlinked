@@ -1,8 +1,10 @@
-# Meta Harness and its origins
+# Interlinked and its origins
 
-## Meta Harness (26 December 2026)
+## Interlinked (26 December 2026)
 
-Meta Harness began at commit `624da0e` on Agent History's main branch.
+Interlinked began as Meta Harness at commit `624da0e` on Agent History's main
+branch. The rename preserved the repository history, native Session IDs
+and existing profile directories.
 It makes the native Mac app the default and adds in-window continuation
 through the Codex and Claude Code Rust SDKs. Snooze handles temporary
 deferral. Archive and Restore use the existing Harness storage operations.

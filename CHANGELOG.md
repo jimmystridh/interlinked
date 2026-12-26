@@ -7,8 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Meta Harness
+### Interlinked
 
+- Rename Meta Harness to Interlinked. The Mac app, SSH helper, T3 environment
+  and downloads use the new name. Existing settings, pairings and session
+  handoffs remain readable.
 - Start and continue Windows and Linux sessions over SSH from the Mac.
   Browse Tailscale devices and share selected computers with T3 Code on iPhone.
   Download the host executables from the Windows and Linux CI jobs.
@@ -37,7 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Continue a selected Codex or Claude Code session in the native Mac app.
   Drafts, streamed replies, approvals and Stop follow the selected session.
 - Snooze sessions until a chosen time and restore work from Archived.
-- Keep Meta Harness settings, labels, stars and search data in separate
+- Keep Interlinked settings, labels, stars and search data in separate
   directories from Agent History.
 
 ## Inherited from Agent History at 624da0e

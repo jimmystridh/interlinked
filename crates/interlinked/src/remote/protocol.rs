@@ -1,0 +1,246 @@
+//! Effect RPC JSON frames. A subscription replaces its snapshot on change, so
+//! reconnects never depend on an event log that the native harness doesn't keep.
+use super::{digest, server::Host, wire};
+use anyhow::{bail, Context, Result};
+use axum::extract::ws::{Message, WebSocket};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+const SHELL: &str = "orchestration.subscribeShell";
+const THREAD: &str = "orchestration.subscribeThread";
+const CONFIG: &str = "subscribeServerConfig";
+const LIFECYCLE: &str = "subscribeServerLifecycle";
+const DISPATCH: &str = "orchestration.dispatchCommand";
+const LAUNCH: &str = "orchestration.launchThread";
+
+struct Subscription {
+    id: Value,
+    tag: String,
+    payload: Value,
+    last: Option<[u8; 32]>,
+    rows: Option<BTreeMap<(&'static str, String), [u8; 32]>>,
+}
+
+impl Subscription {
+    fn shell(&mut self, mut value: Value) -> Option<Value> {
+        let first = self.rows.is_none();
+        let mut previous = self.rows.take().unwrap_or_default();
+        let mut current = BTreeMap::new();
+        let mut changes = vec![];
+        for (field, kind) in [("projects", "project"), ("threads", "thread")] {
+            for row in value[field].as_array_mut().unwrap() {
+                let key = (kind, row["id"].as_str().unwrap().to_owned());
+                let hash = digest(&row.to_string());
+                if !first && previous.remove(&key) != Some(hash) {
+                    let mut delta =
+                        json!({"kind":format!("{kind}.updated"),"sequence":wire::sequence()});
+                    delta[kind] = row.take();
+                    if kind == "thread" {
+                        delta["location"] = json!("active");
+                    }
+                    changes.push(delta);
+                }
+                current.insert(key, hash);
+            }
+        }
+        self.rows = Some(current);
+        if first {
+            let marker = json!({"kind":"synchronized","eventLogId":value["eventLogId"]});
+            return Some(chunk(
+                &self.id,
+                json!([{"kind":"snapshot","snapshot":value},marker]),
+            ));
+        }
+        for ((kind, id), _) in previous.into_iter().rev() {
+            changes.push(if kind=="thread" {
+                json!({"kind":"thread.removed","sequence":wire::sequence(),"location":"active","threadId":id})
+            } else {
+                json!({"kind":"project.removed","sequence":wire::sequence(),"projectId":id})
+            });
+        }
+        (!changes.is_empty()).then(|| chunk(&self.id, Value::Array(changes)))
+    }
+
+    async fn refresh(&mut self, host: &Host) -> Result<Option<Value>> {
+        if self.tag == LIFECYCLE {
+            return Ok(Some(chunk(&self.id, wire::lifecycle(host.environment))));
+        }
+        let mut v = match self.tag.as_str() {
+            SHELL => host.desktop.shell().await?,
+            THREAD => host.desktop.thread(thread_id(&self.payload)?, None).await?,
+            CONFIG => host.desktop.config(host.environment).await?,
+            _ => unreachable!(),
+        };
+        if self.tag == SHELL {
+            return Ok(self.shell(v));
+        }
+        let sequence = v.as_object_mut().unwrap().remove("snapshotSequence");
+        let sum = digest(&v.to_string());
+        if self.last.replace(sum) == Some(sum) {
+            return Ok(None);
+        }
+        if let Some(sequence) = sequence {
+            v["snapshotSequence"] = sequence;
+        }
+        let marker = json!({"kind":"synchronized","eventLogId":host.desktop.run.to_string()});
+        let values = match self.tag.as_str() {
+            THREAD => {
+                v["kind"] = json!("snapshot");
+                json!([v, marker])
+            }
+            _ => json!([{"version":1,"type":"snapshot","config":v}]),
+        };
+        Ok(Some(chunk(&self.id, values)))
+    }
+}
+
+fn chunk(id: &Value, values: Value) -> Value {
+    json!({"_tag":"Chunk","requestId":id,"values":values})
+}
+
+fn thread_id(payload: &Value) -> Result<String> {
+    Ok(payload["threadId"]
+        .as_str()
+        .context("Missing thread ID")?
+        .to_owned())
+}
+
+async fn unary(host: &Host, tag: &str, payload: &Value) -> Result<Value> {
+    let desktop = &host.desktop;
+    match tag {
+        "server.getConfig" => desktop.config(host.environment).await,
+        "server.probe" => {
+            Ok(json!({"serverTime":wire::date(chrono::Utc::now().timestamp_millis())}))
+        }
+        "server.refreshProviders" => {
+            Ok(json!({"providers":desktop.config(host.environment).await?["providers"]}))
+        }
+        "server.getProviderRuntimeModeLimits" => Ok(json!({"limits":[]})),
+        "orchestration.getThreadProjection" => {
+            Ok(desktop.thread(thread_id(payload)?, None).await?["projection"].take())
+        }
+        DISPATCH => {
+            desktop.command(payload.clone(), false).await?;
+            Ok(json!({"sequence":wire::sequence()}))
+        }
+        LAUNCH => {
+            let id = desktop.command(payload.clone(), true).await?;
+            let projection = desktop.thread(id.clone(), None).await?["projection"].take();
+            Ok(json!({"threadId":id,"projection":projection,"resumed":false}))
+        }
+        _ => bail!("Unavailable on Interlinked"),
+    }
+}
+
+fn failure(id: &Value, tag: &str, p: &Value, err: anyhow::Error) -> Value {
+    let message = err.to_string();
+    let error = match tag {
+        DISPATCH => {
+            json!({"_tag":"OrchestrationV2DispatchCommandError","commandId":p["commandId"],"commandType":p["type"],"message":message})
+        }
+        LAUNCH => {
+            json!({"_tag":"OrchestrationV2ThreadLaunchError","commandId":p["commandId"],"projectId":p["projectId"],"message":message})
+        }
+        _ => {
+            json!({"_tag":"EnvironmentAuthorizationError","message":message,"requiredScope":"settings:write"})
+        }
+    };
+    json!({"_tag":"Exit","requestId":id,"exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":error}]}})
+}
+
+async fn frame(host: &Host, streams: &mut Vec<Subscription>, m: Value) -> Result<Option<Value>> {
+    match m["_tag"].as_str() {
+        Some("Ping") => return Ok(Some(json!({"_tag":"Pong"}))),
+        Some("Ack") => return Ok(None),
+        Some("Interrupt") => {
+            streams.retain(|s| s.id != m["requestId"]);
+            return Ok(None);
+        }
+        Some("Request") => {}
+        _ => bail!("Invalid RPC frame"),
+    }
+    let id = &m["id"];
+    let tag = m["tag"].as_str().context("RPC method")?;
+    let payload = &m["payload"];
+    if !(id.is_string() || id.is_number()) || streams.iter().any(|s| s.id == *id) {
+        bail!("Invalid RPC ID");
+    }
+    if matches!(tag, SHELL | THREAD | CONFIG | LIFECYCLE) && streams.len() < 32 {
+        let mut sub = Subscription {
+            id: id.clone(),
+            tag: tag.to_owned(),
+            payload: payload.clone(),
+            last: None,
+            rows: None,
+        };
+        let response = match sub.refresh(host).await {
+            Ok(value) => value,
+            Err(e) => return Ok(Some(failure(id, tag, payload, e))),
+        };
+        streams.push(sub);
+        return Ok(response);
+    }
+    Ok(Some(match unary(host, tag, payload).await {
+        Ok(value) => json!({"_tag":"Exit","requestId":id,"exit":{"_tag":"Success","value":value}}),
+        Err(e) => failure(id, tag, payload, e),
+    }))
+}
+
+async fn send(socket: &mut WebSocket, frame: Value) -> Result<()> {
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        socket.send(Message::Text(frame.to_string().into())),
+    )
+    .await??;
+    Ok(())
+}
+
+pub(super) async fn socket(host: Arc<Host>, mut socket: WebSocket) {
+    let _ = connected(&host, &mut socket).await;
+    let _ = socket.send(Message::Close(None)).await;
+}
+
+async fn connected(host: &Host, socket: &mut WebSocket) -> Result<()> {
+    let mut streams = vec![];
+    let mut changes = host
+        .desktop
+        .request(|s| {
+            Ok(s.remote
+                .changes
+                .get_or_insert_with(|| tokio::sync::watch::channel(0).0)
+                .subscribe())
+        })
+        .await?;
+    let mut shell = *changes.borrow_and_update();
+    let mut next = tokio::time::Instant::now();
+    loop {
+        tokio::select! {
+            msg = socket.recv() => {
+                let Some(msg) = msg else {break};
+                let data = match msg? {
+                    Message::Text(s) => serde_json::from_str(&s)?,
+                    Message::Binary(b) => serde_json::from_slice(&b)?,
+                    Message::Close(_) => break,
+                    _=>continue,
+                };
+                if let Some(response)=frame(host,&mut streams,data).await? {send(socket,response).await?;}
+            }
+            changed = async {
+                tokio::time::sleep_until(next).await;
+                changes.changed().await
+            }, if !streams.is_empty()=> {
+                changed?;
+                let revision = *changes.borrow_and_update();
+                for sub in &mut streams {
+                    if sub.tag==LIFECYCLE || (sub.tag!=THREAD && revision==shell) { continue; }
+                    if let Ok(Some(value))=sub.refresh(host).await {send(socket,value).await?;}
+                }
+                shell = revision;
+                next = tokio::time::Instant::now() + Duration::from_millis(350);
+            }
+        }
+    }
+    Ok(())
+}
