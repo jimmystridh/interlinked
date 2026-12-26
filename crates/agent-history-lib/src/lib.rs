@@ -24,6 +24,7 @@ mod codex_parse;
 mod formatting;
 mod head_cache;
 mod injected;
+mod session_lock;
 
 pub mod antigravity;
 pub mod antigravity_write;

@@ -46,6 +46,15 @@ pub const SCENES: &[Scene] = &[
         open(s, "Fix flaky webhook");
     }),
     ("codex", |s| open(s, "Fix flaky webhook")),
+    ("session-in-use", |s| {
+        open(s, "Fix flaky webhook");
+        let key = s.selected.clone().unwrap();
+        s.blockers.insert(
+            key.clone(),
+            Some(agent_history_lib::Blocker::OpenIn("Codex")),
+        );
+        s.composers.get_mut(&key).unwrap().draft = rune::TextEdit::new("Check the retry logic.");
+    }),
     ("follow-up", |s| {
         open(s, "Fix flaky webhook");
         if let Some(c) = s.selected.as_ref().and_then(|key| s.composers.get_mut(key)) {

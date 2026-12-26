@@ -89,6 +89,7 @@ pub enum Message {
         generation: u64,
         transcript: Arc<Transcript>,
         change: TailChange,
+        remote_blocker: Option<Blocker>,
     },
     TranscriptFailed {
         generation: u64,
@@ -505,10 +506,8 @@ impl Workers {
             .expect("spawn search worker");
     }
 
-    /// Checks what keeps Sessions from being changed, which can take a
-    /// while (an Antigravity family is found by reading its conversations),
-    /// for the latest request only: the pointer sweeping across rows asks
-    /// for many and waits for none.
+    /// Coalesce repeated checks of the same Session without dropping the other
+    /// half of a linked pair or a selection followed by a hover.
     fn spawn_blockers(&mut self) {
         let (tx, requests) = mpsc::channel::<(SessionKey, ConversationMeta)>();
         self.blockers = Some(tx);
@@ -517,14 +516,15 @@ impl Workers {
         thread::Builder::new()
             .name("blockers".into())
             .spawn(move || {
-                while let Ok(mut request) = requests.recv() {
-                    while let Ok(newer) = requests.try_recv() {
-                        request = newer;
-                    }
-                    let (key, meta) = request;
-                    let blocker = history.blocker(&meta);
-                    if !outbox.send(Message::Blocker { key, blocker }) {
-                        return;
+                while let Ok(request) = requests.recv() {
+                    let pending = std::iter::once(request)
+                        .chain(requests.try_iter())
+                        .collect::<std::collections::HashMap<_, _>>();
+                    for (key, meta) in pending {
+                        let blocker = history.blocker(&meta);
+                        if !outbox.send(Message::Blocker { key, blocker }) {
+                            return;
+                        }
                     }
                 }
             })
@@ -558,8 +558,9 @@ impl Workers {
             self.tail_generation[usize::from(companion)].fetch_add(2, Ordering::SeqCst) + 2;
         let out = self.outbox();
         thread::spawn(move || {
-            out.send(match route.read() {
-                Ok(transcript) => Message::Transcript {
+            out.send(match route.snapshot() {
+                Ok((transcript, remote_blocker)) => Message::Transcript {
+                    remote_blocker,
                     generation,
                     transcript,
                     change: TailChange::Reloaded,
@@ -613,6 +614,7 @@ impl Workers {
                 };
                 outbox.send(Message::Transcript {
                     generation,
+                    remote_blocker: None,
                     transcript: combined(&tail, &other),
                     change: TailChange::Reloaded,
                 });
@@ -638,6 +640,7 @@ impl Workers {
                                 generation,
                                 transcript,
                                 change,
+                                remote_blocker: None,
                             }) {
                                 return;
                             }

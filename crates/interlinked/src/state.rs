@@ -247,9 +247,9 @@ pub struct App {
     /// Whether the sidebar's Labels section is expanded.
     pub labels_open: bool,
     pub label_picker: Option<LabelPicker>,
-    /// The row under the pointer, and the app that has it open, if any.
     /// What keeps each Session from being changed, as last checked.
     pub blockers: HashMap<SessionKey, Option<Blocker>>,
+    next_blocker_check: f64,
     pub theme: Theme,
     /// Whether search also reads Tool call output (ADR 0004: opt-in).
     pub search_tool_output: bool,
@@ -380,6 +380,7 @@ impl App {
             labels_open,
             label_picker: None,
             blockers: HashMap::new(),
+            next_blocker_check: 0.,
             theme: Theme::from_setting(&text("theme")),
             search_tool_output: section
                 .get("search_tool_output")
@@ -628,6 +629,7 @@ impl App {
                 generation,
                 transcript,
                 change,
+                remote_blocker,
             } => {
                 let Some(open) = self.pane_generation(generation) else {
                     return false;
@@ -638,6 +640,16 @@ impl App {
                 open.blocks = blocks::blocks(&transcript);
                 open.transcript = Some(transcript);
                 open.error = None;
+                if open
+                    .meta
+                    .path
+                    .as_deref()
+                    .and_then(crate::computers::split)
+                    .is_some()
+                {
+                    let key = open.key.clone();
+                    self.blockers.insert(key, remote_blocker);
+                }
                 self.refresh_find();
                 true
             }
@@ -695,7 +707,8 @@ impl App {
                 _ => false,
             },
             Message::Blocker { key, blocker } => {
-                self.blockers.insert(key, blocker) != Some(blocker)
+                !self.running(self.pairs.root(&key))
+                    && self.blockers.insert(key, blocker) != Some(blocker)
             }
             Message::ActionDone(outcome) => {
                 if let Some(undo) = &outcome.undo {
@@ -1444,8 +1457,28 @@ impl App {
         }
     }
 
+    /// Writer locks can change without any write to the Transcript.
+    pub(crate) fn poll_blocker(&mut self, clock: f64) -> Option<std::time::Duration> {
+        let key = self.selected.as_ref()?;
+        if self.demo.is_some()
+            || !self.can_send(key)
+            || self.running(key)
+            || self.work.local(key)
+            || self.is_ssh(key)
+        {
+            return None;
+        }
+        if clock >= self.next_blocker_check {
+            self.next_blocker_check = clock + 2.;
+            self.check_blocker(&key.clone());
+        }
+        Some(std::time::Duration::from_secs_f64(
+            self.next_blocker_check - clock,
+        ))
+    }
+
     pub(crate) fn check_blocker(&mut self, key: &SessionKey) {
-        if self.work.local(key) || self.is_ssh(key) {
+        if self.work.local(key) || self.is_ssh(key) || self.running(key) {
             return;
         }
         let keys = std::iter::once(key).chain(self.pairs.pair(key).map(|p| &p.peer));
@@ -1461,8 +1494,24 @@ impl App {
         }
     }
 
-    /// What keeps `key` from being changed, as last checked: when the
-    /// pointer arrived on its row or it was opened.
+    /// Only the destination will be resumed. A handoff can still read a busy source.
+    pub fn resume_blocker(&self, key: &SessionKey, harness: Harness) -> Option<Blocker> {
+        if self.running(key) || self.work.local(key) {
+            return None;
+        }
+        let target = if harness == key.harness {
+            key
+        } else {
+            &self
+                .pairs
+                .pair(key)
+                .filter(|pair| pair.peer.harness == harness)?
+                .peer
+        };
+        self.blockers.get(target).copied().flatten()
+    }
+
+    /// Changes to a linked row must be safe for both native Sessions.
     pub fn blocker(&self, key: &SessionKey) -> Option<Blocker> {
         if self.running(key) {
             return Some(Blocker::RunningIn("Interlinked"));

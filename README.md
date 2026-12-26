@@ -84,9 +84,17 @@ so do not rely on grants carrying over to later turns. MCP forms take a JSON
 object matching the displayed schema. For a URL request, review and visit the
 address yourself before confirming. Withdrawn requests disappear automatically.
 
-Each session runs one turn at a time. If Codex holds a writer lock, close that
-session in the other app before continuing. When sending fails, check the
-error and transcript before retrying. If the editor is occupied or more
+Each session runs one turn at a time. A lock above the editor means you
+can read and draft while sending is disabled. Close the session in Codex or
+Claude Code, even if the other window is idle. For Antigravity, wait for it
+to finish. Recent writes can keep the lock visible for up to 30 seconds.
+
+Interlinked checks the selected local session every two seconds. For a
+Windows or Linux session, use **Refresh** after closing it on the other
+computer. Update the SSH helper there to see its lock status. Once the lock
+clears, send the draft yourself or resume a paused queue.
+
+When sending fails, check the error and transcript before retrying. If the editor is occupied or more
 messages are queued, the interrupted prompt goes to the front of the paused
 queue. Otherwise it returns to the editor.
 The footer shows the working directory. Move a session whose directory no

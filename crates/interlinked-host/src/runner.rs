@@ -153,6 +153,7 @@ pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()
         "Mismatched target harness"
     );
     let meta = target.as_ref().unwrap_or(&source);
+    let _turn_lock;
     let mut prompt = draft.display();
     let mut transfer = false;
     let mut fork = None;
@@ -188,6 +189,7 @@ pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()
         if let Some(blocker) = target.as_ref().and_then(|m| history.blocker(m)) {
             bail!("{}", blocker.reason("continue here"));
         }
+        _turn_lock = target.as_ref().map(|m| history.lock_turn(m)).transpose()?;
         if source.harness != harness && !compact {
             channel.working("Preparing handoff…");
             let packed = crate::handoff::prepare(

@@ -1,7 +1,7 @@
 //! One operation per SSH channel. Data and decisions are JSON lines on stdin.
 use std::io::{BufRead, Write};
 
-use agent_history_lib::Harness;
+use agent_history_lib::{Blocker, Harness};
 use anyhow::{ensure, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
@@ -58,6 +58,33 @@ pub enum Control {
     Answer { id: u64, reply: Reply },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Busy {
+    Open,
+    Running,
+    Interlinked,
+}
+
+impl From<Blocker> for Busy {
+    fn from(blocker: Blocker) -> Self {
+        match blocker {
+            Blocker::RunningIn("Interlinked") => Self::Interlinked,
+            Blocker::RunningIn(_) => Self::Running,
+            Blocker::OpenIn(_) => Self::Open,
+        }
+    }
+}
+
+impl Busy {
+    pub fn blocker(self, harness: Harness) -> Blocker {
+        match self {
+            Self::Open => Blocker::OpenIn(harness.label()),
+            Self::Running => Blocker::RunningIn(harness.label()),
+            Self::Interlinked => Blocker::RunningIn("Interlinked"),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Event {
     Hello {
@@ -72,6 +99,8 @@ pub enum Event {
     Transcript {
         messages: Vec<Message>,
         older: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        busy: Option<Busy>,
     },
     Models(Vec<Model>),
     Bound(String),

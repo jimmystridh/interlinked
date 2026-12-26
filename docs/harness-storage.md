@@ -20,6 +20,7 @@ All paths are below `$HOME`. Every root can be pointed elsewhere through `Histor
   - archive moves the file to the archive folder;
   - duplicate copies it with a new id;
   - repath moves it to the new encoded-cwd folder and adds a metadata record with the new `cwd`.
+- Claude Code versions with a Session registry write `sessions/<pid>.json` next to `projects/`. Interlinked matches `sessionId` and the live PID, using process start information when available to reject reused PIDs. An idle terminal can still write to its Session. This check is best effort when a client does not register its Session. See [Claude Code's guidance on concurrent resumes](https://code.claude.com/docs/en/sessions).
 - Resume: `claude --resume <id>`, run in the session's directory.
 
 ### The Claude desktop app
@@ -51,7 +52,7 @@ The app lives in `Library/Application Support/Claude/`. It keeps its own list of
   - Its rollout has `event_msg` turn events. Without them, Codex can resume the thread (the model sees the history) but shows an empty transcript.
   Copies into Codex therefore write both (`transfer.rs`).
 - **Mutations** (`codex_write.rs`, ADR 0003): rename, archive/unarchive (move the rollout plus `threads.archived`), duplicate and repath, each with the five safeguards. A thread whose writer lock is held is refused, with "Open in Codex: close it there to archive"; that is the common case for anyone who leaves Codex terminals open. Backups go to `~/.local/share/interlinked/backups/codex/<id>/<timestamp>.jsonl`.
-- Resume: `codex resume <id>`.
+- Resume: `codex resume <id>`. Interlinked tests the native writer lock directly even for rollout-only Sessions without a state database. A leftover lock file alone does not count.
 
 ## Factory Droid
 

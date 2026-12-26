@@ -332,14 +332,27 @@ impl CodexWriter {
     /// Whether Codex has the thread, or a Child Session that moves with it,
     /// open now, so changes to it would be refused.
     pub fn is_open(&self, id: &str) -> Result<bool> {
-        for thread in self.family(id)? {
-            match self.lock(&thread) {
-                Ok(_) => {}
-                Err(HistoryError::SessionOpen(_)) => return Ok(true),
-                Err(error) => return Err(error),
+        // Rollout-only sessions can have a writer even without a usable state database.
+        if self.lock_held(id)? {
+            return Ok(true);
+        }
+        if !self.home.state_db().exists() {
+            return Ok(false);
+        }
+        for thread in self.family(id)?.into_iter().skip(1) {
+            if self.lock_held(&thread)? {
+                return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    fn lock_held(&self, id: &str) -> Result<bool> {
+        match self.lock(id) {
+            Ok(_) => Ok(false),
+            Err(HistoryError::SessionOpen(_)) => Ok(true),
+            Err(error) => Err(error),
+        }
     }
 
     fn lock(&self, id: &str) -> Result<Option<File>> {

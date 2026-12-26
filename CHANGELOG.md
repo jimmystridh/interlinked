@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Interlinked
 
+- Combine the model picker, permissions, context usage, queue and related
+  Sessions in a compact toolbar with tooltips.
+- Show a lock when a Session is in use elsewhere. Keep drafts editable
+  and check again before resuming on the Mac or an SSH host.
+
 - Rename Meta Harness to Interlinked. The Mac app, SSH helper, T3 environment
   and downloads use the new name. Existing settings, pairings and session
   handoffs remain readable.

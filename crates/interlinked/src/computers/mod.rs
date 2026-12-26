@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use agent_history_lib::{
-    ConversationMeta, Harness, Part, Project, Role, SessionKind, Settings, Transcript, Turn,
+    Blocker, ConversationMeta, Harness, Part, Project, Role, SessionKind, Settings, Transcript,
+    Turn,
 };
 use anyhow::{bail, ensure, Context, Result};
 use interlinked_host::protocol::{Event, Request, Target};
@@ -58,7 +59,8 @@ pub fn project_title(path: &str) -> Option<String> {
     Some(format!("{destination} · {name}"))
 }
 
-type Cache = Arc<Mutex<Option<Arc<Transcript>>>>;
+type Snapshot = (Arc<Transcript>, Option<Blocker>);
+type Cache = Arc<Mutex<Option<Snapshot>>>;
 
 #[derive(Clone)]
 pub struct Route {
@@ -70,6 +72,10 @@ pub struct Route {
 
 impl Route {
     pub fn read(&self) -> Result<Arc<Transcript>> {
+        Ok(self.snapshot()?.0)
+    }
+
+    pub fn snapshot(&self) -> Result<Snapshot> {
         let mut cache = self.cache.lock().unwrap();
         if let Some(t) = cache.as_ref() {
             return Ok(t.clone());
@@ -77,9 +83,14 @@ impl Route {
         let key = self.native.clone().context("Waiting for the first turn")?;
         let mut t = Transcript::default();
         let mut before = None;
+        let mut blocker = None;
         let mut bytes = 0;
         loop {
-            let Event::Transcript { messages, older } = ssh::fetch(
+            let Event::Transcript {
+                messages,
+                older,
+                busy,
+            } = ssh::fetch(
                 &self.host.destination,
                 Request::Read {
                     key: key.clone(),
@@ -90,6 +101,9 @@ impl Route {
             else {
                 bail!("Expected a remote transcript")
             };
+            if before.is_none() {
+                blocker = busy.map(|b| b.blocker(key.harness));
+            }
             let mut turns = Vec::new();
             for message in messages {
                 bytes += message.body.len();
@@ -121,7 +135,7 @@ impl Route {
             ensure!(older < before || before.is_none(), "Invalid remote page");
             before = older;
         }
-        let t = Arc::new(t);
+        let t = (Arc::new(t), blocker);
         *cache = Some(t.clone());
         Ok(t)
     }
@@ -660,7 +674,7 @@ pub fn demo(s: &mut App) {
                 }],
             });
         }
-        *c.caches[&entry.key()].lock().unwrap() = Some(Arc::new(transcript));
+        *c.caches[&entry.key()].lock().unwrap() = Some((Arc::new(transcript), None));
         s.catalog.insert_local(entry.clone());
         s.computers.hosts.insert(dest.into(), c);
     }

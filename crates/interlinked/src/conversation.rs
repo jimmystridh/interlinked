@@ -147,7 +147,11 @@ impl App {
             return;
         }
         self.save_draft(key);
-        if self.command(key) {
+        if self.command(key)
+            || self
+                .resume_blocker(key, self.choice(key).id.harness)
+                .is_some()
+        {
             return;
         }
         let Some(c) = self.composers.get_mut(key) else {
@@ -216,6 +220,20 @@ impl App {
             return;
         };
         let choice = self.choice(key);
+        if let Some(blocker) = self.resume_blocker(key, choice.id.harness) {
+            if queued {
+                if let Some(c) = self.composers.get_mut(key) {
+                    c.paused = true;
+                }
+                self.pause_goal(key);
+            }
+            self.toast(
+                "Session in use",
+                Some(blocker.reason("continue here")),
+                false,
+            );
+            return;
+        }
         if !self.can_link(key, choice.id.harness) {
             self.toast("Use a side chat for a third harness", None, true);
             return;
@@ -705,6 +723,86 @@ mod tests {
         let mut s = demo_app(false);
         scenes::open(&mut s, "Retry billing client");
         s
+    }
+
+    #[test]
+    fn opening_and_releasing_a_writer_preserves_the_draft_until_an_explicit_send() {
+        let mut rt = rune::App::new(spec(|| {
+            let mut s = demo_app(false);
+            scenes::open(&mut s, "Fix flaky webhook");
+            s
+        }))
+        .headless_runtime((1024., 740.), rune::Env::new(true, 1.));
+        let key = rt.state.selected.clone().unwrap();
+        let lock = rt
+            .state
+            .history()
+            .codex_reader()
+            .home()
+            .writer_lock(&key.id);
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        let writer = std::fs::File::create(lock).unwrap();
+        writer.lock().unwrap();
+        rt.update(|s, _| {
+            let key = s.selected.clone().unwrap();
+            s.check_blocker(&key);
+            let c = s.composers.get_mut(&key).unwrap();
+            c.draft = TextEdit::new("Keep me");
+            c.draft.focused = true;
+        });
+        rt.frame(0.);
+        assert!(rt.presented("session-busy").is_some());
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.frame(0.1);
+        assert_eq!(rt.state.composers[&key].draft.text, "Keep me");
+        assert!(!rt.state.running(&key));
+        drop(writer);
+        rt.update(|s, _| s.check_blocker(&s.selected.clone().unwrap()));
+        rt.frame(0.2);
+        assert!(rt.presented("session-busy").is_none());
+        assert!(!rt.state.running(&key));
+        rt.update(|s, _| s.send_prompt(&s.selected.clone().unwrap()));
+        assert!(rt.state.running(&key));
+        assert_eq!(
+            rt.state.composers[&key].preview.as_ref().unwrap().prompt,
+            "Keep me"
+        );
+    }
+
+    #[test]
+    fn a_busy_destination_pauses_queued_work_but_a_busy_source_allows_handoff() {
+        use agent_history_lib::Blocker;
+        let mut s = session();
+        let key = s.selected.clone().unwrap();
+        let peer = s
+            .catalog
+            .entries()
+            .find(|e| e.meta.harness == Harness::Codex)
+            .unwrap()
+            .key();
+        s.pairs.activate(&s.settings, &key, peer.clone()).unwrap();
+        let busy = Blocker::OpenIn("Codex");
+        s.blockers.insert(peer.clone(), Some(busy));
+        assert_eq!(s.resume_blocker(&key, Harness::Codex), Some(busy));
+        assert_eq!(s.resume_blocker(&key, Harness::Claude), None);
+        let c = s.composers.get_mut(&key).unwrap();
+        c.choice = Some(crate::models::Choice::default_for(Harness::Codex));
+        c.record.queue.push_back(crate::workspace::Draft {
+            text: "pending".into(),
+            ..Default::default()
+        });
+        s.drain_queues();
+        let c = &s.composers[&key];
+        assert!(!c.running() && c.paused);
+        assert_eq!(c.record.queue.front().unwrap().text, "pending");
+        s.blockers.insert(peer, None);
+        s.blockers
+            .insert(key.clone(), Some(Blocker::OpenIn("Claude Code")));
+        assert_eq!(s.resume_blocker(&key, Harness::Codex), None);
+        assert!(s.blocker(&key).is_some());
     }
 
     #[test]

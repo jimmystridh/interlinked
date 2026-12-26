@@ -179,3 +179,54 @@ fn streams_and_routes_only_matching_approvals_for_new_and_resumed_sessions() {
         assert!(!requests.contains("\"accept\""));
     }
 }
+
+#[test]
+fn an_open_codex_rollout_is_readable_but_refuses_a_second_writer_even_without_sqlite() {
+    use interlinked_host::protocol::Busy;
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let key = sample(root);
+    let cwd = root.display().to_string();
+    let dir = root.join(".codex/thread-writer-locks");
+    fs::create_dir_all(&dir).unwrap();
+    let lock = fs::File::create(dir.join(format!("{}.lock", key.id))).unwrap();
+    lock.lock().unwrap();
+    let read = || {
+        invoke(
+            root,
+            Request::Read {
+                key: key.clone(),
+                cwd: cwd.clone(),
+                before: None,
+            },
+        )
+    };
+    assert!(matches!(
+        read().first(),
+        Some(Event::Transcript {
+            busy: Some(Busy::Open),
+            ..
+        })
+    ));
+    let events = invoke(
+        root,
+        Request::Turn {
+            target: Target::Resume {
+                key: key.clone(),
+                cwd: cwd.clone(),
+            },
+            choice: Choice::default_for(Harness::Codex),
+            mode: Mode::Supervised,
+            text: "Never sent".into(),
+        },
+    );
+    assert!(
+        matches!(&events[..],[Event::Done(Err(error))] if error.contains("Open in Codex")),
+        "{events:?}"
+    );
+    drop(lock);
+    assert!(matches!(
+        read().first(),
+        Some(Event::Transcript { busy: None, .. })
+    ));
+}

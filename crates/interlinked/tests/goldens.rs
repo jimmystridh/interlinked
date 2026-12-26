@@ -130,6 +130,7 @@ mod scenes_match_their_goldens {
     scene!(terminal, "terminal");
     scene!(split, "split");
     scene!(codex, "codex");
+    scene!(session_in_use, "session-in-use");
     scene!(follow_up, "follow-up");
     scene!(streaming, "streaming");
     scene!(new_session, "new-session");

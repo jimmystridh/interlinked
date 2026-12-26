@@ -29,12 +29,15 @@ pub struct HistoryRoots {
     pub claude_desktop: PathBuf,
     /// Application data, including the search index and backups.
     pub data_dir: PathBuf,
+    /// All profiles using the same Harness storage share turn ownership.
+    pub turn_locks: PathBuf,
 }
 
 impl HistoryRoots {
     pub fn discover() -> Self {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from(""));
         Self {
+            turn_locks: crate::paths::data_dir().join("turn-locks"),
             data_dir: crate::paths::data_dir(),
             claude_projects: std::env::var_os("CLAUDE_CONFIG_DIR")
                 .map(PathBuf::from)
@@ -54,6 +57,7 @@ impl HistoryRoots {
 
     /// The default layout below an arbitrary home directory (fixtures, tests).
     pub fn under_home(home: &Path) -> Self {
+        let data_dir = crate::paths::app_dir(&home.join(".local").join("share"));
         Self {
             claude_projects: home.join(".claude").join("projects"),
             codex_home: home.join(".codex"),
@@ -65,7 +69,8 @@ impl HistoryRoots {
                 .join("opencode.db"),
             gemini_home: home.join(".gemini"),
             claude_desktop: Self::desktop_under(home),
-            data_dir: crate::paths::app_dir(&home.join(".local").join("share")),
+            turn_locks: data_dir.join("turn-locks"),
+            data_dir,
         }
     }
 }
@@ -88,6 +93,7 @@ pub struct AgentHistory {
     antigravity: AntigravityReader,
     claude_desktop: ClaudeDesktop,
     data_dir: PathBuf,
+    pub(crate) turn_locks: PathBuf,
 }
 
 impl AgentHistory {
@@ -105,6 +111,7 @@ impl AgentHistory {
             antigravity: AntigravityReader::with_home(roots.gemini_home),
             claude_desktop: ClaudeDesktop::at(roots.claude_desktop),
             data_dir: roots.data_dir,
+            turn_locks: roots.turn_locks,
         }
     }
 

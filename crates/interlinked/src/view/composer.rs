@@ -1,4 +1,4 @@
-use agent_history_lib::{SessionOperation, SessionScope};
+use agent_history_lib::{Blocker, SessionOperation, SessionScope};
 use rune::{col, el, row, text, El, Key, ScrollSpec, Tx};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextArea, TextInput,
@@ -86,6 +86,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         .map(|(name, _)| name);
     let choice = s.choice(key);
     let harness = choice.id.harness;
+    let blocker = s.resume_blocker(key, harness);
     let switching = !s.work.local(key) && harness != s.pairs.active(key);
     let mut body = col()
         .w_full()
@@ -121,6 +122,32 @@ pub fn view(s: &App, k: &'static Kit) -> El {
             banner = banner.child(action(k, "Pause", move |s| s.pause_goal(&key)));
         }
         body = body.child(banner);
+    }
+    if let Some(busy) = blocker {
+        let message = match busy {
+            Blocker::OpenIn(app) => format!("Open in {app}. Close the session there to send here."),
+            Blocker::RunningIn(app) => {
+                format!("Waiting for {app} to finish. You can keep drafting.")
+            }
+        };
+        let mut notice = row()
+            .key("session-busy")
+            .w_full()
+            .center_y()
+            .gap(7.)
+            .child(rune::icon(&icons::LOCK, 16.).color(k.c.warning.icon))
+            .child(
+                text(message)
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .grow(1.)
+                    .wrap_anywhere(),
+            );
+        if let Some(name) = computer {
+            let name = name.to_owned();
+            notice = notice.child(action(k, "Refresh", move |s| s.refresh_computer(&name)));
+        }
+        body = body.child(notice);
     }
     if let Some(error) = &c.error {
         body = body.child(
@@ -351,6 +378,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 .variant(IconButtonVariant::Submit)
                 .disabled(
                     empty
+                        || blocker.is_some()
                         || open.transcript.is_none()
                         || c.record.start.as_ref().is_some_and(|s| s.bound.is_some())
                             && !c.running(),
@@ -369,8 +397,6 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         "Demo · offline".into()
     } else if switching {
         format!("Shares context with {}", harness.label())
-    } else if let Some(blocker) = s.blocker(key) {
-        blocker.reason("continue here")
     } else {
         String::new()
     };

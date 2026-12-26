@@ -94,7 +94,14 @@ impl AgentHistory {
 
     /// What makes changes to this Session be refused right now.
     pub fn blocker(&self, meta: &ConversationMeta) -> Option<Blocker> {
+        if self.turn_in_progress(meta) {
+            return Some(Blocker::RunningIn("Interlinked"));
+        }
         match meta.harness {
+            Harness::Claude if meta.kind.is_writable() => {
+                crate::session_lock::claude_open(self.claude_projects_dir(), &meta.id)
+                    .then_some(Blocker::OpenIn("Claude Code"))
+            }
             Harness::Codex => self
                 .codex_writer()
                 .is_open(&meta.id)

@@ -92,7 +92,8 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
                 let item = PopupItem::new(
                     format!("resume:{}", terminal.setting()),
                     format!("Open in {}", terminal.label()),
-                );
+                )
+                .enabled(!s.running(key) && s.resume_blocker(key, s.pairs.active(key)).is_none());
                 if terminal == preferred {
                     hinted(item, Command::Resume)
                 } else {
@@ -390,26 +391,36 @@ pub fn resume_in(s: &mut App, key: &SessionKey, terminal: Terminal) {
         s.toast("Linked session unavailable", None, true);
         return;
     };
-    let resume = match s.terminal_command(&entry.meta) {
+    if s.running(key) {
+        s.toast("Wait for this turn to finish", None, false);
+        return;
+    }
+    let meta = entry.meta.clone();
+    let resume = match s.terminal_command(&meta) {
         Ok(resume) => resume,
         Err(error) => {
             s.toast("Can't resume this session", Some(error.to_string()), true);
             return;
         }
     };
-    s.run_action(move |_| match terminal.launch(&resume) {
-        Ok(()) => ActionOutcome {
-            message: format!("Opened in {}", terminal.label()),
-            detail: None,
-            failed: false,
-            select: None,
-            refresh: false,
-            undo: None,
-        },
-        Err(error) => failure(
-            &format!("Couldn't open {}", terminal.label()),
-            error.to_string(),
-        ),
+    s.run_action(move |history| {
+        if let Some(blocker) = history.blocker(&meta) {
+            return failure("Session in use", blocker.reason("resume in a terminal"));
+        }
+        match terminal.launch(&resume) {
+            Ok(()) => ActionOutcome {
+                message: format!("Opened in {}", terminal.label()),
+                detail: None,
+                failed: false,
+                select: None,
+                refresh: false,
+                undo: None,
+            },
+            Err(error) => failure(
+                &format!("Couldn't open {}", terminal.label()),
+                error.to_string(),
+            ),
+        }
     });
 }
 

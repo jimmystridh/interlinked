@@ -145,6 +145,11 @@ fn transcript(
     Ok(Event::Transcript {
         messages,
         older: (end > 0).then_some(end),
+        busy: if before.is_none() {
+            history.blocker(&meta).map(Into::into)
+        } else {
+            None
+        },
     })
 }
 

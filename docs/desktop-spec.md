@@ -116,6 +116,20 @@ Return focuses the composer, Return inside submits, Shift-Return adds a line.
 The external Resume command remains available. Other Harnesses retain the
 actions described above. Demo sends stay offline.
 
+The composer checks the chosen Harness's native Session when opened and
+every two seconds while selected and idle. An external writer shows a lock
+notice. Reading and drafting stay available. Send, Return, compaction and
+opening another terminal cannot start a second turn. A pending queue pauses
+without consuming the next message. Interlinked's own running turn still
+accepts follow-ups and steering. Switching Harnesses checks the destination
+independently, since a handoff only reads the source.
+
+The SSH helper includes ownership in the first Transcript page. Refresh
+fetches the latest status. Local and SSH workers check again on every resume,
+including requests from T3 Code, and hold an OS file lock through SDK shutdown.
+Only Interlinked uses these additional locks, under `turn-locks/` in its
+shared data directory. An abandoned file does not keep a Session locked.
+
 A send runs one SDK turn on a worker using the Session ID and Working directory.
 Events are routed by Harness, ID and turn generation. The app shows text as
 it streams and removes the preview when the same text reaches the Transcript.

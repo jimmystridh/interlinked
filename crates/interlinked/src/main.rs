@@ -92,6 +92,9 @@ fn setup(s: &mut App, waker: rune::Waker) {
 fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let changed = s.drain();
     let ticked = s.tick(clock);
+    if let Some(delay) = s.poll_blocker(clock) {
+        tx.wake_after(delay);
+    }
     if s.catalog.needs_resort() || !s.toasts.is_empty() {
         tx.wake_after(Duration::from_millis(500));
     }

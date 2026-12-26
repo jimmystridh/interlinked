@@ -384,3 +384,22 @@ fn t3_client_interop() {
                 .as_ref()
                 .is_some_and(|s| s.cwd.starts_with("ssh://office-pc/"))));
 }
+
+#[test]
+fn a_phone_send_reports_the_busy_harness_and_preserves_the_local_draft() {
+    let mut app = fixture();
+    let key = app.selected.clone().unwrap();
+    let id = format!("{}-{}", key.harness.badge(), key.id);
+    app.blockers.insert(
+        key.clone(),
+        Some(agent_history_lib::Blocker::OpenIn("Codex")),
+    );
+    app.composers.get_mut(&key).unwrap().draft = rune::TextEdit::new("Mac draft");
+    let send = json!({"type":"message.dispatch","threadId": id, "commandId":"message", "messageId":"m","text":"Work"});
+    let error = bridge::execute(&mut app, &send, false, [3; 32]).unwrap_err();
+    assert!(error.to_string().contains("Open in Codex"), "{error}");
+    let c = &app.composers[&key];
+    assert!(!c.running());
+    assert_eq!(c.draft.text, "Mac draft");
+    assert!(c.record.queue.is_empty());
+}

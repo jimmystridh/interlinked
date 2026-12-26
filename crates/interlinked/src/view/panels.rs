@@ -730,7 +730,7 @@ fn context(s: &App, k: &'static Kit, key: &SessionKey) -> El {
     let id = key.clone();
     body.child(note(k,"Compaction asks this provider to summarize its current context. The other provider’s session is unchanged."))
         .child(line().justify_between().child(action(k,"Accounts and usage",App::show_providers))
-            .child(Button::new("Compact context").variant(ButtonVariant::Outline).disabled(c.running()||s.work.local(key))
+            .child(Button::new("Compact context").variant(ButtonVariant::Outline).disabled(c.running()||s.work.local(key)||s.resume_blocker(key,harness).is_some())
                 .on_press(move|s:&mut App|s.compact(&id)).build(k).key("compact-context")))
 }
 

@@ -372,6 +372,9 @@ fn send(app: &mut App, key: &SessionKey, message: &Value) -> Result<()> {
         "Use a side chat for a third harness"
     );
     ensure!(app.can_send(key), "Wake this session before sending");
+    if let Some(blocker) = app.resume_blocker(key, model.id.harness) {
+        bail!("{}", blocker.reason("continue here"));
+    }
     let c = app
         .composers
         .get_mut(key)
