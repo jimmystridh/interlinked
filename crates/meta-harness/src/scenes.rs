@@ -67,6 +67,7 @@ pub const SCENES: &[Scene] = &[
         s.models.highlight(choice);
         s.models.picker.as_mut().unwrap().effort = Some("high".into());
     }),
+    ("visual-reply", visual_reply),
     ("handoff", |s| {
         use agent_history_lib::{Harness, Part, Role, Transcript, Turn};
         if s.demo.is_none() {
@@ -490,4 +491,48 @@ fn similar(s: &mut App) {
     if let Ok(hits) = index.similar(key.harness, &key.id, 20) {
         s.apply_similar_results(key, semantic::hybrid::meaning_hits(hits));
     }
+}
+fn visual_reply(s: &mut App) {
+    use agent_history_lib::{Part, Role, Transcript, Turn};
+    open(s, "Fix flaky webhook");
+    let Some(open) = s.open.as_mut() else {
+        return;
+    };
+    let mut t = Transcript::default();
+    for (role, body) in [
+        (
+            Role::User,
+            "Show me the delivery path and compare test durations.",
+        ),
+        (
+            Role::Assistant,
+            r#"Each event is verified before it reaches the queue.
+
+```mermaid
+flowchart LR
+Webhook --> Verify --> Queue --> Deliver
+```
+
+```visual
+{"title":"Test duration · milliseconds","bars":[["Before",840],["Fixed clock",260],["Parallel",145]]}
+```
+
+The fixed clock removed the longest wait."#,
+        ),
+    ] {
+        let key = format!("visual-{role:?}");
+        t.turns.push(Turn {
+            key: key.clone(),
+            role,
+            timestamp_ms: Some(crate::DEMO_NOW_MS),
+            model: None,
+            parts: vec![Part::Text {
+                key,
+                text: body.to_string(),
+            }],
+        });
+    }
+    open.generation = 0;
+    open.blocks = crate::blocks::blocks(&t);
+    open.transcript = Some(std::sync::Arc::new(t));
 }

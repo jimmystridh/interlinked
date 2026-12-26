@@ -51,6 +51,7 @@ crates/meta-harness/src/
   state.rs      App state, Dialog, toasts, selection
   workers.rs    Background threads and the Message channel back to the UI
   catalog.rs    Sidebar ordering and grouping (Projects / Recent / Starred)
+  visual.rs        Reply charts, diagrams and local image previews
   conversation.rs  Drafts, turn routing, pending replies, stop and approvals
   compose.rs       Attachments, mentions, commands, skills and steering
   workspace.rs     Drafts, saved queues, new and related Sessions

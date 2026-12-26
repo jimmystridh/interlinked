@@ -160,6 +160,15 @@ The phone shows text and tool summaries. Use the Mac for attachments, changing
 permissions, secret answers, queuing while busy, archive and restore. T3 terminal,
 Git, browser, push notifications and T3 Connect relay features are unavailable.
 
+## Visual replies
+
+Use **/visual** with a question to ask for a chart or a diagram. Live replies
+and saved transcripts show simple Mermaid arrow chains and fenced `visual`
+JSON such as `{"title":"Build time (s)","bars":[["Before",32],["After",18]]}`.
+Markdown images can reference files inside the session folder. External
+images are never fetched automatically. Unsupported diagrams stay readable
+as source.
+
 ## Work from the composer
 
 | Action | How it works |

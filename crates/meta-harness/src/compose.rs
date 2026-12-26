@@ -14,6 +14,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("permissions", "Change access"),
     ("usage", "Accounts and limits"),
     ("context", "Context usage"),
+    ("visual", "Ask for a visual reply"),
     ("compact", "Compact this provider’s session"),
     ("fork", "Continue in a fork"),
     ("side", "Start a side chat"),
@@ -456,11 +457,17 @@ impl App {
             return true;
         }
         let branch = matches!(cmd, "side" | "fork" | "delegate");
+        let args = if cmd == "visual" {
+            crate::visual::request(&args)
+        } else {
+            args
+        };
         c.draft = TextEdit::new(if branch { "" } else { &args });
         c.request += 1;
         c.suggestions.clear();
         self.save_draft(key);
         match cmd {
+            "visual" => self.send_prompt(key),
             "new" => self.open_new(),
             "model" => {
                 self.open_models();

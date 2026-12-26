@@ -141,6 +141,7 @@ mod scenes_match_their_goldens {
     scene!(context, "context");
     scene!(commands, "commands");
     scene!(models, "models");
+    scene!(visual_reply, "visual-reply");
     scene!(handoff, "handoff");
     scene!(approval, "approval");
     scene!(snoozed, "snoozed");

@@ -1,6 +1,6 @@
 use agent_history_lib::{SessionOperation, SessionScope};
 use rune::{col, el, row, text, El, Key, ScrollSpec, Tx};
-use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea, TextInput};
+use rune_kit::{Button, ButtonVariant, Kit, TextArea, TextInput};
 
 use crate::catalog::SessionKey;
 use crate::runner::{Approval, Prompt, Reply};
@@ -598,13 +598,7 @@ pub fn preview(s: &App, open: &OpenSession, k: &'static Kit) -> El {
         );
     }
     if !reply.is_empty() {
-        parts = parts.child(
-            Markdown::new(reply.to_owned())
-                .wrap_anywhere(true)
-                .selectable(true)
-                .build(k)
-                .w_full(),
-        );
+        parts = parts.child(crate::visual::reply(s, open, reply, k));
     }
     centered(parts).key("turn-preview")
 }

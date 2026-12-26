@@ -24,6 +24,7 @@ mod state;
 #[cfg(target_os = "macos")]
 mod terminal;
 mod view;
+mod visual;
 mod workers;
 mod workspace;
 

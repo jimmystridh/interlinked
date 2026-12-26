@@ -225,6 +225,7 @@ pub struct App {
 
     pub selected: Option<SessionKey>,
     pub open: Option<OpenSession>,
+    pub pictures: crate::visual::Pictures,
     pub split: Split,
     #[cfg(target_os = "macos")]
     pub terminals: crate::terminal::Terminals,
@@ -353,6 +354,7 @@ impl App {
             items: Vec::new(),
             selected: None,
             open: None,
+            pictures: Default::default(),
             split: Split::default(),
             #[cfg(target_os = "macos")]
             terminals: Default::default(),
@@ -480,6 +482,10 @@ impl App {
 
     fn apply(&mut self, message: Message) -> bool {
         match message {
+            Message::Picture(path, result) => {
+                self.pictures.finish(path, result);
+                true
+            }
             Message::Remote(event) => event.handle(self),
             Message::Health { harness, result } => {
                 self.providers.loading.remove(&harness);
@@ -986,6 +992,7 @@ impl App {
         };
         let meta = entry.meta.clone();
         self.blur_composer();
+        self.pictures.clear();
         self.ensure_composer(&key);
         self.check_blocker(&key);
         let peer = self.paired_locator(&key);

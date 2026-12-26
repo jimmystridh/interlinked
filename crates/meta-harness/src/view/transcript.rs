@@ -101,6 +101,7 @@ fn block_row(s: &App, i: usize, k: &'static Kit, second: bool) -> El {
     let version = (
         open.key.row_key(),
         block.revision,
+        s.pictures.revision,
         expanded,
         found,
         k.dark,
@@ -109,6 +110,7 @@ fn block_row(s: &App, i: usize, k: &'static Kit, second: bool) -> El {
     );
     memo(block.key.clone(), version, || {
         let ctx = Ctx {
+            app: s,
             open,
             transcript,
             prefix: "",
@@ -155,6 +157,7 @@ fn child_version(open: &OpenSession, transcript: &Transcript, block: &Block) -> 
 /// What a block is drawn from: the Transcript it belongs to (the open one,
 /// or a Child Session's), and the prefix its toggle keys carry.
 struct Ctx<'a> {
+    app: &'a App,
     open: &'a OpenSession,
     transcript: &'a Transcript,
     prefix: &'a str,
@@ -182,13 +185,7 @@ impl Ctx<'_> {
         match &block.kind {
             BlockKind::User => self.user(block),
             BlockKind::Prose(index) => match self.part(block, *index) {
-                Some(Part::Text { text, .. }) => Markdown::new(text.clone())
-                    .wrap_anywhere(true)
-                    .selectable(true)
-                    .on_link_tx(|s: &mut App, link: &str, tx: &mut rune::Tx| {
-                        s.follow_link(link, tx)
-                    })
-                    .build(k)
+                Some(Part::Text { text, .. }) => crate::visual::reply(self.app, self.open, text, k)
                     .key(format!("md/{}", block.key))
                     .w_full()
                     .pb(14.0),
@@ -510,6 +507,7 @@ impl Ctx<'_> {
             Some(ChildState::Loaded(child)) => {
                 let prefix = format!("{}child/{}/", self.prefix, call.key);
                 let ctx = Ctx {
+                    app: self.app,
                     open: self.open,
                     transcript: child,
                     prefix: &prefix,

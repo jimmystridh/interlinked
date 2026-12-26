@@ -39,6 +39,7 @@ const SEMANTIC_INTERVAL: Duration = Duration::from_secs(120);
 const SEARCH_HITS: usize = 50;
 
 pub enum Message {
+    Picture(std::path::PathBuf, Option<crate::visual::Bitmap>),
     Remote(crate::remote::Event),
     Health {
         harness: agent_history_lib::Harness,

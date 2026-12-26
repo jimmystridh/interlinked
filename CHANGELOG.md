@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Meta Harness
 
+- Show project images, bar charts and linear diagrams in live and saved replies.
 - Start and resume Antigravity sessions with model choice, tool approvals and handoffs.
 - Open a libghostty-vt terminal in the session folder with ⌘J on macOS.
 - Follow two sessions in resizable panes and move the composer between them.
