@@ -19,7 +19,7 @@ mod models;
 mod native;
 mod providers;
 mod remote;
-mod runner;
+use meta_harness_host::runner;
 mod scenes;
 mod semantic;
 mod service;

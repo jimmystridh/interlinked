@@ -6,6 +6,7 @@
 //! group; only `resort` moves rows, and the app calls it when the sidebar has
 //! been idle for a while, so an active Session never jumps under the pointer.
 
+pub use meta_harness_host::catalog::SessionKey;
 use std::collections::{HashMap, HashSet};
 
 use agent_history_lib::{
@@ -15,29 +16,6 @@ use chrono::{Datelike, Local, TimeZone};
 
 /// A Session written to this recently is Live.
 pub const LIVE_WINDOW_MS: i64 = 30_000;
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct SessionKey {
-    pub harness: Harness,
-    pub id: String,
-}
-
-impl SessionKey {
-    pub fn of(meta: &ConversationMeta) -> Self {
-        Self {
-            harness: meta.harness,
-            id: meta.id.clone(),
-        }
-    }
-
-    fn order_key(&self) -> (&'static str, &str) {
-        (self.harness.badge(), &self.id)
-    }
-
-    pub fn row_key(&self) -> String {
-        format!("session/{}/{}", self.harness.badge(), self.id)
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct Entry {

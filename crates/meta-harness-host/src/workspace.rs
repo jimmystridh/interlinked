@@ -1,0 +1,84 @@
+use crate::catalog::SessionKey;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mode {
+    ReadOnly,
+    #[default]
+    Supervised,
+    Edits,
+    Auto,
+    Full,
+}
+impl Mode {
+    pub const ALL: [Self; 5] = [
+        Self::ReadOnly,
+        Self::Supervised,
+        Self::Edits,
+        Self::Auto,
+        Self::Full,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "Read only",
+            Self::Supervised => "Supervised",
+            Self::Edits => "Accept edits",
+            Self::Auto => "Auto",
+            Self::Full => "Full access",
+        }
+    }
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::ReadOnly=>"Inspect and plan. Codex uses a read-only sandbox. Claude uses Plan mode.",
+            Self::Supervised=>"Review requests from the CLI. Existing local permissions still apply.",
+            Self::Edits=>"Allow file edits automatically. Commands can still ask for approval.",
+            Self::Auto=>"Ask the provider’s automatic reviewer to evaluate actions.",
+            Self::Full=>"Run commands and write files without approval or a sandbox. Only for trusted projects.",
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Draft {
+    pub text: String,
+    pub files: Vec<PathBuf>,
+    pub skills: Vec<(String, PathBuf)>,
+}
+
+impl Draft {
+    pub fn empty(&self) -> bool {
+        self.text.trim().is_empty() && self.files.is_empty() && self.skills.is_empty()
+    }
+    pub fn display(&self) -> String {
+        let mut lines = Vec::new();
+        if !self.text.trim().is_empty() {
+            lines.push(self.text.clone());
+        }
+        for path in &self.files {
+            lines.push(format!("Attached local path: {}", path.display()));
+        }
+        for (name, path) in &self.skills {
+            lines.push(format!("Use the skill {name} at {}", path.display()));
+        }
+        lines.join("\n")
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Start {
+    pub key: SessionKey,
+    pub cwd: String,
+    pub created: i64,
+    pub seed: Option<String>,
+    #[serde(default)]
+    pub fork: Option<SessionKey>,
+    pub bound: Option<SessionKey>,
+}
+
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ContextUsage {
+    pub used: u64,
+    pub limit: Option<u64>,
+}

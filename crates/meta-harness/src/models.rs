@@ -1,3 +1,4 @@
+pub use meta_harness_host::models::{Choice, Model, ModelId, PROVIDERS};
 use std::collections::{HashMap, HashSet};
 use std::thread;
 
@@ -8,70 +9,6 @@ use serde::{Deserialize, Serialize};
 use crate::catalog::SessionKey;
 use crate::state::App;
 use crate::workers::Message;
-
-pub const PROVIDERS: [Harness; 3] = [Harness::Codex, Harness::Claude, Harness::Antigravity];
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct ModelId {
-    pub harness: Harness,
-    pub slug: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Choice {
-    pub id: ModelId,
-    pub effort: Option<String>,
-    #[serde(default)]
-    pub tier: Option<String>,
-}
-
-impl Choice {
-    pub fn default_for(harness: Harness) -> Self {
-        Self {
-            id: ModelId {
-                harness,
-                slug: String::new(),
-            },
-            effort: None,
-            tier: None,
-        }
-    }
-
-    pub fn model(&self) -> Option<String> {
-        (!self.id.slug.is_empty()).then(|| self.id.slug.clone())
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct Model {
-    pub id: ModelId,
-    pub title: String,
-    pub detail: String,
-    pub efforts: Vec<String>,
-    pub tiers: Vec<String>,
-    pub legacy: bool,
-}
-
-impl Model {
-    fn fallback(id: ModelId) -> Self {
-        let (title, detail) = if id.slug.is_empty() {
-            (
-                format!("{} default", id.harness.label()),
-                "Use the CLI’s configured model",
-            )
-        } else {
-            (id.slug.clone(), "Custom model ID")
-        };
-        Self {
-            id,
-            title,
-            detail: detail.into(),
-            efforts: vec![],
-            tiers: vec![],
-            legacy: false,
-        }
-    }
-}
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]

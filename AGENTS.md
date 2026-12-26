@@ -65,7 +65,6 @@ crates/meta-harness/src/
   mcp.rs           Profile-scoped MCP servers and per-turn SDK configuration
   models.rs        Model discovery state, favorites, defaults and picker actions
   handoff.rs       Logical Sessions, context transfer and merged transcripts
-  runner.rs        Codex app-server, Claude Code SDK and Antigravity ACP workers
   snooze.rs        Persistent wake times and the Snoozed view
   blocks.rs     Transcript → rendered blocks with Step groups
   actions.rs    The Session actions menu and what each item does
@@ -73,6 +72,10 @@ crates/meta-harness/src/
   view/split.rs    Resizable Session panes backed by independent live tails
   shortcuts.rs  The one keyboard-shortcut table (keys, menu hints, tooltips, ? sheet)
   labeling.rs semantic.rs links.rs scenes.rs view/
+crates/meta-harness-host/src/
+  runner.rs runner/ Shared Codex app-server, Claude Code SDK and Antigravity ACP workers
+  catalog.rs models.rs workspace.rs  Session keys and portable turn settings
+  mcp.rs providers.rs handoff.rs     Shared provider and context handling
 crates/agent-history-tui/src/   the TUI: app.rs, list_keys.rs, view_keys.rs, session_actions.rs, …
 skills/agent-history/   the agent skill, symlinked into ~/.claude/skills and ~/.agents/skills
 ```
@@ -150,7 +153,7 @@ Quit the running app first (`pkill -f "Meta Harness.app/Contents/MacOS"`). The b
 
 ## SDK checks
 
-Use the local process fixtures for both SDKs. Tests must not contact a real agent account.
+Use the local process fixtures in `crates/meta-harness-host/tests/fixtures` for all three harnesses. Tests must not contact a real agent account.
 Keep the session ID, harness and working directory together. New turns resume the
 existing session. A first send from an explicit new draft, fork, side chat,
 delegated task or first switch to another Harness may create a Session.
