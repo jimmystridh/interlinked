@@ -72,7 +72,7 @@ the list and leaves its local data and CLI login intact.
 
 1. Select a row or use **⌘K** to find a session by title, project, message or ID.
 2. Click the message box or press **Return** to focus it. **Shift-Return**
-   inserts a line break. **Return** or **Send** submits the prompt.
+   inserts a line break. **Return** or the up arrow sends the message.
 3. Review any tool requests, then **Allow once** or **Decline**. **Stop**
    interrupts the running turn. You can switch to another session and come
    back. Drafts and queued messages are saved locally.
@@ -323,6 +323,11 @@ as source.
 | Mention context | **@** also suggests the project, local session transcripts and models. **$** finds skills in project and account skill folders. Codex receives native skill inputs. Claude receives the skill name and file path. |
 | Run a command | Type **/** and a prefix, then use **↑**, **↓** and **Tab** to complete it. Try `/model`, `/usage`, `/queue`, `/stash` or `/permissions`. |
 | Manage context | Open **Context** for the selected agent's last reported usage or an estimate based on visible text. **Compact context** or `/compact` asks the selected CLI to summarize the session, which can consume usage. |
+
+Hover over the icons beside the model picker for details. The shield opens
+permissions, the pie chart opens **Context**, the list opens **Queue** and
+the branching arrows open **Related**. The toolbar shows the context
+percentage when available and counts queued messages and saved drafts.
 
 **⇧⌘A** opens permissions. **Supervised** is the default. **Read only** uses
 Codex's read-only sandbox or Claude's Plan mode. **Accept edits** allows

@@ -161,6 +161,11 @@ restart, failure or Stop. Interrupted sends are available for review.
 `workspace/drafts.json` stores these states using the same atomic update
 mechanism as settings. Pasted PNGs stay in `workspace/images/`.
 
+The model picker shares a toolbar with permissions, context usage, the queue,
+related Sessions and the send arrow. Each icon has a tooltip and accessible
+name. Non-default permission modes show their names. Full access uses a
+warning icon. Remote Sessions replace the branching arrows with Computers.
+
 ⇧⌘A opens permissions. The default is Supervised. Read only selects the
 read-only sandbox or Plan mode. Accept edits handles ordinary file edits,
 Auto selects provider review, and Full access requires explicit confirmation.

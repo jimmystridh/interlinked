@@ -1,6 +1,8 @@
 use agent_history_lib::{SessionOperation, SessionScope};
 use rune::{col, el, row, text, El, Key, ScrollSpec, Tx};
-use rune_kit::{Button, ButtonVariant, Kit, TextArea, TextInput};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, TextArea, TextInput,
+};
 
 use crate::catalog::SessionKey;
 use crate::runner::{Approval, Prompt, Reply};
@@ -11,7 +13,8 @@ use super::{
     panels::{action, meter},
     transcript::COLUMN_WIDTH,
 };
-use crate::workspace::Panel;
+use crate::workspace::{Mode, Panel};
+use rune_theme_opencode::icons;
 
 fn centered(content: El) -> El {
     row()
@@ -252,10 +255,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 } else if c.running() {
                     "Queue a follow-up or steer this turn…".to_owned()
                 } else {
-                    format!(
-                        "Message {}…   @ files   $ skills   / commands",
-                        harness.label()
-                    )
+                    format!("Message {}…", harness.label())
                 })
                 .plain()
                 .width(None)
@@ -304,7 +304,8 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                     true
                 })
                 .build(k)
-                .key(format!("input/{}", key.row_key())),
+                .key(format!("input/{}", key.row_key()))
+                .help("@ files · $ skills · / commands · ⇧↩ for a new line"),
         );
     }
     let target = key.clone();
@@ -340,21 +341,24 @@ pub fn view(s: &App, k: &'static Kit) -> El {
     if c.approvals.is_empty() {
         let target = key.clone();
         actions = actions.child(
-            Button::new(if c.running() || !c.record.queue.is_empty() {
-                "Queue"
-            } else {
-                "Send"
-            })
-            .icon(&glyphs::SEND)
-            .variant(ButtonVariant::Submit)
-            .disabled(
-                empty
-                    || open.transcript.is_none()
-                    || c.record.start.as_ref().is_some_and(|s| s.bound.is_some()) && !c.running(),
-            )
-            .on_press(move |s: &mut App| s.send_prompt(&target))
-            .build(k)
-            .key("send-turn"),
+            IconButton::new(&glyphs::SEND)
+                .help(if c.running() || !c.record.queue.is_empty() {
+                    "Queue message · ↩"
+                } else {
+                    "Send message · ↩"
+                })
+                .control_size(ControlSize::Large)
+                .variant(IconButtonVariant::Submit)
+                .disabled(
+                    empty
+                        || open.transcript.is_none()
+                        || c.record.start.as_ref().is_some_and(|s| s.bound.is_some())
+                            && !c.running(),
+                )
+                .on_press(move |s: &mut App| s.send_prompt(&target))
+                .build(k)
+                .radius(20.)
+                .key("send-turn"),
         );
     }
     let hint = if !c.status.is_empty() {
@@ -368,7 +372,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
     } else if let Some(blocker) = s.blocker(key) {
         blocker.reason("continue here")
     } else {
-        "⇧↩ for a new line".into()
+        String::new()
     };
     let title = if choice.id.slug.is_empty() {
         format!("{} · Default", harness.label())
@@ -392,7 +396,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         .px(7.)
         .h(26.)
         .radius(k.radius.md)
-        .fill(k.c.surface_hover)
+        .fill(k.c.surface_raised_hover)
         .child(harness_mark(harness, 14., k))
         .child(
             text(title)
@@ -409,87 +413,123 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 crate::shortcuts::Command::Models,
             ))
             .cursor(rune::Cursor::Pointer)
-            .hover_fill(k.c.surface_raised_hover)
+            .hover_fill(k.c.surface_hover)
             .on_press(|s: &mut App| {
                 s.open_models();
             })
-            .child(
-                rune::icon(&rune_theme_opencode::icons::CHEVRON_DOWN, 12.).color(k.c.icon_muted),
-            );
+            .child(rune::icon(&icons::CHEVRON_DOWN, 12.).color(k.c.icon_muted));
     }
-    if c.approvals.is_empty() {
+    let mut controls = row().w_full().center_y().gap(4.).flex_wrap();
+    if c.approvals.is_empty() && s.demo.is_none() && !s.is_ssh(key) {
         let id = key.clone();
-        let mut bar = row().center_y().w_full().gap(2.);
-        if s.demo.is_none() && !s.is_ssh(key) {
-            bar = bar.child(
-                row()
-                    .h(26.)
-                    .px(8.)
-                    .radius(k.radius.md)
-                    .center_y()
-                    .role("button")
-                    .label("Attach files or folders")
-                    .help("Attach files or folders")
-                    .cursor(rune::Cursor::Pointer)
-                    .hover_fill(k.c.surface_hover)
-                    .on_press(move |s: &mut App, tx: &mut Tx| s.choose_files(id.clone(), tx))
-                    .child(rune::icon(&rune_theme_opencode::icons::PLUS, 14.).color(k.c.text_muted))
-                    .key("attach"),
+        controls = controls.child(
+            IconButton::new(&icons::PLUS)
+                .variant(IconButtonVariant::GhostMuted)
+                .help("Attach files or folders")
+                .on_press(move |s: &mut App, tx: &mut Tx| s.choose_files(id.clone(), tx))
+                .build(k)
+                .key("attach"),
+        );
+    }
+    controls = controls.child(model.shrink());
+    if c.approvals.is_empty() {
+        let mode = c.record.mode;
+        let mode_icon = match mode {
+            Mode::ReadOnly => &icons::EYE,
+            Mode::Full => &icons::WARNING,
+            _ => &icons::SHIELD,
+        };
+        let permissions = crate::shortcuts::with_hint(
+            &format!("Permissions · {}", mode.label()),
+            crate::shortcuts::Command::Permissions,
+        );
+        controls = controls
+            .child(el().w(1.).h(14.).fill(k.c.border_weak))
+            .child(
+                tool(
+                    k,
+                    mode_icon,
+                    &permissions,
+                    (mode != Mode::Supervised).then(|| mode.label().to_owned()),
+                    mode == Mode::Full,
+                )
+                .key("mode")
+                .on_press(|s: &mut App| s.panel = Some(Panel::Permissions(false))),
+            );
+        if computer.is_none() {
+            let usage = c.record.usage.get(&harness);
+            let percent = usage.and_then(|usage| usage.percent());
+            let help = usage
+                .map(|usage| format!("Context · {}", meter(usage)))
+                .unwrap_or_else(|| "Context usage and compaction".into());
+            controls = controls.child(
+                tool(
+                    k,
+                    &glyphs::CONTEXT,
+                    &help,
+                    percent.map(|p| format!("{p}%")),
+                    percent.is_some_and(|p| p >= 90),
+                )
+                .key("context")
+                .on_press(|s: &mut App| s.panel = Some(Panel::Context)),
             );
         }
         let count = c.record.queue.len() + c.record.stashes.len();
-        bar = bar
+        controls = controls
             .child(
-                action(k, c.record.mode.label(), |s| {
-                    s.panel = Some(Panel::Permissions(false))
-                })
-                .key("mode")
-                .help("Session permissions"),
-            )
-            .children(computer.is_none().then(|| {
-                action(k, meter(s, key), |s| s.panel = Some(Panel::Context))
-                    .key("context")
-                    .help("Context usage and compaction")
-            }))
-            .child(
-                action(
+                tool(
                     k,
-                    if count > 0 {
-                        format!("Queue · {count}")
-                    } else {
-                        "Queue".into()
-                    },
-                    |s| s.panel = Some(Panel::Queue),
+                    &icons::BULLET_LIST,
+                    "Queue and saved drafts",
+                    (count > 0).then(|| count.to_string()),
+                    false,
                 )
                 .key("queue")
-                .help("Queued messages and saved drafts"),
+                .on_press(|s: &mut App| s.panel = Some(Panel::Queue)),
             )
             .child(if computer.is_some() {
-                action(k, "Computers", App::show_computers)
+                tool(k, &icons::MONITOR, "Manage remote computers", None, false)
                     .key("computers")
-                    .help("Manage remote computers")
+                    .on_press(App::show_computers)
             } else {
-                action(k, "Related", |s| s.panel = Some(Panel::Related))
-                    .key("related")
-                    .help("Side chats, forks and delegation")
+                tool(
+                    k,
+                    &icons::FORK,
+                    "Related sessions · Side chats, forks and delegation",
+                    None,
+                    false,
+                )
+                .key("related")
+                .on_press(|s: &mut App| s.panel = Some(Panel::Related))
             });
-        body = body.child(bar);
     }
-    let controls = row()
-        .w_full()
-        .center_y()
-        .justify_between()
-        .gap(10.0)
-        .child(
-            row()
-                .center_y()
-                .shrink()
-                .gap(7.0)
-                .child(model)
-                .child(text(hint).font(k.ty.small).color(k.c.text_faint).truncate()),
-        )
-        .child(actions);
+    let controls = controls.child(
+        row()
+            .grow(1.)
+            .center_y()
+            .gap(8.)
+            .justify_end()
+            .child(text(hint).font(k.ty.small).color(k.c.text_faint).truncate())
+            .child(actions),
+    );
     centered(body.child(controls).key("composer")).pb(8.0)
+}
+
+fn tool(k: &Kit, glyph: &'static rune::Icon, label: &str, value: Option<String>, warn: bool) -> El {
+    let ink = if warn { k.c.warning.fg } else { k.c.text_muted };
+    row()
+        .h(28.)
+        .px(6.)
+        .gap(4.)
+        .center_y()
+        .radius(k.radius.md)
+        .role("button")
+        .label(label.to_owned())
+        .help(label.to_owned())
+        .cursor(rune::Cursor::Pointer)
+        .hover_fill(k.c.surface_hover)
+        .child(rune::icon(glyph, 16.).color(ink))
+        .children(value.map(|value| text(value).font(k.ty.small_medium).color(ink)))
 }
 
 fn approval(

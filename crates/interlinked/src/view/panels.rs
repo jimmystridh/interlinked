@@ -688,29 +688,28 @@ fn queue(s: &App, k: &'static Kit, key: &SessionKey) -> El {
     body
 }
 
-pub fn meter(s: &App, key: &SessionKey) -> String {
-    let harness = s.choice(key).id.harness;
-    if let Some(usage) = s.composers[key].record.usage.get(&harness) {
-        if let Some(limit) = usage.limit.filter(|n| *n > 0) {
-            return format!(
-                "{}% · {} / {}",
-                usage.used.saturating_mul(100) / limit,
-                compact(usage.used),
-                compact(limit)
-            );
+pub fn meter(usage: &crate::workspace::ContextUsage) -> String {
+    match (usage.percent(), usage.limit) {
+        (Some(percent), Some(limit)) => {
+            format!("{percent}% · {} / {}", compact(usage.used), compact(limit))
         }
-        return format!("{} tokens", compact(usage.used));
+        _ => format!("{} tokens", compact(usage.used)),
     }
-    "Context".into()
 }
 
 fn context(s: &App, k: &'static Kit, key: &SessionKey) -> El {
     let c = &s.composers[key];
     let harness = s.choice(key).id.harness;
+    let usage = c
+        .record
+        .usage
+        .get(&harness)
+        .map(meter)
+        .unwrap_or_else(|| "Context".into());
     let mut body = col()
         .w_full()
         .gap(12.)
-        .child(title(k, format!("{} · {}", harness.label(), meter(s, key))));
+        .child(title(k, format!("{} · {usage}", harness.label())));
     if !c.record.usage.contains_key(&harness) {
         let size = s
             .open

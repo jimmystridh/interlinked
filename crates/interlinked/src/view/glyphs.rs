@@ -63,3 +63,9 @@ pub static ACTIVITY: Icon = Icon {
     view: 16.,
     body: r#"<path d="M1 8H4L6.5 2L9.5 14L12 8H15" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
+
+pub static CONTEXT: Icon = Icon {
+    name: "interlinked-context",
+    view: 16.,
+    body: r#"<path d="M7 2a6 6 0 1 0 7 7H7Z M9 2v5h5a6 6 0 0 0-5-5Z" stroke="currentColor" stroke-linejoin="round"/>"#,
+};

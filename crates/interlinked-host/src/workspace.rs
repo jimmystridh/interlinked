@@ -82,3 +82,9 @@ pub struct ContextUsage {
     pub used: u64,
     pub limit: Option<u64>,
 }
+
+impl ContextUsage {
+    pub fn percent(&self) -> Option<u64> {
+        self.used.saturating_mul(100).checked_div(self.limit?)
+    }
+}
