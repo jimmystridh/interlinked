@@ -68,6 +68,45 @@ pub const SCENES: &[Scene] = &[
         s.models.picker.as_mut().unwrap().effort = Some("high".into());
     }),
     ("visual-reply", visual_reply),
+    ("goal", |s| {
+        open(s, "Fix flaky webhook");
+        s.edit_goal("Stabilize webhook delivery and verify the retry tests");
+    }),
+    ("activity", |s| {
+        open(s, "Fix flaky webhook");
+        s.service.background = true;
+        if let Some(c) = s.selected.as_ref().and_then(|k| s.composers.get_mut(k)) {
+            c.record.goal = Some(crate::goal::Goal {
+                objective: "Verify the webhook retry tests".into(),
+                status: crate::goal::Status::Blocked,
+                used: 2,
+                limit: 5,
+            });
+        }
+        s.panel = Some(crate::workspace::Panel::Activity);
+    }),
+    ("usage", |s| {
+        use agent_history_lib::{Harness, TokenUsage};
+        open(s, "Fix flaky webhook");
+        s.panel = Some(crate::workspace::Panel::Usage);
+        s.dashboard.days = 7;
+        for (harness, input, output, cached) in [
+            (Harness::Codex, 40200, 18100, 124000),
+            (Harness::Claude, 38400, 6700, 80200),
+            (Harness::Antigravity, 19600, 7000, 3100),
+        ] {
+            s.dashboard.samples.push(crate::dashboard::Sample {
+                when: s.now_ms(),
+                harness,
+                project: "api".into(),
+                tokens: Some(TokenUsage {
+                    input,
+                    output,
+                    cached,
+                }),
+            });
+        }
+    }),
     ("handoff", |s| {
         use agent_history_lib::{Harness, Part, Role, Transcript, Turn};
         if s.demo.is_none() {

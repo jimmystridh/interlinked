@@ -127,6 +127,7 @@ pub struct ContextUsage {
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Record {
+    pub goal: Option<crate::goal::Goal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_id: Option<String>,
     pub draft: Draft,
@@ -187,6 +188,9 @@ impl Record {
 }
 
 pub enum Panel {
+    Goal(crate::goal::Editor),
+    Activity,
+    Usage,
     Mcp(Box<crate::mcp::Manager>),
     Remote,
     Providers,
@@ -621,6 +625,9 @@ impl App {
 
 impl Composer {
     pub fn restore(mut record: Record, choice: Option<Choice>) -> Self {
+        if let Some(goal) = &mut record.goal {
+            goal.finish("", true);
+        }
         let mut recovered = false;
         if let Some(msg) = record.steering.take() {
             record.queue.push_front(msg);

@@ -23,6 +23,7 @@ pub struct Composer {
     pub cancel: Option<watch::Sender<bool>>,
     pub record: crate::workspace::Record,
     pub paused: bool,
+    pub goal_turn: bool,
     pub suggestions: Vec<crate::compose::Suggestion>,
     pub request: u64,
     pub highlight: usize,
@@ -177,7 +178,11 @@ impl App {
             .filter(|(_, c)| {
                 !c.paused
                     && !c.running()
-                    && !c.record.queue.is_empty()
+                    && (!c.record.queue.is_empty()
+                        || c.record
+                            .goal
+                            .as_ref()
+                            .is_some_and(crate::goal::Goal::active))
                     && c.record.start.as_ref().is_none_or(|s| s.bound.is_none())
             })
             .map(|(key, _)| key.clone())
@@ -286,7 +291,19 @@ impl App {
         if !c.record.allows(c.record.mode) {
             c.record.mode = crate::workspace::Mode::ReadOnly;
         }
-        let draft = if compact {
+        c.goal_turn = queued && c.record.queue.is_empty() && !compact;
+        let draft = if c.goal_turn {
+            let Some(prompt) = c
+                .record
+                .goal
+                .as_mut()
+                .and_then(crate::goal::Goal::next_turn)
+            else {
+                c.goal_turn = false;
+                return;
+            };
+            prompt
+        } else if compact {
             Default::default()
         } else if queued {
             let Some(next) = c.record.queue.pop_front() else {
@@ -301,7 +318,12 @@ impl App {
         };
         let (sender, steering) = tokio::sync::mpsc::unbounded_channel();
         c.steer = (!compact && choice.id.harness != Harness::Antigravity).then_some(sender);
-        c.record.active = (!compact).then(|| draft.clone());
+        if !c.goal_turn {
+            if let Some(goal) = &mut c.record.goal {
+                goal.finish("", true);
+            }
+        }
+        c.record.active = (!compact && !c.goal_turn).then(|| draft.clone());
         c.error = None;
         c.pending = None;
         c.choice = Some(choice.clone());
@@ -562,6 +584,19 @@ impl App {
                     composer.error = Some(
                         "Steering unconfirmed. Check the transcript before sending again.".into(),
                     );
+                }
+                if std::mem::take(&mut composer.goal_turn) {
+                    if let Some(goal) = composer.record.goal.as_mut() {
+                        let reply = composer
+                            .preview
+                            .as_ref()
+                            .map(|p| p.reply.as_str())
+                            .unwrap_or_default();
+                        goal.finish(
+                            reply,
+                            stopped || result.is_err() || !composer.record.queue.is_empty(),
+                        );
+                    }
                 }
                 let active = composer.record.active.take();
                 if stopped || result.is_err() {

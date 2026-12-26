@@ -1,3 +1,5 @@
+mod activity;
+
 use agent_history_lib::{Harness, Part, Role};
 use rune::{col, row, text, El, ScrollSpec, TextEdit, Tx};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, TextInput};
@@ -66,6 +68,9 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
     };
     let (heading, contents) = match panel {
         Panel::New { path, harness } => ("New session", new_session(s, k, path, *harness)),
+        Panel::Activity => ("Activity", activity::overview(s, k)),
+        Panel::Usage => ("Usage dashboard", activity::usage(s, k)),
+        Panel::Goal(edit) => ("Session goal", activity::goal(s, k, edit)),
         Panel::Mcp(m) => ("MCP servers", mcp(s, k, m)),
         Panel::Remote => ("T3 Remote", remote(s, k)),
         Panel::Providers => ("Accounts and usage", providers(s, k)),

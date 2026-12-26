@@ -58,3 +58,8 @@ pub static TERMINAL: Icon = Icon {
     view: 16.0,
     body: r#"<rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor"/><path d="M4.5 6L6.5 8L4.5 10M8 10H11" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
 };
+pub static ACTIVITY: Icon = Icon {
+    name: "meta-activity",
+    view: 16.,
+    body: r#"<path d="M1 8H4L6.5 2L9.5 14L12 8H15" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};

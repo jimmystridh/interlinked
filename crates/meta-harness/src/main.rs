@@ -8,6 +8,8 @@ mod blocks;
 mod catalog;
 mod compose;
 mod conversation;
+mod dashboard;
+mod goal;
 mod handoff;
 mod labeling;
 mod links;
@@ -18,6 +20,7 @@ mod remote;
 mod runner;
 mod scenes;
 mod semantic;
+mod service;
 mod shortcuts;
 mod snooze;
 mod state;
@@ -167,7 +170,11 @@ fn main() {
         traffic_lights: Some((16.0, 25.0)),
         drag_regions: true,
     };
-    rune::App::new(spec(init)).chrome(chrome).run();
+    rune::App::new(spec(init))
+        .chrome(chrome)
+        .keep_running()
+        .on_close_request(service::close)
+        .run();
 }
 
 #[cfg(test)]

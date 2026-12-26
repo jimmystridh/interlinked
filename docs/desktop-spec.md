@@ -248,3 +248,16 @@ are local settings, stored as absolute milliseconds under `snoozed_until`.
 Snoozed Sessions remain searchable. The Snoozed list supports early wake.
 A new approval, an error or the deadline returns a Session to the main list.
 Archive clears the snooze and retains the existing Restore and Undo actions.
+
+## Activity
+
+The Activity sidebar entry lists turns, queued work, approvals and goals. A
+profile can keep the event loop running after closing the window. Quitting
+still stops the app. Goals run through the same dispatch and approval paths
+as manual turns. A final continuation marker permits one more turn within
+the user-selected budget. Restarting requires an explicit resume.
+
+Usage groups recorded token counts by provider or project. It attributes
+each session to its last activity date and reports missing measurements.
+The transcript and live preview render local Markdown images, simple
+Mermaid paths and bar charts in fenced visual JSON.

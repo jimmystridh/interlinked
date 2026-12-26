@@ -206,6 +206,8 @@ pub struct App {
     pub workers: Workers,
     pub roots: HistoryRoots,
     pub settings: Settings,
+    pub service: crate::service::Service,
+    pub dashboard: crate::dashboard::Dashboard,
     pub demo: Option<tempfile::TempDir>,
     /// Fixed "now" for demo snapshots; real time otherwise.
     pub fixed_now_ms: Option<i64>,
@@ -329,6 +331,8 @@ impl App {
             providers,
             work,
             panel: None,
+            service: crate::service::Service::load(&settings),
+            dashboard: Default::default(),
             pairs: crate::handoff::Pairs::load(&settings),
             models: crate::models::Models::load(&settings, demo.is_some()),
             composers: HashMap::new(),
@@ -482,6 +486,11 @@ impl App {
 
     fn apply(&mut self, message: Message) -> bool {
         match message {
+            Message::Usage(batch, done) => {
+                self.dashboard.samples.extend(batch);
+                self.dashboard.loading = !done;
+                matches!(self.panel, Some(crate::workspace::Panel::Usage))
+            }
             Message::Picture(path, result) => {
                 self.pictures.finish(path, result);
                 true

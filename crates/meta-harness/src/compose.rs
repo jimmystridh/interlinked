@@ -12,7 +12,10 @@ const COMMANDS: &[(&str, &str)] = &[
     ("new", "New session"),
     ("model", "Switch model or provider"),
     ("permissions", "Change access"),
-    ("usage", "Accounts and limits"),
+    ("usage", "Usage dashboard"),
+    ("goal", "Set or review a session goal"),
+    ("activity", "Background work"),
+    ("accounts", "Accounts and limits"),
     ("context", "Context usage"),
     ("visual", "Ask for a visual reply"),
     ("compact", "Compact this provider’s session"),
@@ -462,7 +465,7 @@ impl App {
         } else {
             args
         };
-        c.draft = TextEdit::new(if branch { "" } else { &args });
+        c.draft = TextEdit::new(if branch || cmd == "goal" { "" } else { &args });
         c.request += 1;
         c.suggestions.clear();
         self.save_draft(key);
@@ -473,7 +476,10 @@ impl App {
                 self.open_models();
             }
             "permissions" => self.panel = Some(Panel::Permissions(false)),
-            "usage" => self.show_providers(),
+            "usage" => self.show_dashboard(),
+            "goal" => self.edit_goal(&args),
+            "activity" => self.panel = Some(Panel::Activity),
+            "accounts" => self.show_providers(),
             "context" => self.panel = Some(Panel::Context),
             "compact" => self.compact(key),
             "queue" => self.panel = Some(Panel::Queue),

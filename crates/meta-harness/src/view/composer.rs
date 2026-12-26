@@ -92,6 +92,27 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 k.c.border_weak
             },
         );
+    if let Some(goal) = &c.record.goal {
+        let mut banner = row()
+            .w_full()
+            .gap(6.)
+            .center_y()
+            .child(action(k, format!("Goal · {}", goal.label()), |s| {
+                s.edit_goal("")
+            }))
+            .child(
+                text(&goal.objective)
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .grow(1.)
+                    .truncate(),
+            );
+        if goal.status == crate::goal::Status::Active {
+            let key = key.clone();
+            banner = banner.child(action(k, "Pause", move |s| s.pause_goal(&key)));
+        }
+        body = body.child(banner);
+    }
     if let Some(error) = &c.error {
         body = body.child(
             col()

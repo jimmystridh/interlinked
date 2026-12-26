@@ -160,6 +160,25 @@ The phone shows text and tool summaries. Use the Mac for attachments, changing
 permissions, secret answers, queuing while busy, archive and restore. T3 terminal,
 Git, browser, push notifications and T3 Connect relay features are unavailable.
 
+## Activity, goals and usage
+
+**Activity** lists sessions with work in progress, pending approvals, queued
+messages and goals. Open a session there or stop its turn. Turn on **Keep
+working when the window closes** to keep running turns, queues, goals and T3
+Remote available on an awake Mac. Click the Dock icon to return. **⌘Q** ends
+the service. It runs inside the app and does not start at login.
+
+- Use **/goal** followed by an objective. Review the budget of 1, 3, 5 or 10
+  turns, then choose **Start goal**. The session keeps its model and permissions.
+  Each turn asks for a final status. Only a final `[[goal:continue]]` advances
+  automatically. A stop, error, restart, queued message or missing status pauses
+  the goal. Open the goal above the composer to pause, resume, add turns when
+  the budget runs out, or clear it.
+- **/usage** totals input, output and cached tokens from local live and
+  archived transcripts by provider or project. The 7 and 30 day filters
+  include *whole sessions* by last activity. Missing counts are excluded.
+  Use **Refresh** to rescan or **/accounts** for current provider limits.
+
 ## Visual replies
 
 Use **/visual** with a question to ask for a chart or a diagram. Live replies
@@ -293,7 +312,7 @@ session before continuing it.
   and linked session IDs live in
   `~/.config/meta-harness/config.json`. Stars, labels, search indexes, exports
   and backups live under `~/.local/share/meta-harness/`. Both respect XDG paths.
-  The `workspace/` data folder holds plain-text drafts, queues, related
+  The `workspace/` data folder holds plain-text drafts, goals, queues, related
   session links, handoff receipts and pasted PNGs. Treat it as sensitive.
   Pasted images are retained locally. Additional profiles use separate
   `profiles/<id>/` directories under the settings and data roots.

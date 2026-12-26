@@ -52,6 +52,9 @@ crates/meta-harness/src/
   workers.rs    Background threads and the Message channel back to the UI
   catalog.rs    Sidebar ordering and grouping (Projects / Recent / Starred)
   visual.rs        Reply charts, diagrams and local image previews
+  goal.rs          Session objectives and turn budgets
+  service.rs       Window lifetime and background preferences
+  dashboard.rs     Local token usage across live and archived sessions
   conversation.rs  Drafts, turn routing, pending replies, stop and approvals
   compose.rs       Attachments, mentions, commands, skills and steering
   workspace.rs     Drafts, saved queues, new and related Sessions

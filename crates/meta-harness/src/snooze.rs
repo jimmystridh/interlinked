@@ -139,6 +139,8 @@ impl App {
         }
         if let Some(ms) = until {
             self.toast("Snoozed", Some(wake_label(ms)), false);
+        } else {
+            self.drain_queues();
         }
     }
 
@@ -159,6 +161,7 @@ impl App {
         {
             self.select_in_place_of_gone(None);
         }
+        self.drain_queues();
         self.toast("Snooze ended", Some("Back in Sessions".into()), false);
         true
     }

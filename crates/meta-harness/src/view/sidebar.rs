@@ -130,7 +130,18 @@ pub fn view(s: &App, k: &'static Kit) -> El {
             .key("sidebar-snoozed"),
         );
     }
-    sidebar = sidebar.footer(scope_row).footer(settings);
+    let count = s.composers.values().filter(|c| c.running()).count();
+    let activity = SidebarRow::new(if count == 0 {
+        "Activity".into()
+    } else {
+        format!("Activity  ·  {count}")
+    })
+    .icon(&glyphs::ACTIVITY)
+    .height(32.)
+    .on_select(|s: &mut App, _| s.panel = Some(crate::workspace::Panel::Activity))
+    .build(k)
+    .key("sidebar-activity");
+    sidebar = sidebar.footer(scope_row).footer(activity).footer(settings);
     if s.snoozes.showing {
         sidebar = sidebar.header(
             text("Snoozed sessions")
