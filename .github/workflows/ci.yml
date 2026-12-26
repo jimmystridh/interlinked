@@ -1,197 +1,37 @@
-name: CI and Release
+name: Meta Harness
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   pull_request:
-    branches:
-      - main
 
 permissions:
-  contents: write
+  contents: read
 
-# ort-sys links ONNX Runtime from this folder, so it has to be cached together
-# with the compiled dependencies that point at it.
-env:
-  ORT_CACHE_DIR: ${{ github.workspace }}/.ort-cache
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build:
-    name: Build (${{ matrix.target }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      matrix:
-        include:
-          # Linux builds (using musl for static linking via cross)
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-            host_checks: true
-            artifact_name: agent-history
-            asset_name: agent-history-linux-amd64
-            use_cross: true
-          - os: ubuntu-latest
-            target: aarch64-unknown-linux-musl
-            artifact_name: agent-history
-            asset_name: agent-history-linux-arm64
-            use_cross: true
-          # Windows builds
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            host_checks: true
-            artifact_name: agent-history.exe
-            asset_name: agent-history-windows-amd64
-            use_cross: false
-          - os: windows-latest
-            target: aarch64-pc-windows-msvc
-            artifact_name: agent-history.exe
-            asset_name: agent-history-windows-arm64
-            use_cross: false
-          # Both macOS targets use the same host checks and runner.
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            host_checks: true
-            artifact_name: agent-history
-            asset_name: agent-history-macos-arm64
-            use_cross: false
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-          components: clippy
-
-      - name: Cache dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: build-${{ matrix.target }}
-          cache-directories: ${{ env.ORT_CACHE_DIR }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Install Cross
-        if: matrix.use_cross == true
-        run: cargo install cross --git https://github.com/cross-rs/cross --locked
-
-      # Clippy and the tests build for the runner, not for matrix.target, so
-      # one job per OS runs them.
-      - name: Run Clippy
-        if: matrix.host_checks
-        run: cargo clippy --all-targets --all-features -- -D warnings
-
-      # --- TESTS: Regular tests on all platforms ---
-      - name: Run regular tests
-        if: matrix.host_checks
-        run: cargo test --workspace --exclude agent-history-gui --tests -- --nocapture
-
-      # --- TESTS: Ignored tests only on Linux ---
-      - name: Run ignored tests (Linux only)
-        if: matrix.host_checks && runner.os == 'Linux'
-        run: cargo test --workspace --exclude agent-history-gui --tests -- --ignored --nocapture
-
-      # --- shared code ---------
-      - name: Set PERL for OpenSSL (Windows only)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $perl = (& where.exe perl)[0]
-          "PERL=$perl"            | Out-File -FilePath $env:GITHUB_ENV -Append
-          "OPENSSL_SRC_PERL=$perl" | Out-File -FilePath $env:GITHUB_ENV -Append
-      # -------------------------
-
-      # Linux / macOS
-      - name: Install system dependencies (Linux only)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
-
-      - name: Build
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          if [[ "${{ matrix.use_cross }}" == "true" ]]; then
-            cross build --release --target ${{ matrix.target }}
-          else
-            cargo build --release --target ${{ matrix.target }}
-          fi
-
-      # Windows
-      - name: Build
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          if ('${{ matrix.use_cross }}' -eq 'true') {
-            cross build --release --target '${{ matrix.target }}'
-          } else {
-            cargo build --release --target '${{ matrix.target }}'
-          }
-
-      - name: Package binary
-        shell: bash
-        run: |
-          echo "Packaging for OS: ${{ runner.os }}"
-          cd target/${{ matrix.target }}/release
-          if [ "${{ runner.os }}" == "Windows" ]; then
-            7z a ../../../${{ matrix.asset_name }}.zip ${{ matrix.artifact_name }}
-            echo "ASSET_PATH=${{ matrix.asset_name }}.zip" >> $GITHUB_ENV
-            echo "Created ../../../${{ matrix.asset_name }}.zip"
-          else
-            tar -czf ../../../${{ matrix.asset_name }}.tar.gz ${{ matrix.artifact_name }}
-            echo "ASSET_PATH=${{ matrix.asset_name }}.tar.gz" >> $GITHUB_ENV
-            echo "Created ../../../${{ matrix.asset_name }}.tar.gz"
-          fi
-          ls ../../../ # List root directory contents for debugging
-          cd ../../../ # Go back to repo root
-
-      - name: Upload Release Asset
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.asset_name }}
-          path: ${{ env.ASSET_PATH }}
-          if-no-files-found: error
-
-      - name: Build and package the Intel Mac binary
-        if: runner.os == 'macOS'
-        run: |
-          rustup target add x86_64-apple-darwin
-          cargo build --release --target x86_64-apple-darwin
-          tar -czf agent-history-macos-amd64.tar.gz -C target/x86_64-apple-darwin/release agent-history
-
-      - name: Upload Intel Mac release asset
-        if: runner.os == 'macOS'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: agent-history-macos-amd64
-          path: agent-history-macos-amd64.tar.gz
-          if-no-files-found: error
-
   desktop:
-    name: Desktop app (macOS)
+    name: Test and bundle on macOS
     runs-on: macos-latest
     timeout-minutes: 45
+    env:
+      ORT_CACHE_DIR: ${{ github.workspace }}/.ort-cache
+      CARGO_PROFILE_DEV_DEBUG: 0
+      RUST_TEST_THREADS: 3
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
-
-      - name: Cache dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          key: desktop
           cache-directories: ${{ env.ORT_CACHE_DIR }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Run Clippy
-        run: cargo clippy -p agent-history-gui --all-targets -- -D warnings
-
-      - name: Run tests and golden screenshots
-        run: cargo test -p agent-history-gui -- --nocapture
-
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --workspace
       - name: Keep mismatching screenshots
         if: failure()
         uses: actions/upload-artifact@v4
@@ -199,86 +39,12 @@ jobs:
           name: golden-mismatches
           path: target/tmp/golden-mismatch-*.png
           if-no-files-found: ignore
-
-      - name: Bundle Agent History.app
+      - name: Bundle Meta Harness
         run: |
-          crates/agent-history-gui/bundle.sh
+          crates/meta-harness/bundle.sh
           cd target/release/bundle
-          ditto -c -k --keepParent "Agent History.app" "$GITHUB_WORKSPACE/agent-history-desktop-macos-arm64.zip"
-
-      - name: Upload app
-        uses: actions/upload-artifact@v4
+          ditto -c -k --keepParent "Meta Harness.app" "$GITHUB_WORKSPACE/meta-harness-macos.zip"
+      - uses: actions/upload-artifact@v4
         with:
-          name: agent-history-desktop-macos-arm64
-          path: agent-history-desktop-macos-arm64.zip
-
-  create_release:
-    name: Create Release
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Determine next version
-        id: determine_version
-        run: |
-          # Fetch the latest release tag using GitHub API
-          # The API requires authentication even for public repos sometimes
-          LATEST_TAG=$(curl -s -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
-            "https://api.github.com/repos/${{ github.repository }}/releases/latest" | jq -r .tag_name)
-
-          # Default version if no releases found or tag is invalid
-          # Read base version from Cargo.toml as a fallback starting point
-          BASE_VERSION=$(grep '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')
-          NEXT_VERSION=""
-
-          if [[ -z "$LATEST_TAG" || "$LATEST_TAG" == "null" ]]; then
-            echo "No previous release tag found. Using base version from Cargo.toml: $BASE_VERSION"
-            # Use the base version directly if it's the first release
-            # Or consider setting a specific first version like 0.1.0
-            NEXT_VERSION="$BASE_VERSION"
-          elif [[ "$LATEST_TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-            # Extract version parts
-            MAJOR=${BASH_REMATCH[1]}
-            MINOR=${BASH_REMATCH[2]}
-            PATCH=${BASH_REMATCH[3]}
-            
-            # Increment patch version
-            NEXT_PATCH=$((PATCH + 1))
-            NEXT_VERSION="${MAJOR}.${MINOR}.${NEXT_PATCH}"
-            echo "Latest tag: $LATEST_TAG, Next version: $NEXT_VERSION"
-          else
-            echo "Warning: Latest tag '$LATEST_TAG' doesn't match vX.Y.Z format. Using base version: $BASE_VERSION"
-            # Fallback to base version if tag format is unexpected
-            NEXT_VERSION="$BASE_VERSION"
-          fi
-          
-          echo "new_version=${NEXT_VERSION}" >> $GITHUB_OUTPUT
-        shell: bash
-
-      - name: Download all release assets
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-
-      - name: List downloaded files (for debugging)
-        run: |
-          echo "Listing downloaded artifacts:"
-          ls -R artifacts
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ steps.determine_version.outputs.new_version }}
-          name: Release v${{ steps.determine_version.outputs.new_version }}
-          files: artifacts/*/*
-          generate_release_notes: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: meta-harness-macos
+          path: meta-harness-macos.zip

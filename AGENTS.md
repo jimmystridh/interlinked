@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guidance for AI agents (and people) working on `agent-history`: one place to find, read and act on the local session history of several coding-agent tools.
+Meta Harness is a native macOS workspace for continuing Claude Code and Codex sessions, forked from Agent History.
 
 Read these first:
 
@@ -15,15 +15,15 @@ Read these first:
 
 ## What it is
 
-Three frontends over one library, all reading the same Harness storage and agent-history's own data:
+Three frontends over one library, all reading the same Harness storage and Meta Harness data:
 
 | Frontend | Binary | Crate / path |
 |---|---|---|
-| Terminal UI | `agent-history` | root package, `src/` (ratatui) |
+| Terminal UI | `agent-history` | `crates/agent-history-tui` (ratatui) |
 | CLI | `ah` | `crates/agent-history-cli` |
-| Desktop app (macOS) | `agent-history-desktop`, bundled as `Agent History.app` | `crates/agent-history-gui` (Rune) |
+| Desktop app (macOS) | `meta-harness`, bundled as `Meta Harness.app` | `crates/meta-harness` (Rune) |
 
-Harnesses read: **Claude Code** (plus the Claude desktop app's Code-tab and Cowork sessions), **Codex**, **Factory Droid**, **OpenCode** and **Google Antigravity**. What each supports (resume, rename, archive, duplicate, repath, transfer, export) comes from one capability query, `AgentHistory::supports(meta, SessionOperation)`, and every frontend hides what a Session doesn't support.
+Harnesses read: **Claude Code** (plus the Claude desktop app's Code-tab and Cowork sessions), **Codex**, **Factory Droid**, **OpenCode** and **Google Antigravity**. What each supports (continue, resume, rename, archive, duplicate, repath, transfer, export) comes from one capability query, `AgentHistory::supports(meta, SessionOperation)`, and every frontend hides what a Session doesn't support.
 
 ## Layout
 
@@ -46,31 +46,34 @@ crates/agent-history-lib/src/
   settings.rs resume.rs terminal.rs export.rs project.rs tail.rs head_cache.rs
   fixtures.rs fixtures/    A fake $HOME with every Harness, for --demo and tests
 crates/agent-history-cli/src/commands/   one file per `ah` command
-crates/agent-history-gui/src/
+crates/meta-harness/src/
   main.rs       AppSpec, key handling, live-tail and scroll tests
   state.rs      App state, Dialog, toasts, selection
   workers.rs    Background threads and the Message channel back to the UI
   catalog.rs    Sidebar ordering and grouping (Projects / Recent / Starred)
+  conversation.rs  Drafts, turn routing, pending replies, stop and approvals
+  runner.rs        Codex app-server and Claude Code streaming SDK workers
+  snooze.rs        Persistent wake times and the Snoozed view
   blocks.rs     Transcript → rendered blocks with Step groups
   actions.rs    The Session actions menu and what each item does
   shortcuts.rs  The one keyboard-shortcut table (keys, menu hints, tooltips, ? sheet)
   labeling.rs semantic.rs links.rs scenes.rs view/
-src/            the TUI: app.rs, list_keys.rs, view_keys.rs, session_actions.rs, …
+crates/agent-history-tui/src/   the TUI: app.rs, list_keys.rs, view_keys.rs, session_actions.rs, …
 skills/agent-history/   the agent skill, symlinked into ~/.claude/skills and ~/.agents/skills
 ```
 
 ## Commands
 
 ```bash
-cargo build                                    # everything, debug
-cargo run -- --demo                            # TUI on fixture data
-cargo run -p agent-history-gui -- --demo       # desktop app on fixture data
+cargo build --workspace
+cargo run -- --demo                            # offline Mac app
+cargo run -p agent-history -- --demo           # TUI on fixture data
 cargo run -p agent-history-cli -- list         # ah
 
 cargo test --all                               # full suite, including all golden screenshots on macOS
-cargo test -p agent-history-gui shortcut       # by name
+cargo test -p meta-harness shortcut       # by name
 cargo test -- --ignored                        # tests against real data on this machine
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all
 ```
 
@@ -78,12 +81,12 @@ Before every commit, all three must be clean: `cargo fmt --all`, clippy with `-D
 
 ### Golden screenshots (desktop app)
 
-`crates/agent-history-gui/tests/goldens.rs` renders every scene in `scenes.rs`, light and dark, at 1280×820, and compares them with `tests/golden/*.png`. It runs on macOS only, because fonts render differently elsewhere.
+`crates/meta-harness/tests/goldens.rs` renders every scene in `scenes.rs`, light and dark, at 1280×820, and compares them with `tests/golden/*.png`. It runs on macOS only, because fonts render differently elsewhere.
 
 ```bash
-cargo test -p agent-history-gui --test goldens -- scenes_match_their_goldens::settings --exact
-RUNE_BLESS=1 cargo test -p agent-history-gui --test goldens   # write new goldens
-target/debug/agent-history-desktop --snap /tmp/x.png --scene settings --settle \
+cargo test -p meta-harness --test goldens -- scenes_match_their_goldens::settings --exact
+RUNE_BLESS=1 cargo test -p meta-harness --test goldens   # write new goldens
+target/debug/meta-harness --snap /tmp/x.png --scene settings --settle \
   --size 1280x820 --scale 1 --theme dark --demo                # one scene
 ```
 
@@ -94,12 +97,12 @@ target/debug/agent-history-desktop --snap /tmp/x.png --scene settings --settle \
 ### Building and installing the apps
 
 ```bash
-crates/agent-history-gui/bundle.sh             # → target/release/bundle/Agent History.app (ad-hoc signed)
-ditto "target/release/bundle/Agent History.app" "/Applications/Agent History.app"
+crates/meta-harness/bundle.sh             # → target/release/bundle/Meta Harness.app (ad-hoc signed)
+ditto "target/release/bundle/Meta Harness.app" "/Applications/Meta Harness.app"
 install -m 755 target/release/ah target/release/agent-history ~/.local/bin/
 ```
 
-Quit the running app first (`pkill -f "Agent History.app/Contents/MacOS"`). The bundled binary won't match `target/release/agent-history-desktop` byte for byte, because signing changes it. That's expected.
+Quit the running app first (`pkill -f "Meta Harness.app/Contents/MacOS"`). The bundled binary won't match `target/release/meta-harness` byte for byte, because signing changes it. That's expected.
 
 ## Rules that matter here
 
@@ -114,12 +117,12 @@ Quit the running app first (`pkill -f "Agent History.app/Contents/MacOS"`). The 
 - **One source of truth per concept**:
   - shortcuts live only in `shortcuts.rs`;
   - capabilities only in the library's capability query;
-  - Stars and Labels only in agent-history's data dir, never written into a Harness.
+  - Stars and Labels only in the Meta Harness data dir, never written into a Harness.
 - **The UI thread never does I/O that can take long.** Listing, blocker checks (is the Session open elsewhere?), search, embedding and actions run in `workers.rs` threads and report back as `Message`s.
 - **Live tail must not flicker** (see the spec's "Live tail" rules): keep Part keys stable, and append rather than rebuild.
-- **agent-history's own files:**
-  - Data lives in `~/.local/share/agent-history/`: `search.sqlite`, `semantic.sqlite`, `models/`, `stars.json`, `labels.json` and `backups/`.
-  - Settings live in `~/.config/agent-history/config.json`, with the desktop app's view state under `"desktop"`.
+- **Meta Harness files:**
+  - Data lives in `~/.local/share/meta-harness/`: `search.sqlite`, `semantic.sqlite`, `models/`, `stars.json`, `labels.json` and `backups/`.
+  - Settings live in `~/.config/meta-harness/config.json`, with the desktop app's view state under `"desktop"`.
   - Write both by re-reading, merging and replacing atomically: the TUI, `ah` and the app may run at once.
 
 ## Code style
@@ -130,7 +133,14 @@ Quit the running app first (`pkill -f "Agent History.app/Contents/MacOS"`). The 
 - Tests sit in each file's `tests` module. GUI tests drive a headless `rune::Runtime`; see `actions.rs` and `main.rs`. Name tests after the behaviour they check.
 - Conventional commits: subject of 50 characters or fewer, in the imperative, e.g. `feat(gui): …`, `fix(codex): …`, `docs(adr): …`. One logical change per commit.
 
+## SDK checks
+
+Use the local process fixtures for both SDKs. Tests must not contact a real agent account.
+Keep the session ID, harness and working directory together. New turns resume the
+existing session. No code path may fall back to starting a fresh session on failure.
+Do not use the Codex SDK default approval callback.
+
 ## Git
 
-- `main` tracks `github.com/jimmystridh/agent-history` (public). Desktop work happens on `feat/desktop-session-browser`, branched from `7b405e6`.
-- Commit only when the user asks. Never push or open PRs unless asked. The repository is public, so before pushing, check diffs for personal paths, emails and employer names.
+The private repository is `jimmystridh/meta-harness`. The original Agent History
+repository is the read-only upstream. Only push this fork to `origin`.

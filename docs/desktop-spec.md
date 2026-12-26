@@ -1,17 +1,17 @@
-# Desktop session browser — spec
+# Meta Harness desktop app
 
 Decisions from the design interview that are not recorded as ADRs. Terms are defined in [`CONTEXT.md`](../CONTEXT.md); architectural decisions live in [`docs/adr/`](adr/).
 
 ## Scope
 
-- A native desktop browser for Sessions from every Harness, built on Rune + `rune-kit` (ADR 0002), styled with `rune-theme-opencode` (OpenCode desktop look), light and dark following the system.
+- A native desktop workspace for Sessions from every Harness, built on Rune + `rune-kit` (ADR 0002), styled with `rune-theme-opencode` (OpenCode desktop look), light and dark following the system.
 - Full action parity with the TUI. Claude Code and Codex support every mutation (rename, archive/unarchive, duplicate, repath); Antigravity supports rename and archive/unarchive; Droid and OpenCode support what they support today. Actions a Session does not support are **hidden**, driven by a capability query in the library shared by TUI, `ah` and GUI.
 - macOS first. The TUI and `ah` stay cross-platform, first-class, and are migrated onto the shared library services rather than replaced.
 
 ## Packaging
 
-- Crate `crates/agent-history-gui`, binary `agent-history-desktop`, macOS bundle `Agent History.app` (ad-hoc signed; no notarisation in v1).
-- Rune is pinned to one `dev` rev; its `[patch.crates-io]` block lives in the root `Cargo.toml`. The root package (TUI) is not moved.
+- Crate `crates/meta-harness`, binary `meta-harness`, macOS bundle `Meta Harness.app` (ad-hoc signed; no notarisation in v1).
+- Rune is pinned to one `dev` rev; its `[patch.crates-io]` block lives in the root `Cargo.toml`. The virtual workspace defaults to the native app. The terminal UI lives in crates/agent-history-tui.
 - CI builds the GUI and checks goldens on macOS only.
 
 ## Library services (shared by all frontends)
@@ -28,10 +28,10 @@ Decisions from the design interview that are not recorded as ADRs. Terms are def
 
 ## Settings and data
 
-- Settings: `~/.config/agent-history/config.json`. Shared keys (Harness commands, preferred terminal) are read by every frontend; TUI view state keeps its existing top-level keys; GUI view state lives under `"desktop": { … }`. Writes re-read, merge only changed keys, and replace the file atomically (temp file + rename).
+- Settings: `~/.config/meta-harness/config.json`. Shared keys (Harness commands, preferred terminal) are read by every frontend; TUI view state keeps its existing top-level keys; GUI view state lives under `"desktop": { … }`. Writes re-read, merge only changed keys, and replace the file atomically (temp file + rename).
 - Claude desktop app (read-only): Cowork sessions are listed from the app's `local-agent-mode-sessions` records and the transcripts its VM kept, with the app's title, archive state and the user-picked folder as Working directory; they show "Cowork" instead of the Harness name and offer no Resume, rename, archive, duplicate or move. Code-tab sessions are ordinary Claude Code transcripts that the app also lists; they show "Claude desktop" instead of the Harness name and take the app's title unless renamed. Copying to "Claude Code (desktop app)" writes the Claude Code transcript and opens `claude://resume?session=<id>`, the app's own link for taking a terminal session into its Code tab: the app, launched if needed, writes its record under the account it is signed in to and opens the copy, with no restart (it reads its session list only at start). It needs the Session's folder to exist. Demo mode never opens the link; if opening fails, the copy stays in Claude Code's history and the app lists it after a restart. The app's session folders are watched.
 - Transcript links: web links open in the browser; links to local files and folders (absolute, `~/`, `file://`, or relative to the Working directory, with any `:line`, `:line:col` or `#L12` suffix dropped) open in their default app; files that would run are revealed in Finder instead; a file that is gone says so.
-- Data: `~/.local/share/agent-history/` — `labels.json` (Labels and which Sessions have them, written and watched like Stars), `stars.json` (Stars; the TUI marks them `★` and toggles with `*`, `ah star` / `ah unstar` / `ah list --starred` in the CLI; written like settings: re-read, merge, atomic replace; watched so other frontends' changes show live), `search.sqlite`, `semantic.sqlite` and `models/` (Semantic search, removed by turning it off), and `backups/codex/<id>/<timestamp>.jsonl` before every Codex mutation.
+- Data: `~/.local/share/meta-harness/` — `labels.json` (Labels and which Sessions have them, written and watched like Stars), `stars.json` (Stars; the TUI marks them `★` and toggles with `*`, `ah star` / `ah unstar` / `ah list --starred` in the CLI; written like settings: re-read, merge, atomic replace; watched so other frontends' changes show live), `search.sqlite`, `semantic.sqlite` and `models/` (Semantic search, removed by turning it off), and `backups/codex/<id>/<timestamp>.jsonl` before every Codex mutation.
 - Settings window (⌘,): Harness commands, terminal, theme (system/light/dark), search-tool-output default, index status + rebuild, Semantic search (turn on, rebuild, remove).
 
 ## Window layout
@@ -83,3 +83,29 @@ Each leaves `cargo fmt`, `cargo clippy --all-targets --all-features -- -D warnin
 4. GUI shell: crate, Rune pin, theme, sidebar (both modes), Transcript rendering, header, footer, goldens.
 5. GUI behaviour: actions and dialogs, resume launchers, ⌘K/⌘F, live tail, Settings.
 6. `.app` bundle and macOS CI job.
+
+## Continuing work in Meta Harness
+
+The desktop composer takes precedence over the external Resume workflow.
+A live, writable Codex or Claude Code Session accepts a follow-up in place.
+Return focuses the composer, Return inside submits, Shift-Return adds a line.
+The external Resume command remains available. Other Harnesses retain the
+actions described above. Demo sends stay offline.
+
+A send runs one SDK turn on a worker using the Session ID and Working directory.
+Events are routed by Harness, ID and turn generation. The app shows text as
+it streams and removes the preview when the same text reaches the Transcript.
+The local Harness owns the durable record. Switching rows preserves drafts,
+requests and active turns. Stop interrupts the selected turn. The app refuses
+to archive, move or rename a Session during a turn. In-app approvals ask for
+one decision per request. Codex routes approvals to a human reviewer. The
+SDK cancels withdrawn requests. Each pending prompt has its own reply channel
+and key so late clicks cannot answer a different prompt. Questions are
+answered by ID, and MCP requests support URL confirmation and JSON forms.
+Closing a request without answering grants nothing.
+
+The clock button, Z or the Session menu offers snooze presets. Wake deadlines
+are local settings, stored as absolute milliseconds under `snoozed_until`.
+Snoozed Sessions remain searchable. The Snoozed list supports early wake.
+A new approval, an error or the deadline returns a Session to the main list.
+Archive clears the snooze and retains the existing Restore and Undo actions.

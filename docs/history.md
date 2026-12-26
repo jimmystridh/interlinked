@@ -1,4 +1,13 @@
-# How agent-history got here
+# Meta Harness and its origins
+
+## Meta Harness (26 December 2026)
+
+Meta Harness began at commit `624da0e` on Agent History's main branch.
+It makes the native Mac app the default and adds in-window continuation
+through the Codex and Claude Code Rust SDKs. Snooze handles temporary
+deferral. Archive and Restore use the existing Harness storage operations.
+
+## Agent History before the fork
 
 Background for anyone picking this up later: what was built, in what order, what the user decided along the way, and what is still open. Formal decisions are in [`adr/`](adr/), behaviour is in [`desktop-spec.md`](desktop-spec.md), and terms are in [`../CONTEXT.md`](../CONTEXT.md). This file is the story that connects them.
 

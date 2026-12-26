@@ -3,14 +3,14 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{HistoryError, Result};
 
-/// agent-history's own data (search index, backups): `$XDG_DATA_HOME/agent-history`,
-/// defaulting to `~/.local/share/agent-history` on every platform.
+/// meta-harness's own data (search index, backups): `$XDG_DATA_HOME/meta-harness`,
+/// defaulting to `~/.local/share/meta-harness` on every platform.
 pub fn data_dir() -> PathBuf {
     xdg_dir("XDG_DATA_HOME", &[".local", "share"])
 }
 
-/// agent-history's settings: `$XDG_CONFIG_HOME/agent-history`, defaulting to
-/// `~/.config/agent-history`.
+/// meta-harness's settings: `$XDG_CONFIG_HOME/meta-harness`, defaulting to
+/// `~/.config/meta-harness`.
 pub fn config_dir() -> PathBuf {
     xdg_dir("XDG_CONFIG_HOME", &[".config"])
 }
@@ -25,7 +25,7 @@ fn xdg_dir(variable: &str, fallback: &[&str]) -> PathBuf {
                 |path, part| path.join(part),
             )
         });
-    base.join("agent-history")
+    base.join("meta-harness")
 }
 
 /// Returns the archive directory path for the given projects directory.

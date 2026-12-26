@@ -1,6 +1,6 @@
 # Harness storage
 
-Where each Harness keeps its history, what agent-history reads and writes, and how the undocumented parts were worked out. None of these formats is a public API: they were learned by reading real installs (read-only) and the tools' own binaries. When a Harness updates and something breaks, start here.
+Where each Harness keeps its history, what Meta Harness reads and writes, and how the undocumented parts were worked out. None of these formats is a public API: they were learned by reading real installs (read-only) and the tools' own binaries. When a Harness updates and something breaks, start here.
 
 All paths are below `$HOME`. Every root can be pointed elsewhere through `HistoryRoots` (the fixture home in `fixtures.rs` does exactly that).
 
@@ -50,7 +50,7 @@ The app lives in `Library/Application Support/Claude/`. It keeps its own list of
   - It has a `threads` row with a `preview`. Codex itself adds the row only when a thread is resumed.
   - Its rollout has `event_msg` turn events. Without them, Codex can resume the thread (the model sees the history) but shows an empty transcript.
   Copies into Codex therefore write both (`transfer.rs`).
-- **Mutations** (`codex_write.rs`, ADR 0003): rename, archive/unarchive (move the rollout plus `threads.archived`), duplicate and repath, each with the five safeguards. A thread whose writer lock is held is refused, with "Open in Codex: close it there to archive"; that is the common case for anyone who leaves Codex terminals open. Backups go to `~/.local/share/agent-history/backups/codex/<id>/<timestamp>.jsonl`.
+- **Mutations** (`codex_write.rs`, ADR 0003): rename, archive/unarchive (move the rollout plus `threads.archived`), duplicate and repath, each with the five safeguards. A thread whose writer lock is held is refused, with "Open in Codex: close it there to archive"; that is the common case for anyone who leaves Codex terminals open. Backups go to `~/.local/share/meta-harness/backups/codex/<id>/<timestamp>.jsonl`.
 - Resume: `codex resume <id>`.
 
 ## Factory Droid
@@ -98,15 +98,15 @@ Three apps share `.gemini/`: `antigravity` (the IDE's agent), `antigravity-cli` 
 - `agy` itself has no archive or rename command (only `conversations list / clean / compact`); the IDE's list honours `archived` via `include_archived`.
 - Resume: `agy --conversation <id>`.
 
-## agent-history's own data
+## Meta Harness data
 
 | File | What |
 |---|---|
-| `~/.config/agent-history/config.json` | Settings shared by every frontend (Harness commands, terminal); TUI view state at top level, desktop view state under `"desktop"` |
-| `~/.local/share/agent-history/search.sqlite` | FTS5 trigram index (ADR 0004). Large on a big history: about 1 GB for ~10k sessions |
-| `~/.local/share/agent-history/semantic.sqlite`, `models/` | Semantic search (ADR 0006), present only once turned on |
-| `~/.local/share/agent-history/stars.json`, `labels.json` | Stars and Labels, keyed by Harness + Session id |
-| `~/.local/share/agent-history/backups/{codex,antigravity}/` | Copies taken before every write into those Harnesses |
+| `~/.config/meta-harness/config.json` | Settings shared by every frontend (Harness commands, terminal); TUI view state at top level, desktop view state under `"desktop"`, snooze deadlines under `"snoozed_until"` |
+| `~/.local/share/meta-harness/search.sqlite` | FTS5 trigram index (ADR 0004). Large on a big history: about 1 GB for ~10k sessions |
+| `~/.local/share/meta-harness/semantic.sqlite`, `models/` | Semantic search (ADR 0006), present only once turned on |
+| `~/.local/share/meta-harness/stars.json`, `labels.json` | Stars and Labels, keyed by Harness + Session id |
+| `~/.local/share/meta-harness/backups/{codex,antigravity}/` | Copies taken before every write into those Harnesses |
 
 ## When a Harness changes
 

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Meta Harness
+
+- Continue a selected Codex or Claude Code session in the native Mac app.
+  Drafts, streamed replies, approvals and Stop follow the selected session.
+- Snooze sessions until a chosen time and restore work from Archived.
+- Keep Meta Harness settings, labels, stars and search data in separate
+  directories from Agent History.
+
+## Inherited from Agent History at 624da0e
+
 ### Added
 - Desktop app `Agent History.app` (crate `agent-history-gui`, built on Rune):
   sidebar by Project or by date, Transcripts with Step groups and diffs,

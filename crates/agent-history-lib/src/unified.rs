@@ -36,6 +36,15 @@ impl HistoryRoots {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from(""));
         Self {
             data_dir: crate::paths::data_dir(),
+            claude_projects: std::env::var_os("CLAUDE_CONFIG_DIR")
+                .map(PathBuf::from)
+                .filter(|dir| dir.is_absolute())
+                .unwrap_or_else(|| home.join(".claude"))
+                .join("projects"),
+            codex_home: std::env::var_os("CODEX_HOME")
+                .map(PathBuf::from)
+                .filter(|dir| dir.is_absolute())
+                .unwrap_or_else(|| home.join(".codex")),
             claude_desktop: dirs::config_dir()
                 .map(|config| config.join("Claude"))
                 .unwrap_or_else(|| Self::desktop_under(&home)),
@@ -56,7 +65,7 @@ impl HistoryRoots {
                 .join("opencode.db"),
             gemini_home: home.join(".gemini"),
             claude_desktop: Self::desktop_under(home),
-            data_dir: home.join(".local").join("share").join("agent-history"),
+            data_dir: home.join(".local").join("share").join("meta-harness"),
         }
     }
 }

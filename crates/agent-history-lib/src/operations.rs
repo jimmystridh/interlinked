@@ -22,6 +22,7 @@ use crate::writer::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SessionOperation {
     Resume,
+    Continue,
     Rename,
     Archive,
     Unarchive,
@@ -35,6 +36,7 @@ impl SessionOperation {
     pub fn label(self) -> &'static str {
         match self {
             Self::Resume => "Resume",
+            Self::Continue => "Continue here",
             Self::Rename => "Rename",
             Self::Archive => "Archive",
             Self::Unarchive => "Unarchive",
@@ -114,6 +116,9 @@ impl AgentHistory {
         let archived = self.is_archived(meta);
         match operation {
             SessionOperation::Resume => meta.kind.supports_resume() && !archived,
+            SessionOperation::Continue => {
+                writable && !archived && !meta.archived && meta.kind.supports_resume()
+            }
             SessionOperation::Rename => archivable && !archived,
             SessionOperation::Duplicate | SessionOperation::Repath => writable && !archived,
             SessionOperation::Archive => archivable && !archived,
@@ -290,6 +295,17 @@ mod tests {
         );
 
         assert!(history.supports(&codex_live, SessionOperation::Rename));
+        assert!(history.supports(&codex_live, SessionOperation::Continue));
+        assert!(!history.supports(&codex_archived, SessionOperation::Continue));
+        assert!(!history.supports(&droid, SessionOperation::Continue));
+        let mut claude = meta(
+            Harness::Claude,
+            roots.claude_projects.join("x.jsonl"),
+            SessionKind::File,
+        );
+        assert!(history.supports(&claude, SessionOperation::Continue));
+        claude.kind = SessionKind::Cowork;
+        assert!(!history.supports(&claude, SessionOperation::Continue));
         assert!(history.supports(&codex_live, SessionOperation::Archive));
         assert!(!history.supports(&codex_live, SessionOperation::Unarchive));
         assert!(history.supports(&codex_archived, SessionOperation::Unarchive));

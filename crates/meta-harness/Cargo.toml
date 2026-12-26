@@ -1,0 +1,43 @@
+[package]
+name = "meta-harness"
+version = "0.1.0"
+description = "Meta Harness: continue local Codex and Claude Code sessions"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[[bin]]
+name = "meta-harness"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+which = "8"
+claude-agents-sdk = { git = "https://github.com/jimmystridh/claude-agents-sdk", rev = "bde33f79cf92367d8629ff303e5eec0dee26ebc4" }
+codex-sdk-rs = { git = "https://github.com/jimmystridh/codex-sdk-rs", rev = "b66bb1b50e0b0e9972789eb97030f11f20e8d336", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio-stream = "0.1"
+
+agent-history-lib = { path = "../agent-history-lib", features = ["fixtures"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9ae3aa843d7301fd3a12ea32cbaf43" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9ae3aa843d7301fd3a12ea32cbaf43", features = ["markdown"] }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9ae3aa843d7301fd3a12ea32cbaf43" }
+chrono = "0.4"
+dirs = "5.0"
+notify = "6"
+serde_json = "1.0"
+tempfile = "3.12"
+
+# Semantic search needs a prebuilt ONNX Runtime, which exists only for these
+# targets (ADR 0006); elsewhere it reports itself unavailable.
+[target.'cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_env = "gnu", any(target_arch = "x86_64", target_arch = "aarch64"))))'.dependencies]
+agent-history-lib = { path = "../agent-history-lib", features = ["semantic"] }
+
+[dependencies.similar]
+version = "2.4"
+
+[dev-dependencies]
+fs2 = "0.4"
+png = "0.18"
