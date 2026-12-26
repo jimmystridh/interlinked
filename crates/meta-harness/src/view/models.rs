@@ -18,19 +18,10 @@ fn navigate(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
     let n = rows.len();
     let index = match &event.key {
         Key::Tab => {
-            let at = Tab::ALL
-                .iter()
-                .position(|t| *t == p.tab)
-                .unwrap_or_default();
-            s.models.tab(
-                Tab::ALL[(at
-                    + if event.mods.shift {
-                        Tab::ALL.len() - 1
-                    } else {
-                        1
-                    })
-                    % Tab::ALL.len()],
-            );
+            let tabs = p.tabs();
+            let at = tabs.iter().position(|t| *t == p.tab).unwrap_or_default();
+            let step = if event.mods.shift { tabs.len() - 1 } else { 1 };
+            s.models.tab(tabs[(at + step) % tabs.len()]);
             tx.scroll_into_view("model-row-0");
             return true;
         }
@@ -177,17 +168,21 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         .build(k)
         .key("model-search")
         .grow(1.);
-    let refresh = Button::new(if s.models.loading.is_empty() {
-        "Refresh"
+    let remote = p
+        .host
+        .and_then(|id| s.models.remote.get(&(id, p.key.harness)));
+    let loading = if p.host.is_some() {
+        remote.is_some_and(|m| m.loading)
     } else {
-        "Loading…"
-    })
-    .variant(ButtonVariant::Outline)
-    .disabled(!s.models.loading.is_empty() || s.demo.is_some())
-    .on_press(|s: &mut App| s.refresh_models(true))
-    .build(k)
-    .key("model-refresh");
-    let tabs = Tab::ALL.into_iter().map(|tab| {
+        !s.models.loading.is_empty()
+    };
+    let refresh = Button::new(if !loading { "Refresh" } else { "Loading…" })
+        .variant(ButtonVariant::Outline)
+        .disabled(loading || s.demo.is_some())
+        .on_press(|s: &mut App| s.refresh_picker(true))
+        .build(k)
+        .key("model-refresh");
+    let tabs = p.tabs().into_iter().map(|tab| {
         let mark = match tab {
             Tab::All => icon(&icons::DOT_GRID, 15.).color(k.c.icon_muted),
             Tab::Favorites => icon(&glyphs::STAR_FILLED, 15.).color(k.c.warning.icon),
@@ -363,11 +358,14 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         }
     }
     for h in crate::models::PROVIDERS {
-        if let Some(error) = s
-            .models
-            .errors
-            .get(&h)
-            .filter(|_| !matches!(p.tab, Tab::Provider(other) if other != h))
+        let error = if p.host.is_some() {
+            remote
+                .filter(|_| h == p.key.harness)
+                .and_then(|m| m.error.as_ref())
+        } else {
+            s.models.errors.get(&h)
+        };
+        if let Some(error) = error.filter(|_| !matches!(p.tab, Tab::Provider(other) if other != h))
         {
             footer = footer.child(
                 text(format!("{} · {error}", h.label()))

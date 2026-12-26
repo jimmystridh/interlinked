@@ -72,6 +72,37 @@ pub const SCENES: &[Scene] = &[
         open(s, "Fix flaky webhook");
         s.edit_goal("Stabilize webhook delivery and verify the retry tests");
     }),
+    ("computers", |s| {
+        open(s, "Fix flaky webhook");
+        crate::computers::demo(s);
+        s.show_computers();
+    }),
+    ("remote-session", |s| {
+        if s.demo.is_none() {
+            return;
+        }
+        crate::computers::demo(s);
+        let Some(entry) = s
+            .catalog
+            .entries()
+            .find(|e| e.title == "Windows invoicing tests")
+            .cloned()
+        else {
+            return;
+        };
+        let transcript = s
+            .computers
+            .route(&entry, false)
+            .unwrap()
+            .unwrap()
+            .read()
+            .unwrap();
+        s.select(entry.key());
+        if let Some(o) = s.open.as_mut() {
+            o.blocks = crate::blocks::blocks(&transcript);
+            o.transcript = Some(transcript);
+        }
+    }),
     ("jira", |s| {
         if s.demo.is_none() {
             return;

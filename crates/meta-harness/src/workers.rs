@@ -39,6 +39,17 @@ const SEMANTIC_INTERVAL: Duration = Duration::from_secs(120);
 const SEARCH_HITS: usize = 50;
 
 pub enum Message {
+    Tailnet(Result<Vec<crate::computers::Peer>, String>),
+    ComputerModels {
+        id: uuid::Uuid,
+        harness: agent_history_lib::Harness,
+        result: Result<Vec<crate::models::Model>, String>,
+    },
+    Computer {
+        name: String,
+        id: uuid::Uuid,
+        result: Result<meta_harness_host::protocol::Event, String>,
+    },
     Jira(Result<crate::jira::Response, String>),
     Native(crate::native::Event),
     Usage(Vec<crate::dashboard::Sample>, bool),
@@ -540,6 +551,26 @@ impl Workers {
         if let Some(search) = &self.search {
             let _ = search.send(request);
         }
+    }
+
+    pub fn open_ssh(&self, companion: bool, route: crate::computers::Route) -> u64 {
+        let generation =
+            self.tail_generation[usize::from(companion)].fetch_add(2, Ordering::SeqCst) + 2;
+        let out = self.outbox();
+        thread::spawn(move || {
+            out.send(match route.read() {
+                Ok(transcript) => Message::Transcript {
+                    generation,
+                    transcript,
+                    change: TailChange::Reloaded,
+                },
+                Err(e) => Message::TranscriptFailed {
+                    generation,
+                    error: format!("{e:#}"),
+                },
+            });
+        });
+        generation
     }
 
     /// Each pane owns a disjoint sequence of generations, even across focus changes.

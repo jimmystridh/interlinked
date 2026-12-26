@@ -109,6 +109,7 @@ impl Record {
 pub enum Panel {
     Goal(crate::goal::Editor),
     Activity,
+    Computers,
     Voice,
     Jira,
     Usage,
@@ -266,6 +267,15 @@ impl App {
     }
 
     pub fn open_new(&mut self) {
+        if let Some((name, _)) = self
+            .selected_entry()
+            .and_then(|e| e.meta.path.as_deref())
+            .and_then(crate::computers::split)
+        {
+            self.new_on(Some(name.to_string()));
+            return;
+        }
+        self.computers.new_on = None;
         let path = self
             .selected_entry()
             .and_then(|e| e.meta.path.as_deref())
@@ -282,9 +292,16 @@ impl App {
 
     pub fn folder_changed(&mut self) {
         if let Some(Panel::New { path, .. }) = &self.panel {
+            let computer = self
+                .computers
+                .new_on
+                .as_ref()
+                .and_then(|name| self.computers.hosts.get(name));
+            let remote = computer.map(|c| c.host.location(path.text.trim()));
             let choice = self
                 .models
-                .default_choice(self.project_folder(path.text.trim()));
+                .default_choice(self.project_folder(remote.as_deref().unwrap_or(path.text.trim())))
+                .filter(|choice| computer.is_none_or(|c| c.providers.contains(&choice.id.harness)));
             if let (Some(c), Some(Panel::New { harness, .. })) = (choice, &mut self.panel) {
                 *harness = c.id.harness;
             }
@@ -296,6 +313,45 @@ impl App {
             return;
         };
         let path = path.text.trim().to_owned();
+        if let Some(dest) = &self.computers.new_on {
+            let Some(host) = self.computers.hosts.get(dest).filter(|c| c.connected) else {
+                self.toast("Connect to the remote computer first", None, true);
+                return;
+            };
+            if !host.providers.contains(harness) {
+                self.toast(
+                    "Install this agent on the remote computer, then refresh",
+                    None,
+                    true,
+                );
+                return;
+            }
+            let absolute = if host.os == "windows" {
+                path.starts_with(r"\\")
+                    || matches!(
+                        path.as_bytes(),
+                        [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\' | b'/', ..]
+                    )
+            } else {
+                path.starts_with('/')
+            };
+            if !absolute {
+                self.toast(
+                    "Enter an absolute folder on the remote computer",
+                    None,
+                    true,
+                );
+                return;
+            }
+            let location = host.host.location(&path);
+            let choice = self
+                .models
+                .default_choice(&location)
+                .filter(|c| c.id.harness == *harness)
+                .unwrap_or_else(|| Choice::default_for(*harness));
+            self.create_local(location, choice, None, None, None, String::new());
+            return;
+        }
         if !Path::new(&path).is_absolute()
             || (self.demo.is_some() && !self.demo_path(Path::new(&path)))
         {
@@ -320,6 +376,10 @@ impl App {
     }
 
     pub fn branch(&mut self, kind: Kind, until: Option<usize>, prompt: String) {
+        if self.selected.as_ref().is_some_and(|k| self.is_ssh(k)) {
+            self.toast("Start a new session on this computer instead", None, true);
+            return;
+        }
         let Some(open) = &self.open else {
             return;
         };
@@ -366,7 +426,7 @@ impl App {
     ) {
         let key = SessionKey {
             harness: choice.id.harness,
-            id: format!("draft-{}", uuid::Uuid::new_v4()),
+            id: self.computers.draft_id(&cwd),
         };
         let start = Start {
             key: key.clone(),

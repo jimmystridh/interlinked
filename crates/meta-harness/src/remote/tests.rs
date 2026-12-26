@@ -273,6 +273,38 @@ fn remote_decisions_are_scoped_to_the_current_request_and_never_raise_the_mode()
 }
 
 #[test]
+fn the_phone_loses_access_to_existing_threads_and_projects_when_sharing_stops() {
+    let mut app = fixture();
+    crate::computers::demo(&mut app);
+    let entry = app
+        .catalog
+        .entries()
+        .find(|e| e.title == "Linux billing server")
+        .unwrap()
+        .clone();
+    let key = entry.key();
+    let id = format!("{}-{}", key.harness.badge(), key.id);
+    let path = entry.meta.path.unwrap();
+    let mut visit = json!({"type":"thread.visit","threadId":id,"commandId":"visit"});
+    let new = json!({"commandId":"create","threadId":"phone","projectId":wire::project_id(&path),
+        "modelSelection":{"instanceId":"codex","model":wire::DEFAULT},"runtimeMode":"approval-required","interactionMode":"default"});
+    assert!(bridge::execute(&mut app, &visit, false, [0; 32]).is_err());
+    assert!(bridge::execute(&mut app, &new, true, [1; 32]).is_err());
+    app.share_computer("dev-linux");
+    bridge::execute(&mut app, &visit, false, [0; 32]).unwrap();
+    bridge::execute(&mut app, &new, true, [1; 32]).unwrap();
+    app.share_computer("dev-linux");
+    for thread in [id.as_str(), "phone"] {
+        visit["threadId"] = json!(thread);
+        visit["commandId"] = json!("revisit");
+        assert!(bridge::execute(&mut app, &visit, false, [2; 32]).is_err());
+        let send = json!({"type":"message.dispatch","threadId":thread,"commandId":"message","messageId":"m","text":"Work"});
+        assert!(bridge::execute(&mut app, &send, false, [3; 32]).is_err());
+    }
+    assert!(!app.running(&key));
+}
+
+#[test]
 fn launching_uses_a_catalog_folder_and_does_not_change_desktop_selection() {
     let mut app = fixture();
     let selected = app.selected.clone();
@@ -296,6 +328,7 @@ fn launching_uses_a_catalog_folder_and_does_not_change_desktop_selection() {
 fn t3_client_interop() {
     let path = std::env::var("T3_CONTRACTS").expect("path to T3 Code packages/contracts");
     let mut app = fixture();
+    crate::computers::demo(&mut app);
     let ip = if std::env::var_os("T3_TEST_TAILSCALE").is_some() {
         tailscale_ip().unwrap()
     } else {
@@ -330,4 +363,12 @@ fn t3_client_interop() {
     assert!(status.success());
     assert_eq!(received.try_recv(), Ok(Reply::Decline));
     assert!(*stopped.borrow());
+    assert!(app
+        .work
+        .records
+        .values()
+        .any(|r| r.remote_id.as_deref() == Some("another")
+            && r.start
+                .as_ref()
+                .is_some_and(|s| s.cwd.starts_with("ssh://office-pc/"))));
 }

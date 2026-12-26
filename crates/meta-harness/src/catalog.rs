@@ -359,7 +359,8 @@ fn project_group(project: &Project) -> (String, String) {
         Some(path) => path.display().to_string(),
         None => "unknown".to_string(),
     };
-    (key, project.name())
+    let title = crate::computers::project_title(&key).unwrap_or_else(|| project.name());
+    (key, title)
 }
 
 /// The group key of the Starred section, kept apart from Project paths

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Meta Harness
 
+- Start and continue Windows and Linux sessions over SSH from the Mac.
+  Browse Tailscale devices and share selected computers with T3 Code on iPhone.
+  Download the host executables from the Windows and Linux CI jobs.
 - Search Jira Cloud, add an issue to a draft, comment or change status.
 - Enable macOS alerts, dictate a draft or listen to the latest reply.
 - Track goals and usage in Activity and keep working after closing the window.

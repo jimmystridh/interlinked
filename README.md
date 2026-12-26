@@ -7,7 +7,7 @@
 Start a Codex, Claude Code or Antigravity session on your Mac or pick an existing one
 and send the next message in its recorded working directory. You can switch projects while it works, see tool calls,
 review requests and stop a turn. Change models or hand the conversation to
-another agent without leaving the session.
+another agent without leaving the session. You can also [work on Windows and Linux computers](#work-on-windows-and-linux-computers) from your Mac and T3 Code on iPhone.
 
 <p align="center">
   <picture>
@@ -127,7 +127,87 @@ entry with the same name overrides an all-folders entry, even when disabled.
 
 This list belongs to the active Meta Harness profile. It supplements the
 configuration that each CLI loads on its own. Manage those entries in
-their original CLI. Settings here also apply to turns started from T3 Remote.
+their original CLI. These settings apply to Mac sessions started from T3 Remote.
+
+## Work on Windows and Linux computers
+
+Meta Harness on your Mac can start and resume sessions on another computer
+over SSH. Your paired T3 Code app reaches the same sessions through the Mac.
+The host runs the agent in its own project folder with its own CLI login and
+MCP configuration. You don't need a second checkout on the Mac.
+
+### Set up each computer once
+
+1. Connect the computers to Tailscale. On Windows, enable
+   [OpenSSH Server](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse)
+   and set up SSH key access. On Linux, use OpenSSH or
+   [Tailscale SSH](https://tailscale.com/kb/1193/tailscale-ssh).
+   Restrict SSH access to the intended users and devices on your tailnet.
+   The helper runs on demand over SSH and opens no listening port.
+2. As the account you will SSH into, install and sign in to Codex, Claude Code
+   or Antigravity. Check that the CLI works from that account's SSH shell.
+3. Download the matching artifact from a successful
+   [Meta Harness workflow run](https://github.com/jimmystridh/meta-harness/actions/workflows/ci.yml).
+   Use the same run as the Mac app. Extract the archive on the computer.
+
+   - **Windows x64** — `meta-harness-host-windows-x86_64`. Put
+     `meta-harness-host.exe` in a folder on that user's PATH.
+   - **Linux x86_64** — `meta-harness-host-linux-x86_64`. To install the
+     extracted file in a directory on your SSH PATH, for example, run
+     `install -Dm755 meta-harness-host "$HOME/.local/bin/meta-harness-host"`.
+   - **From source** — with Rust installed, run
+     `cargo build --locked --release -p meta-harness-host` from the workspace
+     root and copy the executable from `target/release/` to your SSH PATH.
+
+4. In Terminal on the Mac, use the actual SSH username and Tailscale name.
+   Confirm the host key fingerprint with the computer's owner on first use.
+   The second command should print the helper version without prompting.
+
+   ```sh
+   ssh sam@office-pc
+   # Exit the remote shell, then run this on the Mac
+   ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes sam@office-pc meta-harness-host --version
+   ```
+
+   If the second command fails, check the noninteractive PATH, SSH key
+   access and any Tailscale authorization prompts. For a different port,
+   username or identity file, use a host alias in
+   [`~/.ssh/config`](https://man.openbsd.org/ssh_config). The app uses the
+   system SSH client with strict host key checks and forwarding disabled.
+
+### Start or continue work
+
+Open **Settings → Computers** or type **/computers**. Use **Browse Tailscale**
+to pick a name or IPv4 address, or type an SSH alias or `sam@office-pc`.
+Check the username and click **Connect**. The app remembers successful
+connections in this profile and reconnects at launch.
+
+- Open a project such as **office-pc · billing** to continue an existing
+  session. The model picker uses that computer's CLI. To start fresh, choose
+  **New session** or press **⌘N**, select the computer, and enter an existing
+  absolute folder such as `C:\Users\Sam\code\billing` or `/home/sam/code/billing`.
+  Sending the first message creates the native session.
+- To allow the paired phone to read and run sessions on that computer,
+  including responding to approvals, select **Share with T3**. Sharing is
+  off by default. Tap the checked option to revoke it. **Disconnect** also
+  removes the computer from the sidebar and stops automatic reconnection.
+- Keep the Mac awake, Meta Harness running and the live session list selected
+  for phone access. **Activity → Keep working when the window closes** lets
+  you close the Mac window. On the phone, use the existing Meta Harness
+  environment. New phone sessions use an existing project on the selected
+  computer.
+- Use **Refresh** after working directly on the other computer. A dropped
+  connection can leave the outcome of a turn uncertain. Review the
+  transcript before resending. Meta Harness never retries a prompt on its own.
+
+Remote transcripts show recent messages and tool summaries. Earlier pages
+stay on the host after roughly 1,200 turns or 8 MB, and long messages can
+be truncated. Drafts and queues are stored in the Mac profile. Give the
+agent paths on the host. File attachments, local skills, integrated terminals,
+side chats, forks, compaction, archiving and switching agents within one
+session are unavailable for remote sessions. Choose another agent in a new
+session. The mobile model list combines providers from the Mac and shared
+computers. Choose the provider default if a model is unavailable on a host.
 
 ## Connect the T3 Code iPhone app over Tailscale
 
@@ -139,9 +219,9 @@ their original CLI. Settings here also apply to turns started from T3 Remote.
    tap **Connect locally instead** on the welcome screen or **Add environment**
    if already connected. Tap **Scan QR code**, scan the code on the Mac and
    tap the checkmark. The code works once and expires in five minutes.
-4. Select **Meta Harness** and open a session. The Mac runs the agent using
-   that profile's CLI login and permissions. You can also start a supervised
-   session in an existing project.
+4. Select **Meta Harness** and open a session. The agent runs on the computer
+   named in the project, or on the Mac for local projects. You can also start
+   a supervised session in an existing project.
 
 **Only pair a trusted phone.** It can read the active profile's live Codex,
 Claude Code and Antigravity sessions, send text prompts, switch models and providers, stop a
@@ -338,7 +418,7 @@ session before continuing it.
   Leave `CLAUDE_CONFIG_DIR` unset for the standard Claude Code login. On macOS,
   setting it explicitly can select separate credentials even for `~/.claude`.
   The terminal commands in Settings apply to external terminal launches.
-- Session discovery and search read local history. Optional semantic search
+- Search indexes local history. Connected computers supply their own session lists. Optional semantic search
   downloads a model and runs locally. App settings, snoozes, model preferences
   and linked session IDs live in
   `~/.config/meta-harness/config.json`. Stars, labels, search indexes, exports
@@ -349,6 +429,15 @@ session before continuing it.
   `profiles/<id>/` directories under the settings and data roots.
 
 ## Development
+
+To exercise the Mac transport and compiled SSH helper with a fixture CLI,
+run the following on the Mac. The test uses pipes and a temporary home.
+
+```sh
+cargo build --locked -p meta-harness-host
+META_TEST_HOST="$PWD/target/debug/meta-harness-host" \
+  cargo test --workspace --bin meta-harness host_round_trip_with_two_approvals -- --ignored
+```
 
 The remote interoperability check runs against T3 Code's own Effect RPC
 client and HTTP schemas. With Bun and a T3 Code checkout with its dependencies

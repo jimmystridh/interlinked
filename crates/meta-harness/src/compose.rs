@@ -15,6 +15,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("usage", "Usage dashboard"),
     ("goal", "Set or review a session goal"),
     ("voice", "Dictate or read a reply aloud"),
+    ("computers", "Manage remote computers"),
     ("jira", "Search Jira Cloud issues"),
     ("activity", "Background work"),
     ("accounts", "Accounts and limits"),
@@ -153,6 +154,9 @@ impl App {
                 .collect();
             return;
         }
+        if self.is_ssh(key) {
+            return;
+        }
         let Some(cwd) = self
             .catalog
             .get(key)
@@ -274,6 +278,10 @@ impl App {
     }
 
     pub fn attach_files(&mut self, key: &SessionKey, files: Vec<PathBuf>) {
+        if self.is_ssh(key) {
+            self.toast("Use paths on the remote computer", None, true);
+            return;
+        }
         let Some(c) = self.composers.get_mut(key) else {
             return;
         };
@@ -311,6 +319,10 @@ impl App {
     }
 
     pub fn paste_attachment(&mut self, key: &SessionKey, data: &rune::ClipboardContent) -> bool {
+        if self.is_ssh(key) && (!data.files().is_empty() || data.image().is_some()) {
+            self.toast("Use paths on the remote computer", None, true);
+            return true;
+        }
         if self.demo.is_some() {
             return false;
         }
@@ -484,6 +496,7 @@ impl App {
             "permissions" => self.panel = Some(Panel::Permissions(false)),
             "usage" => self.show_dashboard(),
             "goal" => self.edit_goal(&args),
+            "computers" => self.show_computers(),
             "jira" => self.show_jira(&args),
             "voice" => self.show_voice(),
             "activity" => self.panel = Some(Panel::Activity),

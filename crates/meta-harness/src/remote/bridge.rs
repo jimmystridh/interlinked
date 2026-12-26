@@ -54,6 +54,7 @@ fn exposed(app: &App, entry: &Entry) -> bool {
             .path
             .as_deref()
             .is_some_and(|p| !p.trim().is_empty())
+        && app.computers.visible(entry, true)
         && !app.pairs.is_peer(&key)
         && app.supports(&key, SessionOperation::Continue)
 }
@@ -124,13 +125,44 @@ fn row(app: &App, entry: &Entry) -> Row {
     }
 }
 
+fn available_models(
+    app: &App,
+    h: agent_history_lib::Harness,
+    legacy: bool,
+) -> Vec<crate::models::Model> {
+    let mut list = app.models.list(Tab::Provider(h), "", legacy, false);
+    for c in app
+        .computers
+        .hosts
+        .values()
+        .filter(|c| c.connected && c.host.shared)
+    {
+        if let Some(models) = app
+            .models
+            .remote
+            .get(&(c.host.id, h))
+            .and_then(|m| m.data.as_ref())
+        {
+            for model in models {
+                if (legacy || !model.legacy)
+                    && !app.models.hidden(&model.id)
+                    && !list.iter().any(|m| m.id == model.id)
+                {
+                    list.push(model.clone());
+                }
+            }
+        }
+    }
+    list
+}
+
 impl Desktop {
     pub async fn config(&self, env: Uuid) -> Result<Value> {
         self.request(move |app| {
             let providers = PROVIDERS.map(|h| {
                 wire::provider(
                     h,
-                    app.models.list(Tab::Provider(h), "", false, false),
+                    available_models(app, h, false),
                     app.remote.started_ms,
                     app.models.errors.contains_key(&h),
                 )
@@ -167,6 +199,7 @@ impl Desktop {
                 let peer = app.paired_locator(&key);
                 let history = app.workers.history.clone();
                 let local = app.work.local(&key);
+                let route = app.computers.route(&info.entry, local)?;
                 let preview = app.composers.get(&key).and_then(|c| c.preview.clone());
                 let open = app
                     .open
@@ -178,6 +211,8 @@ impl Desktop {
                         t
                     } else if local {
                         Arc::new(Transcript::default())
+                    } else if let Some(route) = route {
+                        route.read()?
                     } else {
                         Arc::new(handoff::read(&history, &info.entry.meta, peer.as_ref())?)
                     };
@@ -230,8 +265,7 @@ fn choice(app: &App, v: &Value, current: Option<&Choice>) -> Result<Choice> {
         return Ok(old.clone());
     }
     ensure!(
-        app.models
-            .list(Tab::Provider(harness), "", true, false)
+        available_models(app, harness, true)
             .iter()
             .any(|m| m.id == next.id),
         "Select an available model"
@@ -277,7 +311,7 @@ fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
                 .as_str()
                 .is_none_or(|s| s == "root")
             && cmd["reuseExistingThread"] != true,
-        "Select an existing project folder on the Mac"
+        "Select an existing project folder"
     );
     ensure!(
         cmd["interactionMode"] == "default" && cmd["runtimeMode"] == "approval-required",
@@ -293,9 +327,18 @@ fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
         .context("Unknown project")?
         .clone();
     let model = choice(app, &cmd["modelSelection"], None)?;
+    if let Some((name, _)) = crate::computers::split(&cwd) {
+        ensure!(
+            app.computers
+                .hosts
+                .get(name)
+                .is_some_and(|c| c.providers.contains(&model.id.harness)),
+            "That agent is unavailable on this computer"
+        );
+    }
     let key = SessionKey {
         harness: model.id.harness,
-        id: format!("draft-{}", Uuid::new_v4()),
+        id: app.computers.draft_id(&cwd),
     };
     let record = Record {
         start: Some(Start {
@@ -460,6 +503,10 @@ pub(super) fn execute(app: &mut App, cmd: &Value, launch: bool, hash: [u8; 32]) 
         "thread.model-selection.set" => {
             ensure!(!app.running(&key), "Wait for this turn to finish");
             let next = choice(app, &cmd["modelSelection"], Some(&app.choice(&key)))?;
+            ensure!(
+                app.can_link(&key, next.id.harness),
+                "Choose a model from the current provider."
+            );
             app.composers.get_mut(&key).unwrap().choice = Some(next);
             app.save_draft(&key);
         }

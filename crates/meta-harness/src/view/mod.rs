@@ -85,9 +85,16 @@ fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
         .center_y()
         .shrink()
         .child(
-            text(entry.project.name())
-                .font(k.ty.ui)
-                .color(k.c.text_muted),
+            text(
+                entry
+                    .meta
+                    .path
+                    .as_deref()
+                    .and_then(crate::computers::project_title)
+                    .unwrap_or_else(|| entry.project.name()),
+            )
+            .font(k.ty.ui)
+            .color(k.c.text_muted),
         )
         .child(text("/").font(k.ty.ui).color(k.c.text_faint))
         .child(
@@ -166,7 +173,11 @@ fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
         .child(badge)
         .child(split::toggle(s, k));
     #[cfg(target_os = "macos")]
-    let tools = tools.child(terminal::toggle(k));
+    let tools = if s.is_ssh(&entry.key()) {
+        tools
+    } else {
+        tools.child(terminal::toggle(k))
+    };
     Toolbar::new()
         .leading(title)
         .trailing(tools.children(snooze).child(menu))

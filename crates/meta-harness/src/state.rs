@@ -206,6 +206,7 @@ pub struct App {
     pub workers: Workers,
     pub roots: HistoryRoots,
     pub settings: Settings,
+    pub computers: crate::computers::Computers,
     pub jira: crate::jira::Jira,
     pub voice: crate::native::Voice,
     pub service: crate::service::Service,
@@ -333,6 +334,7 @@ impl App {
             providers,
             work,
             panel: None,
+            computers: crate::computers::Computers::load(&settings),
             jira: crate::jira::Jira::load(&settings),
             voice: Default::default(),
             service: crate::service::Service::load(&settings),
@@ -490,6 +492,34 @@ impl App {
 
     fn apply(&mut self, message: Message) -> bool {
         match message {
+            Message::Tailnet(result) => {
+                self.computers.discovering = false;
+                match result {
+                    Ok(peers) => self.computers.peers = Some(peers),
+                    Err(e) => self.computers.error = Some(e),
+                }
+                true
+            }
+            Message::ComputerModels {
+                id,
+                harness,
+                result,
+            } => {
+                let Some(models) = self.models.remote.get_mut(&(id, harness)) else {
+                    return false;
+                };
+                models.loading = false;
+                match result {
+                    Ok(list) => models.data = Some(list),
+                    Err(e) => models.error = Some(e),
+                }
+                self.models.ensure_selection();
+                true
+            }
+            Message::Computer { name, id, result } => {
+                self.computer_loaded(name, id, result);
+                true
+            }
             Message::Jira(result) => {
                 self.jira_update(result);
                 true
@@ -553,8 +583,10 @@ impl App {
                 let first_load = !self.catalog.is_loaded();
                 let selected_at = self.selected_position();
                 if self.scope == SessionScope::Live {
+                    self.computers.include(&mut entries);
                     self.promote(&entries);
                     self.work.include(&mut entries);
+                    entries.retain(|e| self.computers.visible(e, false));
                 }
                 self.pairs.sync_activity(&mut entries);
                 let changed = self.catalog.merge(entries);
@@ -782,9 +814,19 @@ impl App {
                     && !self.work.local(&open.key)
                     && open.transcript.is_none())
             {
-                let generation = self
-                    .workers
-                    .open(companion, open.meta.locator(), peer.clone());
+                let generation = if self.is_ssh(&open.key) {
+                    let Some(route) = self
+                        .catalog
+                        .get(&open.key)
+                        .and_then(|e| self.computers.route(e, false).ok().flatten())
+                    else {
+                        continue;
+                    };
+                    self.workers.open_ssh(companion, route)
+                } else {
+                    self.workers
+                        .open(companion, open.meta.locator(), peer.clone())
+                };
                 let slot = if companion {
                     &mut self.split.other
                 } else {
@@ -1026,6 +1068,15 @@ impl App {
         let generation = if local {
             self.workers.close(false);
             0
+        } else if self.is_ssh(&key) {
+            let Some(route) = self
+                .catalog
+                .get(&key)
+                .and_then(|e| self.computers.route(e, false).ok().flatten())
+            else {
+                return;
+            };
+            self.workers.open_ssh(false, route)
         } else {
             self.workers.open(false, meta.locator(), peer.clone())
         };
@@ -1394,7 +1445,7 @@ impl App {
     }
 
     pub(crate) fn check_blocker(&mut self, key: &SessionKey) {
-        if self.work.local(key) {
+        if self.work.local(key) || self.is_ssh(key) {
             return;
         }
         let keys = std::iter::once(key).chain(self.pairs.pair(key).map(|p| &p.peer));
@@ -1501,6 +1552,9 @@ impl App {
     /// `path` for display: under the home directory as `~/…` (the fixture
     /// home in the demo, so snapshots don't show a temporary directory).
     pub fn display_path(&self, path: &str) -> String {
+        if let Some((name, cwd)) = crate::computers::split(path) {
+            return format!("{name} · {cwd}");
+        }
         if let Some(home) = &self.demo {
             if let Ok(rest) = std::path::Path::new(path).strip_prefix(home.path()) {
                 return format!("~/{}", rest.display());
@@ -1529,6 +1583,13 @@ impl App {
     }
 
     pub fn supports(&self, key: &SessionKey, operation: SessionOperation) -> bool {
+        if self.is_ssh(key) {
+            return operation == SessionOperation::Continue
+                && self
+                    .catalog
+                    .get(key)
+                    .is_some_and(|e| self.computers.route(e, self.work.local(key)).is_ok());
+        }
         if self.work.local(key) {
             return operation == SessionOperation::Continue;
         }

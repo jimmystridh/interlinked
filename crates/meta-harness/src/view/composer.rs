@@ -75,6 +75,12 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 ),
         );
     }
+    let computer = open
+        .meta
+        .path
+        .as_deref()
+        .and_then(crate::computers::split)
+        .map(|(name, _)| name);
     let choice = s.choice(key);
     let harness = choice.id.harness;
     let switching = !s.work.local(key) && harness != s.pairs.active(key);
@@ -237,7 +243,13 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         body = body.child(
             TextArea::new(&c.draft)
                 .label("Message")
-                .placeholder(if c.running() {
+                .placeholder(if let Some(dest) = computer {
+                    if c.running() {
+                        format!("Queue a follow-up on {dest}…")
+                    } else {
+                        format!("Message {} on {dest}…", harness.label())
+                    }
+                } else if c.running() {
                     "Queue a follow-up or steer this turn…".to_owned()
                 } else {
                     format!(
@@ -408,7 +420,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
     if c.approvals.is_empty() {
         let id = key.clone();
         let mut bar = row().center_y().w_full().gap(2.);
-        if s.demo.is_none() {
+        if s.demo.is_none() && !s.is_ssh(key) {
             bar = bar.child(
                 row()
                     .h(26.)
@@ -434,11 +446,11 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 .key("mode")
                 .help("Session permissions"),
             )
-            .child(
+            .children(computer.is_none().then(|| {
                 action(k, meter(s, key), |s| s.panel = Some(Panel::Context))
                     .key("context")
-                    .help("Context usage and compaction"),
-            )
+                    .help("Context usage and compaction")
+            }))
             .child(
                 action(
                     k,
@@ -452,11 +464,15 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 .key("queue")
                 .help("Queued messages and saved drafts"),
             )
-            .child(
+            .child(if computer.is_some() {
+                action(k, "Computers", App::show_computers)
+                    .key("computers")
+                    .help("Manage remote computers")
+            } else {
                 action(k, "Related", |s| s.panel = Some(Panel::Related))
                     .key("related")
-                    .help("Side chats, forks and delegation"),
-            );
+                    .help("Side chats, forks and delegation")
+            });
         body = body.child(bar);
     }
     let controls = row()

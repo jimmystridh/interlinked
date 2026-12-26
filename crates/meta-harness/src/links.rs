@@ -162,6 +162,12 @@ fn percent_decode(text: &str) -> String {
 impl App {
     /// Follows a link clicked in the open Transcript.
     pub fn follow_link(&mut self, link: &str, tx: &mut Tx) {
+        if self.selected.as_ref().is_some_and(|key| self.is_ssh(key))
+            && !(link.starts_with("https://") || link.starts_with("http://"))
+        {
+            self.toast("Open this path on the remote computer", None, true);
+            return;
+        }
         let cwd = self
             .selected_entry()
             .and_then(|entry| entry.meta.path.clone())

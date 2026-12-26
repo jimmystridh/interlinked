@@ -211,6 +211,39 @@ Transcripts. Rename, Star, Labels and Snooze use the original row. Archive,
 Restore and Undo move both Sessions and try to reverse a partial move if the
 second operation fails. Move and Duplicate apply only to unlinked Sessions.
 
+### Windows and Linux computers
+
+Settings → Computers and /computers manage SSH destinations. Browse Tailscale
+reads the local Tailscale peer list on demand. Choosing a device only fills
+in the address. Connect requires noninteractive SSH access, a known host key
+and the matching meta-harness-host executable on the remote PATH. Successful
+connections are saved in the active profile under `ssh_computers`. Disconnect
+disables reconnect at launch. Forget removes the saved destination.
+
+Each operation starts a helper through the system SSH client. The only remote
+command is `meta-harness-host --stdio`. A versioned JSON-lines protocol carries
+catalogs, paged Transcripts, models, turns, approvals, answers and cancellation.
+The helper uses the remote user's Harness roots, agent binaries and settings.
+Resume verifies the Harness, native ID and Working directory. A failed
+lookup or interrupted connection never starts a replacement Session.
+
+The desktop scopes keys by computer UUID, including new drafts. Projects
+include the SSH destination and original host path. Choose the computer in
+⌘N and enter an absolute Working directory on it. Selecting a remote Session
+reads recent text and tool summaries. Refresh reloads the catalog and visible
+Transcripts. Turns stream through the same composer and approval UI as local
+Sessions. Turn completion refreshes the host and binds new drafts to their
+native IDs. Model discovery stays on the selected computer and the Session
+keeps its original Harness. There is no file transfer or local terminal for
+remote projects.
+
+Share with T3 is off by default for each computer. The Mac filters the phone's
+projects and threads and checks access again when processing commands. The
+phone uses its existing pairing and can launch new supervised Sessions in a
+shared project. Unsharing removes access through this pairing. The Mac must
+remain awake with the app running. SSH setup and installation are in the
+[README](../README.md#work-on-windows-and-linux-computers).
+
 ### T3 Code over Tailscale
 
 **Settings → T3 Remote** pairs the existing T3 Code app directly. The desktop

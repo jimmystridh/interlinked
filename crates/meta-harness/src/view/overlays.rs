@@ -577,6 +577,27 @@ fn settings_dialog(
                         .key("provider-settings"),
                 ),
         )
+        .child(
+            row()
+                .w_full()
+                .justify_between()
+                .center_y()
+                .child(
+                    text("Windows and Linux over SSH")
+                        .font(k.ty.small)
+                        .color(k.c.text_muted),
+                )
+                .child(
+                    Button::new("Computers")
+                        .variant(ButtonVariant::Outline)
+                        .on_press(|s: &mut App| {
+                            s.commit_label_names();
+                            s.show_computers()
+                        })
+                        .build(k)
+                        .key("computer-settings"),
+                ),
+        )
         .child(section("Keyboard"))
         .child(
             row()

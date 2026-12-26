@@ -154,8 +154,11 @@ impl Row {
             .pending
             .as_ref()
             .map(|p| json!({"id":p.id,"kind":p.kind(),"createdAt":at}));
-        let count =
-            usize::from(!self.entry.meta.file.as_os_str().is_empty() || self.started.is_some());
+        let count = usize::from(
+            self.entry.meta.id.starts_with("ssh-")
+                || !self.entry.meta.file.as_os_str().is_empty()
+                || self.started.is_some(),
+        );
         thread.as_object_mut().unwrap().extend(json!({
             "status":self.status(),"lastError":self.error,"pendingRuntimeRequest":pending,
             "latestRunId":self.run,"latestRunStartedAt":self.started.map(date),"activeRunId":self.run,
@@ -174,7 +177,7 @@ pub fn shell(run: Uuid, rows: Vec<Row>) -> Value {
         let path = row.entry.meta.path.as_deref().unwrap_or_default();
         projects.entry(path.to_owned()).or_insert_with(||{
             let title = Path::new(path).file_name().and_then(|v|v.to_str()).unwrap_or(path).trim();
-            json!({"id":thread["projectId"],"title":title,"workspaceRoot":path.trim(),
+            json!({"id":thread["projectId"],"title":crate::computers::project_title(path).unwrap_or_else(||title.to_owned()),"workspaceRoot":path.trim(),
                 "defaultModelSelection":null,"scripts":[],"createdAt":thread["createdAt"],"updatedAt":thread["updatedAt"]})
         });
         threads.push(thread);

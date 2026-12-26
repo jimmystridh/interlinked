@@ -58,6 +58,8 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace
+      - name: Check desktop and helper together
+        run: META_TEST_HOST="$PWD/target/debug/meta-harness-host" cargo test --locked --workspace --bin meta-harness host_round_trip_with_two_approvals -- --ignored
       - name: Keep mismatching screenshots
         if: failure()
         uses: actions/upload-artifact@v4

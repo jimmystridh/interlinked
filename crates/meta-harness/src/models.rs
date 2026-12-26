@@ -47,7 +47,15 @@ impl Tab {
     }
 }
 
+#[derive(Default)]
+pub struct RemoteModels {
+    pub data: Option<Vec<Model>>,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
 pub struct Picker {
+    pub host: Option<uuid::Uuid>,
     pub key: SessionKey,
     pub edit: TextEdit,
     pub tab: Tab,
@@ -57,7 +65,18 @@ pub struct Picker {
     pub tier: Option<String>,
 }
 
+impl Picker {
+    pub fn tabs(&self) -> Vec<Tab> {
+        if self.host.is_some() {
+            vec![Tab::Provider(self.key.harness), Tab::Favorites]
+        } else {
+            Tab::ALL.to_vec()
+        }
+    }
+}
+
 pub struct Models {
+    pub remote: HashMap<(uuid::Uuid, Harness), RemoteModels>,
     data: HashMap<Harness, Vec<Model>>,
     preferences: Preferences,
     selections: HashMap<String, Choice>,
@@ -69,6 +88,7 @@ pub struct Models {
 impl Models {
     pub fn load(settings: &Settings, demo: bool) -> Self {
         let mut models = Self {
+            remote: HashMap::new(),
             data: HashMap::new(),
             selections: settings
                 .section("model_selections")
@@ -186,7 +206,13 @@ impl Models {
                     .max_by_key(|(root, _)| root.len())
                     .map(|(_, choice)| choice)
             })
-            .or_else(|| self.preferences.recent.iter().find(|c| !self.hidden(&c.id)))
+            .or_else(|| {
+                if crate::computers::split(cwd).is_some() {
+                    None
+                } else {
+                    self.preferences.recent.iter().find(|c| !self.hidden(&c.id))
+                }
+            })
             .cloned()
     }
     pub fn has_default(&self, cwd: &str) -> bool {
@@ -224,11 +250,32 @@ impl Models {
     pub fn rows(&self) -> Vec<Model> {
         self.picker
             .as_ref()
-            .map(|p| self.list(p.tab, &p.edit.text, p.legacy, false))
+            .map(|p| self.for_picker(p, &p.edit.text, p.legacy, false))
             .unwrap_or_default()
     }
 
     pub fn list(&self, tab: Tab, search: &str, legacy: bool, all: bool) -> Vec<Model> {
+        self.filtered(tab, search, legacy, all, None)
+    }
+
+    fn for_picker(&self, p: &Picker, search: &str, legacy: bool, all: bool) -> Vec<Model> {
+        self.filtered(
+            p.tab,
+            search,
+            legacy,
+            all,
+            p.host.map(|id| (id, p.key.harness)),
+        )
+    }
+
+    fn filtered(
+        &self,
+        tab: Tab,
+        search: &str,
+        legacy: bool,
+        all: bool,
+        remote: Option<(uuid::Uuid, Harness)>,
+    ) -> Vec<Model> {
         let query = search.trim().to_lowercase();
         let mut rows = Vec::new();
         let mut seen = HashSet::new();
@@ -236,16 +283,29 @@ impl Models {
             if matches!(tab, Tab::Provider(h) if h != harness) {
                 continue;
             }
-            let provided = self.data.get(&harness).into_iter().flatten().cloned();
+            let source = match remote {
+                Some(key) if key.1 == harness => {
+                    self.remote.get(&key).and_then(|m| m.data.as_ref())
+                }
+                Some(_) => continue,
+                None => self.data.get(&harness),
+            };
+            let provided = source.into_iter().flatten().cloned();
             let default = Choice::default_for(harness).id;
             let stored = std::iter::once(&default)
                 .chain(&self.preferences.custom)
                 .chain(&self.preferences.favorites)
-                .chain(self.preferences.recent.iter().map(|c| &c.id))
+                .chain(
+                    self.preferences
+                        .recent
+                        .iter()
+                        .filter(|_| remote.is_none())
+                        .map(|c| &c.id),
+                )
                 .filter(|id| id.harness == harness)
                 .cloned()
                 .map(Model::fallback);
-            for mut model in provided.chain(stored) {
+            for mut model in provided.chain(stored).filter(|m| m.id.harness == harness) {
                 if !all && self.hidden(&model.id) {
                     continue;
                 }
@@ -316,7 +376,11 @@ impl Models {
             harness,
             slug: slug.into(),
         };
-        (!self.list(p.tab, "", true, true).iter().any(|m| m.id == id)).then_some(id)
+        (!self
+            .for_picker(p, "", true, true)
+            .iter()
+            .any(|m| m.id == id))
+        .then_some(id)
     }
 
     pub fn highlight(&mut self, id: ModelId) {
@@ -331,6 +395,14 @@ impl Models {
         }
     }
 
+    pub fn ensure_selection(&mut self) {
+        if let Some(p) = &self.picker {
+            if !self.rows().iter().any(|m| m.id == p.selected) {
+                self.first();
+            }
+        }
+    }
+
     pub fn first(&mut self) {
         if let Some(model) = self.rows().first() {
             self.highlight(model.id.clone());
@@ -339,6 +411,9 @@ impl Models {
 
     pub fn tab(&mut self, tab: Tab) {
         if let Some(p) = &mut self.picker {
+            if !p.tabs().contains(&tab) {
+                return;
+            }
             p.tab = tab;
             p.edit = TextEdit::default();
             p.edit.focused = true;
@@ -375,10 +450,19 @@ impl App {
         let choice = self.choice(&key);
         let mut edit = TextEdit::default();
         edit.focused = true;
+        let host = self
+            .selected_entry()
+            .and_then(|e| e.meta.path.as_deref())
+            .and_then(crate::computers::split)
+            .and_then(|(dest, _)| self.computers.hosts.get(dest))
+            .map(|computer| computer.host.id);
         self.models.picker = Some(Picker {
+            host,
             key,
             edit,
-            tab: if !self.models.preferences.favorites.is_empty() {
+            tab: if host.is_some() {
+                Tab::Provider(choice.id.harness)
+            } else if !self.models.preferences.favorites.is_empty() {
                 Tab::Favorites
             } else {
                 Tab::All
@@ -388,17 +472,22 @@ impl App {
             tier: choice.tier,
             legacy: false,
         });
-        let rows = self.models.rows();
-        if self
+        self.models.ensure_selection();
+        self.refresh_picker(false);
+        true
+    }
+
+    pub fn refresh_picker(&mut self, force: bool) {
+        if let Some((id, harness)) = self
             .models
             .picker
             .as_ref()
-            .is_some_and(|p| !rows.iter().any(|m| m.id == p.selected))
+            .and_then(|p| p.host.map(|id| (id, p.key.harness)))
         {
-            self.models.first();
+            self.fetch_computer_models(id, harness, force);
+        } else {
+            self.refresh_models(force);
         }
-        self.refresh_models(false);
-        true
     }
 
     pub fn refresh_models(&mut self, force: bool) {
@@ -432,11 +521,7 @@ impl App {
                 self.models.errors.insert(harness, error);
             }
         }
-        if let Some(p) = &self.models.picker {
-            if !self.models.rows().iter().any(|m| m.id == p.selected) {
-                self.models.first();
-            }
-        }
+        self.models.ensure_selection();
     }
 
     fn save_models(&mut self) {
@@ -503,10 +588,20 @@ impl App {
         }
         self.save_models();
     }
+    pub fn managed_models(&self, harness: Harness) -> Vec<Model> {
+        let remote = self
+            .selected_entry()
+            .and_then(|e| e.meta.path.as_deref())
+            .and_then(crate::computers::split)
+            .and_then(|(dest, _)| self.computers.hosts.get(dest))
+            .map(|computer| (computer.host.id, harness));
+        self.models
+            .filtered(Tab::Provider(harness), "", true, true, remote)
+    }
+
     pub fn move_model(&mut self, id: &ModelId, delta: isize) {
         let mut order: Vec<_> = self
-            .models
-            .list(Tab::Provider(id.harness), "", true, true)
+            .managed_models(id.harness)
             .into_iter()
             .map(|m| m.id)
             .collect();
@@ -567,6 +662,14 @@ impl App {
         if self.selected.as_ref() != Some(&key) || self.running(&key) {
             return;
         }
+        if self.is_ssh(&key) && key.harness != choice.id.harness {
+            self.toast(
+                "Use this session’s provider or start a new remote session",
+                None,
+                true,
+            );
+            return;
+        }
         if !self.can_link(&key, choice.id.harness) {
             self.toast(
                 "This session already links two harnesses",
@@ -579,10 +682,12 @@ impl App {
             c.choice = Some(choice.clone());
             c.draft.focused = true;
         }
-        let recent = &mut self.models.preferences.recent;
-        recent.retain(|c| c.id != choice.id);
-        recent.insert(0, choice);
-        recent.truncate(12);
+        if !self.is_ssh(&key) {
+            let recent = &mut self.models.preferences.recent;
+            recent.retain(|c| c.id != choice.id);
+            recent.insert(0, choice);
+            recent.truncate(12);
+        }
         self.save_draft(&key);
         self.save_models();
     }

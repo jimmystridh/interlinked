@@ -126,6 +126,9 @@ impl Composer {
 
 impl App {
     pub fn can_link(&self, key: &SessionKey, h: Harness) -> bool {
+        if self.is_ssh(key) {
+            return key.harness == h;
+        }
         self.pairs
             .pair(key)
             .is_none_or(|p| h == key.harness || h == p.peer.harness)
@@ -193,6 +196,10 @@ impl App {
     }
 
     pub fn compact(&mut self, key: &SessionKey) {
+        if self.is_ssh(key) {
+            self.toast("Compact on the remote computer", None, true);
+            return;
+        }
         if self.running(key) || self.work.local(key) {
             self.toast("Compact an idle session after its first turn", None, true);
             return;
@@ -214,6 +221,17 @@ impl App {
             return;
         }
         let local = self.work.local(key);
+        let route = match self.computers.route(entry, local) {
+            Ok(route) => route,
+            Err(e) => {
+                self.toast(
+                    "Cannot connect to remote session",
+                    Some(e.to_string()),
+                    true,
+                );
+                return;
+            }
+        };
         if self.composers.get(key).is_some_and(|c| {
             c.record
                 .linking
@@ -317,7 +335,8 @@ impl App {
             draft
         };
         let (sender, steering) = tokio::sync::mpsc::unbounded_channel();
-        c.steer = (!compact && choice.id.harness != Harness::Antigravity).then_some(sender);
+        c.steer = (route.is_none() && !compact && choice.id.harness != Harness::Antigravity)
+            .then_some(sender);
         if !c.goal_turn {
             if let Some(goal) = &mut c.record.goal {
                 goal.finish("", true);
@@ -389,7 +408,12 @@ impl App {
                 }
                 Ok(())
             } else {
-                runner::run(&history, spec, channel).map_err(|error| format!("{error:#}"))
+                if let Some(route) = route {
+                    route.run(spec, channel)
+                } else {
+                    runner::run(&history, spec, channel)
+                }
+                .map_err(|error| format!("{error:#}"))
             };
             emit(Update::Finished(result));
         });
@@ -654,6 +678,15 @@ impl App {
                 }
                 self.save_draft(&key);
                 self.check_blocker(&key);
+                if let Some(name) = self
+                    .catalog
+                    .get(&key)
+                    .and_then(|e| e.meta.path.as_deref())
+                    .and_then(crate::computers::split)
+                    .map(|(n, _)| n.to_owned())
+                {
+                    self.refresh_computer(&name);
+                }
                 self.drain_queues();
                 self.workers.refresh_catalog(self.scope);
             }

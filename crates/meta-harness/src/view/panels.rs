@@ -1,4 +1,5 @@
 mod activity;
+mod computers;
 mod jira;
 
 use agent_history_lib::{Harness, Part, Role};
@@ -7,7 +8,7 @@ use rune_kit::{Button, ButtonVariant, Dialog, Kit, TextInput};
 
 use super::{compact, harness_mark};
 use crate::catalog::SessionKey;
-use crate::models::{Tab, PROVIDERS};
+use crate::models::PROVIDERS;
 use crate::state::App;
 use crate::workspace::{Kind, Mode, Panel};
 
@@ -71,6 +72,7 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         Panel::New { path, harness } => ("New session", new_session(s, k, path, *harness)),
         Panel::Jira => ("Jira Cloud", jira::view(s, k)),
         Panel::Voice => ("Voice", activity::voice(s, k)),
+        Panel::Computers => ("Remote computers", computers::view(s, k)),
         Panel::Activity => ("Activity", activity::overview(s, k)),
         Panel::Usage => ("Usage dashboard", activity::usage(s, k)),
         Panel::Goal(edit) => ("Session goal", activity::goal(s, k, edit)),
@@ -150,7 +152,7 @@ fn remote(s: &App, k: &'static Kit) -> El {
     let remote = &s.remote;
     let mut body=col().w_full().gap(12.)
         .child(title(k,"Connect through Tailscale"))
-        .child(note(k,"A paired phone can read live Codex, Claude Code and Antigravity sessions, send prompts and approve actions on this Mac. Keep Meta Harness open and both devices connected to your tailnet."));
+        .child(note(k,"A paired phone can read sessions, send prompts and approve actions on this Mac and any computers you share. Keep Meta Harness running and all devices connected to your tailnet."));
     if s.demo.is_some() && remote.qr.is_none() {
         return body.child(note(k, "Remote access is off in the demo."));
     }
@@ -207,10 +209,16 @@ fn remote(s: &App, k: &'static Kit) -> El {
 }
 
 fn new_session(s: &App, k: &'static Kit, path: &TextEdit, harness: Harness) -> El {
+    let computer = s
+        .computers
+        .new_on
+        .as_ref()
+        .and_then(|dest| s.computers.hosts.get(dest));
     let mut buttons = line();
     for h in PROVIDERS {
         buttons = buttons.child(
             Button::new(h.label())
+                .disabled(computer.is_some_and(|c| !c.providers.contains(&h)))
                 .variant(if h == harness {
                     ButtonVariant::Submit
                 } else {
@@ -225,23 +233,33 @@ fn new_session(s: &App, k: &'static Kit, path: &TextEdit, harness: Harness) -> E
                 .key(h.badge()),
         );
     }
+    let remote = computer.map(|c| c.host.location(path.text.trim()));
     let choice = s
         .models
-        .default_choice(s.project_folder(path.text.trim()))
+        .default_choice(s.project_folder(remote.as_deref().unwrap_or(path.text.trim())))
         .filter(|c| c.id.harness == harness);
     let name = choice
         .map(|c| s.models.title(&c.id))
         .unwrap_or_else(|| "Provider default".to_owned());
-    col()
-        .w_full()
-        .gap(12.)
-        .child(title(k, "Project folder"))
+    let mut body = col().w_full().gap(12.);
+    if s.computers.hosts.values().any(|c| c.connected) {
+        body = body.child(computers::destinations(s, k));
+    }
+    let folder_title = computer.map_or_else(
+        || "Project folder".to_string(),
+        |c| format!("Folder on {}", c.host.destination),
+    );
+    body.child(title(k, folder_title))
         .child(
             line()
                 .child(
                     TextInput::new(path)
                         .label("Project folder")
-                        .placeholder("/path/to/project")
+                        .placeholder(if computer.is_some_and(|c| c.os == "windows") {
+                            r"C:\Users\Sam\code\project"
+                        } else {
+                            "/path/to/project"
+                        })
                         .width(None)
                         .on_edit_opt(|s: &mut App| match &mut s.panel {
                             Some(Panel::New { path, .. }) => Some(path),
@@ -253,7 +271,12 @@ fn new_session(s: &App, k: &'static Kit, path: &TextEdit, harness: Harness) -> E
                         .grow(1.)
                         .key("new-folder"),
                 )
-                .child(folder(k, None, s.demo.is_some())),
+                .children(
+                    s.computers
+                        .new_on
+                        .is_none()
+                        .then(|| folder(k, None, s.demo.is_some())),
+                ),
         )
         .child(buttons.child(note(k, name)))
         .child(note(
@@ -529,12 +552,7 @@ fn manage(s: &App, k: &'static Kit, harness: Harness) -> El {
         k,
         "Favorites appear first in the picker. Hidden models stay available here.",
     ));
-    for (i, model) in s
-        .models
-        .list(Tab::Provider(harness), "", true, true)
-        .into_iter()
-        .enumerate()
-    {
+    for (i, model) in s.managed_models(harness).into_iter().enumerate() {
         let id = model.id;
         let up = id.clone();
         let down = id.clone();

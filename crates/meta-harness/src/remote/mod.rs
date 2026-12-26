@@ -117,14 +117,17 @@ fn tailnet(ip: Ipv4Addr) -> bool {
     matches!(ip.octets(), [100, 64..=127, _, _])
 }
 
-fn tailscale_ip() -> Result<Ipv4Addr> {
+pub(crate) fn tailscale_cli() -> Result<std::path::PathBuf> {
     let path = Path::new("/Applications/Tailscale.app/Contents/MacOS/Tailscale");
-    let cli = if path.is_file() {
-        path.to_owned()
+    if path.is_file() {
+        Ok(path.to_owned())
     } else {
-        which::which("tailscale").context("Install Tailscale to pair a phone")?
-    };
-    let output = Command::new(cli).args(["ip", "-4"]).output()?;
+        which::which("tailscale").context("Install Tailscale to use your tailnet")
+    }
+}
+
+fn tailscale_ip() -> Result<Ipv4Addr> {
+    let output = Command::new(tailscale_cli()?).args(["ip", "-4"]).output()?;
     if output.status.success() {
         if let Ok(ip) = String::from_utf8_lossy(&output.stdout).trim().parse() {
             if tailnet(ip) {
@@ -212,6 +215,7 @@ impl App {
             ..Default::default()
         };
         self.refresh_models(false);
+        self.load_shared_models();
         std::thread::spawn(move || {
             let start = || -> Result<()> {
                 let addr = SocketAddr::from((tailscale_ip()?, PORT));

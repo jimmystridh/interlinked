@@ -156,6 +156,7 @@ impl App {
         self.silence();
         *self = App::new(HistoryRoots::discover(), None, None, true);
         self.setup_native();
+        self.restore_computers();
         if let Some(w) = waker {
             self.workers.set_waker(w);
             self.start_remote(false);

@@ -61,6 +61,7 @@ crates/meta-harness/src/
   compose.rs       Attachments, mentions, commands, skills and steering
   workspace.rs     Drafts, saved queues, new and related Sessions
   providers.rs     Account profiles, CLI homes, health and limits
+  computers/       Tailscale discovery, SSH transport, remote catalogs and shared access
   remote/          T3 Code pairing, authentication, RPC and live Session projections
   mcp.rs           Profile-scoped MCP servers and per-turn SDK configuration
   models.rs        Model discovery state, favorites, defaults and picker actions

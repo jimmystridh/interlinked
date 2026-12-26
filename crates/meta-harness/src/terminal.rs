@@ -337,6 +337,10 @@ impl Terminals {
 impl App {
     pub fn new_terminal(&mut self) -> Result<()> {
         let open = self.open.as_ref().context("Select a session first")?;
+        ensure!(
+            !self.is_ssh(&open.key),
+            "The integrated terminal is available for Mac sessions only"
+        );
         let path = open
             .meta
             .path
