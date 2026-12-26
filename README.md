@@ -184,8 +184,9 @@ MCP configuration. You don't need a second checkout on the Mac.
 
    - **Windows x64** — `interlinked-host-windows-x86_64`. Put
      `interlinked-host.exe` in a folder on that user's PATH.
-   - **Linux x86_64** — `interlinked-host-linux-x86_64`. To install the
-     extracted file in a directory on your SSH PATH, for example, run
+   - **Linux x86_64** — `interlinked-host-linux-x86_64`. The helper links
+     musl statically so it works across different glibc versions. To install
+     it in a directory on your SSH PATH, run
      `install -Dm755 interlinked-host "$HOME/.local/bin/interlinked-host"`.
    - **From source** — with Rust installed, run
      `cargo build --locked --release -p interlinked-host` from the workspace

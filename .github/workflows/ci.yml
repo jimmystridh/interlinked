@@ -23,20 +23,27 @@ jobs:
         include:
           - os: ubuntu-latest
             artifact: linux-x86_64
+            target: x86_64-unknown-linux-musl
             binary: interlinked-host
           - os: windows-latest
             artifact: windows-x86_64
+            target: x86_64-pc-windows-msvc
             binary: interlinked-host.exe
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install the musl compiler
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-      - run: cargo test --locked -p interlinked-host
-      - run: cargo build --locked --release -p interlinked-host
+      - run: cargo test --locked -p interlinked-host --target ${{ matrix.target }}
+      - run: cargo build --locked --release -p interlinked-host --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
           name: interlinked-host-${{ matrix.artifact }}
-          path: target/release/${{ matrix.binary }}
+          path: target/${{ matrix.target }}/release/${{ matrix.binary }}
           if-no-files-found: error
 
   desktop:
