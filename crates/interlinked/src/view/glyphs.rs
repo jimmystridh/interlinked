@@ -3,6 +3,12 @@
 
 use rune::Icon;
 
+pub static COMMAND: Icon = Icon {
+    name: "interlinked-command",
+    view: 16.,
+    body: r#"<path d="M5.5 5.5H3.5a2 2 0 1 1 2-2v9a2 2 0 1 1-2-2h9a2 2 0 1 1-2 2v-9a2 2 0 1 1 2 2H5.5Z" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
+};
+
 pub static STAR: Icon = Icon {
     name: "agent-history-star",
     view: 16.0,

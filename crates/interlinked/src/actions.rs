@@ -55,7 +55,7 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
     let blocker = s.blocker(key);
     let change = |id: &str, label: &str| PopupItem::new(id, label).enabled(blocker.is_none());
     let preferred = s.terminal();
-    let mut menu = PopupMenu::new();
+    let mut menu = PopupMenu::new().item(PopupItem::new("tab", "Open in tab"));
     if let Some(blocker) = blocker {
         menu = menu
             .item(PopupItem::new("open-elsewhere", blocker.reason("change it")).enabled(false))
@@ -201,6 +201,10 @@ pub fn session_menu_for_tests(s: &App, key: &SessionKey) -> PopupMenu {
 }
 
 pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
+    if action == "tab" {
+        s.open_tab(key.clone());
+        return;
+    }
     let Some(entry) = s.catalog.get(key) else {
         return;
     };

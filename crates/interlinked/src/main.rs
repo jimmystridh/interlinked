@@ -18,6 +18,7 @@ mod links;
 mod mcp;
 mod models;
 mod native;
+mod presence;
 mod providers;
 mod remote;
 use interlinked_host::runner;
@@ -112,6 +113,13 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let command = shortcuts::command_for(event);
+    if s.commands.is_some() {
+        if event.key == Key::Escape || command == Some(shortcuts::Command::Commands) {
+            s.commands = None;
+            return true;
+        }
+        return false;
+    }
     if s.panel.is_some() {
         if event.key == Key::Escape {
             s.stop_voice(true);
@@ -126,6 +134,12 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         return false;
+    }
+    if s.dialog.is_none() && s.palette.is_none() && s.label_picker.is_none() && s.tabs.len() > 1 {
+        if let Some(i) = shortcuts::tab_number(event).filter(|i| *i < s.tabs.len()) {
+            s.switch_tab(i, tx);
+            return true;
+        }
     }
     if let Some(command) = command.filter(|&command| shortcuts::works_anywhere(command)) {
         return shortcuts::run(s, command, tx);

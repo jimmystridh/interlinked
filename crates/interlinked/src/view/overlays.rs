@@ -539,6 +539,33 @@ fn settings_dialog(
                 .w_full()
                 .center_y()
                 .justify_between()
+                .child(section("Sidebar"))
+                .child(
+                    Switch::new(s.compact)
+                        .label("Compact rows")
+                        .on_toggle(|s: &mut App| {
+                            s.compact = !s.compact;
+                            s.save_view_settings()
+                        })
+                        .build(k)
+                        .key("sidebar-compact"),
+                )
+                .child(
+                    Switch::new(s.show_labels)
+                        .label("Show labels")
+                        .on_toggle(|s: &mut App| {
+                            s.show_labels = !s.show_labels;
+                            s.save_view_settings()
+                        })
+                        .build(k)
+                        .key("sidebar-labels"),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
                 .child(section("Connections"))
                 .child(
                     Button::new("MCP servers")
@@ -901,4 +928,104 @@ pub fn toasts(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
             .children(offer)
             .children(toasts),
     );
+}
+
+pub fn commands(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
+    let Some(palette) = &s.commands else { return };
+    let bindings = s.matching_commands();
+    let count = bindings.len();
+    let input = TextInput::new(&palette.edit)
+        .placeholder("Type a command…")
+        .leading_icon(&crate::view::glyphs::COMMAND)
+        .large()
+        .plain()
+        .on_edit_opt(|s: &mut App| s.commands.as_mut().map(|p| &mut p.edit))
+        .on_change(|s: &mut App, tx: &mut Tx| {
+            if let Some(p) = &mut s.commands {
+                p.selected = 0;
+            }
+            tx.scroll_into_view("cmd/0");
+        })
+        .on_key(move |s: &mut App, event: &KeyEvent, tx: &mut Tx| {
+            let Some(p) = s.commands.as_mut() else {
+                return false;
+            };
+            p.selected = match event.key {
+                Key::Down if count > 0 => (p.selected + 1) % count,
+                Key::Up if count > 0 => (p.selected + count - 1) % count,
+                _ => return false,
+            };
+            tx.scroll_into_view(format!("cmd/{}", p.selected));
+            true
+        })
+        .on_submit(|s: &mut App, tx: &mut Tx| {
+            if let Some(p) = &s.commands {
+                if let Some(b) = s.matching_commands().get(p.selected) {
+                    s.execute_command(b.command, tx);
+                }
+            }
+        })
+        .build(k)
+        .key("command-input");
+    let mut list = col()
+        .key("command-results")
+        .w_full()
+        .max_h(344.)
+        .scroll(Default::default())
+        .px(7.)
+        .gap(2.);
+    if count == 0 {
+        list = list.child(
+            text("No matching commands")
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .padding(12.),
+        );
+    }
+    for (i, binding) in bindings.into_iter().enumerate() {
+        let command = binding.command;
+        list = list.child(
+            row()
+                .key(format!("cmd/{i}"))
+                .w_full()
+                .h(36.)
+                .px(12.)
+                .center_y()
+                .justify_between()
+                .radius(k.radius.md)
+                .cursor(Cursor::Pointer)
+                .role("option")
+                .label(binding.description)
+                .fill(if palette.selected == i {
+                    k.c.surface_raised_hover
+                } else {
+                    rune::Color::TRANSPARENT
+                })
+                .hover_fill(k.c.surface_hover)
+                .on_press(move |s: &mut App, tx: &mut Tx| s.execute_command(command, tx))
+                .child(text(binding.description).font(k.ty.ui).color(k.c.text_base))
+                .children(binding.keys.first().map(|key| {
+                    text(key.glyph())
+                        .font(k.ty.small_medium)
+                        .color(k.c.text_muted)
+                })),
+        );
+    }
+    KitDialog::new("commands", "Commands")
+        .header(false)
+        .width(560.)
+        .fit()
+        .open(true)
+        .body_padded(false)
+        .on_close(|s: &mut App| s.commands = None)
+        .child(col().w_full().px(10.).py(8.).child(input))
+        .child(list)
+        .child(
+            text("↑ ↓   Navigate       ↩   Run       Esc   Close")
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .px(18.)
+                .py(10.),
+        )
+        .build(k, layer);
 }

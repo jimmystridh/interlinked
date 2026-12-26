@@ -12,6 +12,32 @@ type Scene = (&'static str, fn(&mut App));
 
 pub const SCENES: &[Scene] = &[
     ("projects", |_| {}),
+    ("command-palette", |s| {
+        open(s, "Retry billing client");
+        s.show_commands();
+    }),
+    ("session-tabs", |s| {
+        open(s, "Retry billing client");
+        s.keep_tab();
+        let k = s.selected.clone().unwrap();
+        s.live.owners.insert(
+            k,
+            crate::presence::Owner {
+                activity: agent_history_lib::Activity::Working,
+                attach: false,
+            },
+        );
+        open(s, "Fix flaky webhook");
+        s.compact = true;
+        let key = s.selected.clone().unwrap();
+        s.live.owners.insert(
+            key,
+            crate::presence::Owner {
+                activity: agent_history_lib::Activity::Idle,
+                attach: true,
+            },
+        );
+    }),
     ("recent", |s| s.set_mode(SidebarMode::ByDate)),
     ("recent-created", |s| {
         s.set_mode(SidebarMode::ByDate);

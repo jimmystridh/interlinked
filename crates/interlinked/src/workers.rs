@@ -39,6 +39,7 @@ const SEMANTIC_INTERVAL: Duration = Duration::from_secs(120);
 const SEARCH_HITS: usize = 50;
 
 pub enum Message {
+    Presence(crate::presence::Sample),
     Tailnet(Result<Vec<crate::computers::Peer>, String>),
     ComputerModels {
         id: uuid::Uuid,

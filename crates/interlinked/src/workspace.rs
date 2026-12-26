@@ -496,6 +496,9 @@ impl App {
             }
         }
         for (key, native, mut r) in ready {
+            if let Some(tab) = self.tabs.iter_mut().find(|k| **k == key) {
+                *tab = native.clone();
+            }
             r.start = None;
             if let Some(recording) = self.voice.recording.as_mut().filter(|r| r.key == key) {
                 recording.key = native.clone();

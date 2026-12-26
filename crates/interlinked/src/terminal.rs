@@ -1,6 +1,8 @@
 //! PTY I/O runs off the window thread. Each tab owns its Ghostty state and
 //! bounded output queue so one noisy shell cannot fill the app inbox.
+mod attach;
 mod shell;
+pub use attach::loaded_threads;
 
 use std::cell::RefCell;
 
@@ -41,6 +43,7 @@ pub struct Tab {
     pub size: (u16, u16),
     pub pending_paste: Option<Vec<u8>>,
     shell: Option<Shell>,
+    attachment: Option<SessionKey>,
     vt: Terminal,
     render: RefCell<RenderState>,
     wheel: f32,
@@ -92,6 +95,7 @@ impl Tab {
             size: INITIAL,
             pending_paste: None,
             shell: None,
+            attachment: None,
             vt,
             render: RefCell::new(RenderState::new()?),
             wheel: 0.,
@@ -335,14 +339,44 @@ impl Terminals {
 }
 
 impl App {
+    pub fn attach_runtime(&mut self, key: &SessionKey, tx: &mut Tx) {
+        if self.demo.is_some()
+            || self.is_ssh(key)
+            || !self.live.owners.get(key).is_some_and(|o| o.attach)
+            || self.selected.as_ref() != Some(self.pairs.root(key))
+        {
+            return;
+        }
+        if let Some(tab) = self
+            .terminals
+            .tabs
+            .iter()
+            .find(|t| t.attachment.as_ref() == Some(key) && t.status.is_none())
+        {
+            self.terminals.visible = Some(tab.id);
+        } else if let Err(e) = self.open_terminal(Some(key.clone())) {
+            self.toast("Couldn’t attach", Some(e.to_string()), true);
+            return;
+        }
+        self.focus_terminal(tx);
+    }
+
     pub fn new_terminal(&mut self) -> Result<()> {
+        self.open_terminal(None)
+    }
+
+    fn open_terminal(&mut self, attachment: Option<SessionKey>) -> Result<()> {
         let open = self.open.as_ref().context("Select a session first")?;
         ensure!(
             !self.is_ssh(&open.key),
             "The integrated terminal is available for Mac sessions only"
         );
-        let path = open
-            .meta
+        let meta = attachment
+            .as_ref()
+            .and_then(|k| self.catalog.get(k))
+            .map(|e| &e.meta)
+            .unwrap_or(&open.meta);
+        let path = meta
             .path
             .clone()
             .context("Session has no working directory")?;
@@ -357,7 +391,16 @@ impl App {
             tab.status = Some("Demo · offline".into());
             tab.feed(b"\x1b[1;36macme-api\x1b[0m \x1b[35mgit:(fix/webhook-flake)\x1b[0m $ cargo test webhook\r\n\r\nrunning 1 test\r\ntest webhooks::verify_signature ... \x1b[32mok\x1b[0m\r\n\r\ntest result: \x1b[32mok\x1b[0m. 1 passed; 0 failed\r\n\r\n\x1b[1;36macme-api\x1b[0m $ ");
         } else {
-            tab.shell = Some(Shell::login(tab.cwd.clone(), self.workers.waker()));
+            tab.attachment = attachment.clone();
+            tab.shell = Some(if let Some(key) = attachment {
+                let cwd = tab.cwd.clone();
+                let history = self.workers.history.clone();
+                Shell::spawn(self.workers.waker(), move || {
+                    attach::command(history, key, cwd)
+                })
+            } else {
+                Shell::login(tab.cwd.clone(), self.workers.waker())
+            });
         }
         self.terminals.tabs.push(tab);
         self.terminals.visible = Some(id);

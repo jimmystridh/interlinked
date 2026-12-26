@@ -84,15 +84,26 @@ so do not rely on grants carrying over to later turns. MCP forms take a JSON
 object matching the displayed schema. For a URL request, review and visit the
 address yourself before confirming. Withdrawn requests disappear automatically.
 
-Each session runs one turn at a time. A lock above the editor means you
-can read and draft while sending is disabled. Close the session in Codex or
-Claude Code, even if the other window is idle. For Antigravity, wait for it
-to finish. Recent writes can keep the lock visible for up to 30 seconds.
+### Sessions open elsewhere
 
-Interlinked checks the selected local session every two seconds. For a
-Windows or Linux session, use **Refresh** after closing it on the other
-computer. Update the SSH helper there to see its lock status. Once the lock
-clears, send the draft yourself or resume a paused queue.
+The sidebar and **Activity** show which harness owns a session. **Idle**
+means the other window still holds the session. **Working** means a turn is
+underway or the harness is still writing. **Needs input** means the other
+window is waiting for you. When the exact state is unknown, the row says
+**Open**. A lock above the editor keeps your draft safe and disables Send.
+
+- **Attach** opens the existing runtime in the integrated terminal on this
+  Mac. It appears for sessions loaded on the local Codex app server and
+  Claude Code background sessions with a live process record. Interlinked
+  checks again before connecting. For other windows, finish or close the
+  session in its owner. Antigravity can stay busy for 30 seconds after a write.
+- **Notify when free** follows the session while you work on another tab.
+  After two clear checks, Interlinked shows an alert. Enable **Mac notifications**
+  in **Activity** for desktop alerts. Watches last until release, cancellation,
+  disconnection or app exit. Send the draft yourself or resume the paused queue.
+- Interlinked checks this Mac every two seconds and connected computers every
+  ten seconds. Update the SSH helper on Windows and Linux for automatic status
+  and alerts. Older helpers still support manual **Refresh**.
 
 When sending fails, check the error and transcript before retrying. If the editor is occupied or more
 messages are queued, the interrupted prompt goes to the front of the paused
@@ -217,7 +228,7 @@ connections in this profile and reconnects at launch.
   you close the Mac window. On the phone, use the existing Interlinked
   environment. New phone sessions use an existing project on the selected
   computer.
-- Use **Refresh** after working directly on the other computer. A dropped
+- Use **Refresh** to pick up new sessions created directly on the other computer. A dropped
   connection can leave the outcome of a turn uncertain. Review the
   transcript before resending. Interlinked never retries a prompt on its own.
 
@@ -404,6 +415,19 @@ for linked sessions. A failed resume never starts a replacement session.
 
 ## Organize work
 
+Press **⌘P** to search commands. Use **↑** and **↓** to select a result
+and **Return** to run it. **⌘K** searches sessions and transcripts.
+
+Right-click a session and choose **Open in tab**, or press **⌘T** to
+choose a session. Drag tabs to reorder them. **Control-Tab** and
+**Control-Shift-Tab** cycle through tabs. **⌘1** through **⌘9** select a
+tab directly. **⇧⌘W** closes a tab. Closing a tab preserves drafts and
+running turns. Switching between live and archived sessions resets the tabs.
+
+In **Settings → Sidebar**, turn on compact rows or hide the Labels section.
+Right-click a prompt or reply for **Copy message** or **Quote in reply**.
+Quoting inserts text into the draft without sending.
+
 | Control | Result |
 | --- | --- |
 | Clock or **Z** | Snooze for 15 minutes, 1 hour, 3 hours, tomorrow at 09:00 or a week from today at 09:00 local time |
@@ -474,8 +498,11 @@ T3_CONTRACTS="$HOME/code/3rd/t3code/packages/contracts" \
   cargo test --workspace --bin interlinked t3_client_interop -- --ignored
 ```
 
-It uses a temporary fixture profile and loopback. The reference iOS production
-build is 2.6.2 (`695890a4554`). See [desktop behavior](docs/desktop-spec.md)
+The test uses a temporary fixture profile and loopback. Set
+`T3_TEST_TAILSCALE=1` to bind the test server to this Mac's Tailscale
+address. The client contracts from iOS 2.6.2 (`695890a4554`) and 2.6.3
+(`3cc1bfe2f72`) cover pairing, visibility, activity, live updates,
+approvals and dispatch. See [desktop behavior](docs/desktop-spec.md)
 for protocol coverage.
 
 This is a fork of [Agent History](https://github.com/jimmystridh/agent-history)

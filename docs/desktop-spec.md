@@ -43,19 +43,21 @@ and grants. The Jira Keychain service identifier stays unchanged.
 - **Sidebar**: search field (⌘K), Harness filter (All · Claude · Codex · Droid · OpenCode · Antigravity), mode toggle:
   - *By Project*: collapsible Projects ordered by most recent Session, Top-level Sessions beneath.
   - *By Date* ("Recent"): flat list with Today / Yesterday / This week / Earlier headers, Project name as a muted second line. A "Sort by" picker switches between last activity (Updated) and start time (Created); the choice applies to ordering, date headers and row times, and is remembered.
-  - Row: name, Harness glyph, relative time, Live Session dot; a filled star before the time on Starred rows. An **Archived** entry at the bottom switches to the archive scope.
+  - Row: name, Harness glyph, relative time and writer status. Compact rows show activity in place of time. Settings controls row density and visibility of the Labels section. Rows show a filled star before the time on Starred rows. An **Archived** entry at the bottom switches to the archive scope.
   - On hover (the selected row too), a star toggle and an archive box take the time's place without reflowing the row. Harnesses without archiving show only the star; a Session open in Codex shows the box dimmed with "Open in Codex: close it there to archive", and a running Antigravity conversation with "Still running in Antigravity: wait until it is idle to archive". In the archive scope the box is a restore button.
   - *Labels*: rows show up to three dots in their Labels' colours before the time. A collapsible **Labels** section above Archived lists every Label with how many listed Sessions have it; clicking one filters the list by it, clicking more adds them. Active filters show as removable chips under the view controls, with an **Any of / All of** switch and Clear; the filter combines with the Harness filter, applies in both modes and is remembered. ⌘K narrows by `label:name` words, suggests Label names while one is typed (Tab or Enter completes) and shows the narrowing Labels as chips.
   - *Starred*: in both modes, live Starred Sessions leave their usual place for a collapsible "Starred" group at the top, newest first; it is absent when nothing live is starred. Archiving keeps the Star and restoring brings the Session back to Starred.
   - Order is last activity, re-sorted only when the sidebar has been idle (no hover/scroll/focus) for ~2 s, with an animated reorder; the selected row keeps its screen position.
 - **Header**: Session name, Harness badge, Project · git branch · model · started · duration, `⋯` actions menu (also the sidebar row context menu): Star/Remove star, Resume ▸ (terminal / copy command), Rename, Archive/Unarchive, Duplicate, Repath, Copy to ▸ (Claude Code (terminal), Claude Code (desktop app), Codex, Droid; never where the Session already is), Export HTML, Reveal in Finder, Copy id. A filled star by the title of a Starred Session unstars it. The Session's Labels follow as chips (× removes one) and a tag button (`L`) opens the label picker: type to narrow or name a new Label, Enter ticks or creates. The actions menu has Labels ▸ with a tick per Label and New label…. Settings › Labels renames (merging into an existing name), recolours and deletes Labels everywhere, deleting only after a second click. A details popover shows file path, id and other metadata.
 - **Archive and restore** happen at once from the hover button, the menu or ⌘⌫, and end in a toast with **Undo** (also ⌘Z while it shows) that reverses them.
-- **Transcript**: centred column (~760 px max). Each Tool call is one compact row (icon, verb, target), collapsed by default. A run of consecutive non-edit Tool calls between text Parts folds into a Step group summary ("Read 6 files · searched 3 times · ran 2 commands"). Edits are never folded and show diff stats, expanding into `DiffView`. Thinking collapses to a "Thought for …" row. Child Sessions render as their own row, expandable. A view setting toggles prose-only.
+- **Transcript**: centred column (~760 px max). Replies group under their recorded model and local time when available. The context menu copies a message or quotes it into the draft. Each Tool call is one compact row (icon, verb, target), collapsed by default. A run of consecutive non-edit Tool calls between text Parts folds into a Step group summary ("Read 6 files · searched 3 times · ran 2 commands"). Edits are never folded and show diff stats, expanding into `DiffView`. Thinking collapses to a "Thought for …" row. Child Sessions render as their own row, expandable. A view setting toggles prose-only.
 - **Footer**: model and token usage when the Harness records it (`128.4k in · 12.1k out · 98k cached`).
 - **Keyboard**: one table (`shortcuts.rs`) drives the key handler, the hints beside menu items, tooltips and the `?` sheet.
+  - ⌘P opens the command palette. Type to filter, use ↑ or ↓ and press Return. Escape dismisses it.
+  - ⌘T opens the Session picker in tab mode. Open in tab also appears in the Session menu. Drag to reorder, Control-Tab or Control-Shift-Tab to cycle, ⌘1 through ⌘9 to select, ⇧⌘W to close. Tabs preserve each Session’s composer and running turn. Changing scope clears the strip.
   - Mac chords: ⌘K search, ⌘F find in Transcript, ⌘, Settings, ⌘R resume, ⇧⌘C copy resume command, ⇧⌘R show in Finder, ⌘⌫ archive (restore while the archive shows), ⌘D star, ⌘Z undo archive or restore.
   - Single letters, matching the TUI: A archive or restore, U undo, S or * star, L or # labels, R resume, C copy resume command, N rename, P move to directory, T copy to, E export, . all actions, / search, ⇧A archived or live, ? the sheet. ↑/↓ and j/k move in the sidebar.
-  - Only search, find and Settings work while typing in a field or with a dialog open; every other key leaves text fields alone, so ⌘⌫ in the rename field edits text.
+  - Text inputs retain editing keys. Workspace commands such as search and switching tabs work while drafting. Modal dialogs keep their own navigation.
 
 ### Integrated terminal
 
@@ -124,8 +126,22 @@ without consuming the next message. Interlinked's own running turn still
 accepts follow-ups and steering. Switching Harnesses checks the destination
 independently, since a handoff only reads the source.
 
-The SSH helper includes ownership in the first Transcript page. Refresh
-fetches the latest status. Local and SSH workers check again on every resume,
+The sidebar and Activity sample live writer locks and process records.
+Codex activity comes from the latest recognized event in the last 128 KiB
+of its rollout. Claude Code reports activity in its live PID record.
+An idle writer still owns the Session. Notify when free requires two clear
+checks against the watched native Session, including its family. A missing
+remote Session or failed SSH connection cannot trigger a notification.
+
+Attach runs a terminal client after checking that the Session is still loaded
+on the selected Codex home's control socket or that Claude Code still has a
+live background record. Ordinary CLI windows retain their original owner.
+The terminal keeps its own input stream. Attach never submits a draft.
+
+The SSH helper includes ownership in the first Transcript page. New helpers
+advertise presence in the catalog and answer one batch request per connected
+computer every ten seconds. Older helpers use Refresh. T3 sees external
+activity without a local run ID or control over the other window. Local and SSH workers check again on every resume,
 including requests from T3 Code, and hold an OS file lock through SDK shutdown.
 Only Interlinked uses these additional locks, under `turn-locks/` in its
 shared data directory. An abandoned file does not keep a Session locked.

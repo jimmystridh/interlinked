@@ -341,6 +341,19 @@ fn t3_client_interop() {
     let path = std::env::var("T3_CONTRACTS").expect("path to T3 Code packages/contracts");
     let mut app = fixture();
     crate::computers::demo(&mut app);
+    let external = app
+        .catalog
+        .entries()
+        .find(|e| e.title.contains("Fix flaky webhook"))
+        .unwrap()
+        .key();
+    app.live.owners.insert(
+        external,
+        crate::presence::Owner {
+            activity: agent_history_lib::Activity::Working,
+            attach: false,
+        },
+    );
     let ip = if std::env::var_os("T3_TEST_TAILSCALE").is_some() {
         tailscale_ip().unwrap()
     } else {

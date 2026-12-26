@@ -9,6 +9,7 @@ mod overlays;
 mod panels;
 pub mod sidebar;
 mod split;
+mod tabs;
 #[cfg(target_os = "macos")]
 mod terminal;
 pub mod transcript;
@@ -29,6 +30,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
+        .children(tabs::view(s, k))
         .child(overlays::find_bar(s, k))
         .child(split::view(s, k))
         .child(composer::view(s, k));
@@ -59,6 +61,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .pane_motion(PaneMotion::new().spring(Spring::new(0.3, 0.0)))
         .reduced_motion(cx.is_reduced_motion())
         .build(k);
+    overlays::commands(s, k, &mut layer);
     overlays::palette(s, k, &mut layer);
     overlays::dialog(s, k, &mut layer);
     labels::picker(s, k, &mut layer);

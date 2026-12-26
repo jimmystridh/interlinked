@@ -1,6 +1,6 @@
 //! SSH destinations are independent of the Harness's native session IDs.
 //! Only the helper resolves native paths and invokes a remote CLI.
-mod ssh;
+pub(crate) mod ssh;
 mod tailnet;
 pub use tailnet::Peer;
 
@@ -36,7 +36,7 @@ pub struct Host {
 }
 
 impl Host {
-    fn scope(&self, id: &str) -> String {
+    pub(crate) fn scope(&self, id: &str) -> String {
         format!("ssh-{}-{id}", self.id.simple())
     }
     pub fn location(&self, cwd: &str) -> String {
@@ -65,8 +65,8 @@ type Cache = Arc<Mutex<Option<Snapshot>>>;
 #[derive(Clone)]
 pub struct Route {
     host: Host,
-    cwd: String,
-    native: Option<SessionKey>,
+    pub(crate) cwd: String,
+    pub(crate) native: Option<SessionKey>,
     cache: Cache,
 }
 
@@ -248,6 +248,12 @@ impl Computer {
         self.entries = entries;
         self.connected = true;
         Ok(())
+    }
+
+    pub(crate) fn invalidate(&mut self, key: &SessionKey) {
+        if let Some(cache) = self.caches.get_mut(key) {
+            *cache = Cache::default();
+        }
     }
 
     pub fn count(&self) -> usize {
@@ -572,6 +578,7 @@ impl App {
             return;
         }
         if let Some(c) = self.computers.hosts.get(name) {
+            self.live.disconnect(c.host.id);
             self.models.remote.retain(|(id, _), _| *id != c.host.id);
         }
         if forget {

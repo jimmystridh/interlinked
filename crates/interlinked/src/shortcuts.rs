@@ -10,6 +10,20 @@ use crate::state::{App, Dialog};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
+    Commands,
+    Tab,
+    NextTab,
+    PreviousTab,
+    CloseTab,
+    Activity,
+    Computers,
+    Remote,
+    Mcp,
+    Usage,
+    Voice,
+    Jira,
+    Sidebar,
+
     New,
     Providers,
     Permissions,
@@ -42,6 +56,7 @@ pub enum Command {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Keys {
+    CtrlTab(bool),
     Cmd(char),
     ShiftCmd(char),
     CmdBackspace,
@@ -178,6 +193,76 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
         ],
     ),
     (
+        "Workspace",
+        &[
+            Binding {
+                command: Command::Commands,
+                description: "Command palette",
+                keys: &[Keys::Cmd('p')],
+            },
+            Binding {
+                command: Command::Tab,
+                description: "Open session tab",
+                keys: &[Keys::Cmd('t')],
+            },
+            Binding {
+                command: Command::NextTab,
+                description: "Next tab",
+                keys: &[Keys::CtrlTab(false)],
+            },
+            Binding {
+                command: Command::PreviousTab,
+                description: "Previous tab",
+                keys: &[Keys::CtrlTab(true)],
+            },
+            Binding {
+                command: Command::CloseTab,
+                description: "Close session tab",
+                keys: &[Keys::ShiftCmd('w')],
+            },
+            Binding {
+                command: Command::Activity,
+                description: "Activity and notifications",
+                keys: &[],
+            },
+            Binding {
+                command: Command::Computers,
+                description: "Computers and SSH",
+                keys: &[],
+            },
+            Binding {
+                command: Command::Remote,
+                description: "T3 Remote pairing",
+                keys: &[],
+            },
+            Binding {
+                command: Command::Mcp,
+                description: "MCP servers",
+                keys: &[],
+            },
+            Binding {
+                command: Command::Usage,
+                description: "Usage dashboard",
+                keys: &[],
+            },
+            Binding {
+                command: Command::Voice,
+                description: "Voice and dictation",
+                keys: &[],
+            },
+            Binding {
+                command: Command::Jira,
+                description: "Jira Cloud",
+                keys: &[],
+            },
+            Binding {
+                command: Command::Sidebar,
+                description: "Toggle compact sidebar",
+                keys: &[],
+            },
+        ],
+    ),
+    (
         "Browse",
         &[
             Binding {
@@ -211,6 +296,7 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
 
 /// Shown on the sheet only: these keys are handled elsewhere.
 pub const NAVIGATION: &[(&str, &str)] = &[
+    ("⌘1 – ⌘9", "Go to session tab"),
     ("↓  ↑   j  k", "Next or previous session"),
     ("⇧⌘B", "Show or hide the sidebar"),
 ];
@@ -219,6 +305,9 @@ impl Keys {
     fn matches(self, event: &KeyEvent) -> bool {
         let mods = event.mods;
         match self {
+            Keys::CtrlTab(shift) => {
+                event.key == Key::Tab && mods.ctrl && mods.shift == shift && !mods.alt && !mods.cmd
+            }
             Keys::Return => {
                 event.key == Key::Enter && !mods.cmd && !mods.shift && !mods.alt && !mods.ctrl
             }
@@ -238,6 +327,8 @@ impl Keys {
 
     pub fn glyph(self) -> String {
         match self {
+            Keys::CtrlTab(true) => "⌃⇧Tab".into(),
+            Keys::CtrlTab(false) => "⌃Tab".into(),
             Keys::Return => "↩".into(),
             Keys::Cmd(c) => format!("⌘{}", c.to_ascii_uppercase()),
             Keys::ShiftCmd(c) => format!("⇧⌘{}", c.to_ascii_uppercase()),
@@ -251,7 +342,7 @@ impl Keys {
 
     fn accelerator(self) -> Option<String> {
         match self {
-            Keys::Return => None,
+            Keys::CtrlTab(_) | Keys::Return => None,
             Keys::Cmd(c) => Some(format!("cmd+{}", key_name(c)?)),
             Keys::ShiftCmd(c) => Some(format!("cmd+shift+{}", key_name(c)?)),
             Keys::CmdBackspace => Some("cmd+backspace".into()),
@@ -314,6 +405,11 @@ pub fn works_anywhere(command: Command) -> bool {
     matches!(
         command,
         Command::New
+            | Command::Commands
+            | Command::Tab
+            | Command::NextTab
+            | Command::PreviousTab
+            | Command::CloseTab
             | Command::Terminal
             | Command::Split
             | Command::Stack
@@ -332,6 +428,51 @@ pub fn works_anywhere(command: Command) -> bool {
 /// on to whatever else wants it.
 pub fn run(s: &mut App, command: Command, tx: &mut Tx) -> bool {
     match command {
+        Command::Commands
+        | Command::Tab
+        | Command::NextTab
+        | Command::PreviousTab
+        | Command::CloseTab
+            if s.dialog.is_some() || s.palette.is_some() || s.label_picker.is_some() =>
+        {
+            return false
+        }
+        Command::Commands => s.show_commands(),
+        Command::Tab => {
+            s.keep_tab();
+            s.open_palette();
+        }
+        Command::NextTab | Command::PreviousTab => {
+            let Some(i) = s.tab_index().filter(|_| s.tabs.len() > 1) else {
+                return false;
+            };
+            let count = s.tabs.len();
+            s.switch_tab(
+                (i + if command == Command::NextTab {
+                    1
+                } else {
+                    count - 1
+                }) % count,
+                tx,
+            );
+        }
+        Command::CloseTab => {
+            let Some(key) = s.selected.clone().filter(|_| s.tabs.len() > 1) else {
+                return false;
+            };
+            s.close_tab(&key, tx);
+        }
+        Command::Activity => s.panel = Some(crate::workspace::Panel::Activity),
+        Command::Remote => s.panel = Some(crate::workspace::Panel::Remote),
+        Command::Computers => s.show_computers(),
+        Command::Mcp => s.show_mcp(),
+        Command::Usage => s.show_dashboard(),
+        Command::Voice => s.show_voice(),
+        Command::Jira => s.show_jira(""),
+        Command::Sidebar => {
+            s.compact = !s.compact;
+            s.save_view_settings();
+        }
         Command::New | Command::Permissions | Command::Providers | Command::Stash => {
             if s.dialog.is_some() || s.palette.is_some() || s.label_picker.is_some() {
                 return false;
@@ -452,6 +593,80 @@ fn on_selected(s: &mut App, action: &str, operation: SessionOperation, tx: &mut 
         return;
     }
     actions::perform(s, &key, action, tx);
+}
+
+pub struct Commands {
+    pub edit: rune::TextEdit,
+    pub selected: usize,
+}
+
+impl App {
+    pub fn show_commands(&mut self) {
+        self.blur_composer();
+        let mut edit = rune::TextEdit::new("");
+        edit.focused = true;
+        self.commands = Some(Commands { edit, selected: 0 });
+    }
+
+    pub fn matching_commands(&self) -> Vec<&'static Binding> {
+        let Some(palette) = &self.commands else {
+            return vec![];
+        };
+        let query = palette.edit.text.to_lowercase();
+        let mut matches = GROUPS
+            .iter()
+            .flat_map(|(_, items)| items.iter())
+            .filter(|b| {
+                use Command::*;
+                let selection = self.selected.as_ref();
+                let supports = |op| selection.is_some_and(|k| self.supports(k, op));
+                match b.command {
+                    Commands => false,
+                    PreviousTab | NextTab | CloseTab => self.tabs.len() > 1,
+                    NextPane => self.split.other.is_some(),
+                    Undo => self.toasts.iter().any(|t| t.undo.is_some()),
+                    Terminal => selection.is_some_and(|k| !self.is_ssh(k)),
+                    Archive => {
+                        supports(SessionOperation::Archive) || supports(SessionOperation::Unarchive)
+                    }
+                    Resume | CopyResume => supports(SessionOperation::Resume),
+                    Export => supports(SessionOperation::ExportHtml),
+                    Rename => supports(SessionOperation::Rename),
+                    Repath => supports(SessionOperation::Repath),
+                    CopyTo => supports(SessionOperation::Transfer),
+                    Compose | Models | Permissions | Stash => {
+                        selection.is_some_and(|k| self.composers.contains_key(k))
+                    }
+                    Split | Stack | Find | Snooze | Star | Labels | Reveal | SessionMenu => {
+                        selection.is_some()
+                    }
+                    _ => true,
+                }
+            })
+            .filter(|b| {
+                let label = b.description.to_lowercase();
+                query.split_whitespace().all(|word| label.contains(word))
+            })
+            .collect::<Vec<_>>();
+        if !query.trim().is_empty() {
+            matches.sort_by_key(|b| !b.description.to_lowercase().starts_with(query.trim()));
+        }
+        matches
+    }
+
+    pub fn execute_command(&mut self, command: Command, tx: &mut Tx) {
+        self.commands = None;
+        tx.blur();
+        if !run(self, command, tx) {
+            self.toast("Command unavailable for this session", None, false);
+        }
+    }
+}
+
+pub fn tab_number(event: &KeyEvent) -> Option<usize> {
+    (1..=9)
+        .find(|n| Keys::Cmd(char::from_digit(*n, 10).unwrap()).matches(event))
+        .map(|n| n as usize - 1)
 }
 
 #[cfg(test)]

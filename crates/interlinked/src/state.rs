@@ -228,6 +228,11 @@ pub struct App {
     pub clock: f64,
     items: Vec<SidebarItem>,
 
+    pub tabs: Vec<SessionKey>,
+    pub tab_width: f32,
+    pub commands: Option<crate::shortcuts::Commands>,
+    pub compact: bool,
+    pub show_labels: bool,
     pub selected: Option<SessionKey>,
     pub open: Option<OpenSession>,
     pub pictures: crate::visual::Pictures,
@@ -249,7 +254,7 @@ pub struct App {
     pub label_picker: Option<LabelPicker>,
     /// What keeps each Session from being changed, as last checked.
     pub blockers: HashMap<SessionKey, Option<Blocker>>,
-    next_blocker_check: f64,
+    pub live: crate::presence::Live,
     pub theme: Theme,
     /// Whether search also reads Tool call output (ADR 0004: opt-in).
     pub search_tool_output: bool,
@@ -362,6 +367,17 @@ impl App {
             sidebar_hovered: false,
             clock: 0.0,
             items: Vec::new(),
+            tabs: vec![],
+            tab_width: 0.,
+            commands: None,
+            compact: section
+                .get("compact")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            show_labels: section
+                .get("show_labels")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
             selected: None,
             open: None,
             pictures: Default::default(),
@@ -380,7 +396,7 @@ impl App {
             labels_open,
             label_picker: None,
             blockers: HashMap::new(),
-            next_blocker_check: 0.,
+            live: Default::default(),
             theme: Theme::from_setting(&text("theme")),
             search_tool_output: section
                 .get("search_tool_output")
@@ -706,6 +722,7 @@ impl App {
                 }
                 _ => false,
             },
+            Message::Presence(sample) => self.apply_presence(sample),
             Message::Blocker { key, blocker } => {
                 !self.running(self.pairs.root(&key))
                     && self.blockers.insert(key, blocker) != Some(blocker)
@@ -772,6 +789,9 @@ impl App {
         self.workers.swap_tails();
         std::mem::swap(&mut self.open, &mut self.split.other);
         self.selected = self.open.as_ref().map(|o| o.key.clone());
+        if !self.tabs.is_empty() {
+            self.keep_tab();
+        }
         #[cfg(target_os = "macos")]
         if let Some(key) = &self.selected {
             self.terminals.follow(key);
@@ -884,6 +904,11 @@ impl App {
     }
 
     pub fn rebuild_items(&mut self) {
+        self.tabs.retain(|key| {
+            self.catalog.get(key).is_some()
+                && self.snoozes.visible(key)
+                && self.pairs.root(key) == key
+        });
         if self
             .split
             .other
@@ -1025,6 +1050,7 @@ impl App {
         self.scope = scope;
         self.catalog = Catalog::ordered_by(order_for(self.mode, self.recent_order));
         self.items.clear();
+        self.tabs.clear();
         self.selected = None;
         self.open = None;
         self.workers.close(false);
@@ -1108,6 +1134,9 @@ impl App {
         #[cfg(target_os = "macos")]
         self.terminals.follow(&key);
         self.selected = Some(key);
+        if !self.tabs.is_empty() {
+            self.keep_tab();
+        }
     }
 
     pub fn select_neighbour(&mut self, forward: bool) -> Option<SessionKey> {
@@ -1458,25 +1487,6 @@ impl App {
     }
 
     /// Writer locks can change without any write to the Transcript.
-    pub(crate) fn poll_blocker(&mut self, clock: f64) -> Option<std::time::Duration> {
-        let key = self.selected.as_ref()?;
-        if self.demo.is_some()
-            || !self.can_send(key)
-            || self.running(key)
-            || self.work.local(key)
-            || self.is_ssh(key)
-        {
-            return None;
-        }
-        if clock >= self.next_blocker_check {
-            self.next_blocker_check = clock + 2.;
-            self.check_blocker(&key.clone());
-        }
-        Some(std::time::Duration::from_secs_f64(
-            self.next_blocker_check - clock,
-        ))
-    }
-
     pub(crate) fn check_blocker(&mut self, key: &SessionKey) {
         if self.work.local(key) || self.is_ssh(key) || self.running(key) {
             return;
@@ -1508,7 +1518,7 @@ impl App {
                 .filter(|pair| pair.peer.harness == harness)?
                 .peer
         };
-        self.blockers.get(target).copied().flatten()
+        self.native_blocker(target)
     }
 
     /// Changes to a linked row must be safe for both native Sessions.
@@ -1516,9 +1526,9 @@ impl App {
         if self.running(key) {
             return Some(Blocker::RunningIn("Interlinked"));
         }
-        self.blockers.get(key).copied().flatten().or_else(|| {
+        self.native_blocker(key).or_else(|| {
             let peer = &self.pairs.pair(key)?.peer;
-            self.blockers.get(peer).copied().flatten()
+            self.native_blocker(peer)
         })
     }
 
@@ -1538,6 +1548,8 @@ impl App {
         let label_filter = self.label_filter.names.clone();
         let label_match = self.label_filter.matching.setting();
         let labels_open = self.labels_open;
+        let compact = self.compact;
+        let show_labels = self.show_labels;
         let result =
             self.settings
                 .update_section(SETTINGS_SECTION, |section: &mut Map<String, Value>| {
@@ -1549,6 +1561,8 @@ impl App {
                     section.insert("label_filter".into(), json!(label_filter));
                     section.insert("label_match".into(), json!(label_match));
                     section.insert("labels_open".into(), json!(labels_open));
+                    section.insert("compact".into(), json!(compact));
+                    section.insert("show_labels".into(), json!(show_labels));
                 });
         if let Err(error) = result {
             self.toast("Couldn't save settings", Some(error.to_string()), true);

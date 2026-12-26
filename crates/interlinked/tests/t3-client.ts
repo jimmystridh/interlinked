@@ -63,10 +63,14 @@ const shell = await decode(
   "/api/orchestration/shell",
   { headers },
 );
-assert(shell.threads.some((t) => t.title.includes("Fix flaky webhook")));
+const external = shell.threads.find((t) => t.title.includes("Fix flaky webhook"));
+assert(external);
+assert.equal(external.status, "running");
+assert.equal(external.activeRunId, null);
 assert(!shell.threads.some((t) => t.title.includes("Linux billing server")));
 const thread = shell.threads.find((t) => t.title.includes("Windows invoicing tests"));
 assert(thread);
+
 assert(shell.projects.some((p) => p.id === thread.projectId && p.title.includes("office-pc")));
 const detail = await decode(
   OrchestrationV2ThreadBoundedSnapshot,

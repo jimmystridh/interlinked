@@ -14,9 +14,6 @@ use agent_history_lib::{
 };
 use chrono::{Datelike, Local, TimeZone};
 
-/// A Session written to this recently is Live.
-pub const LIVE_WINDOW_MS: i64 = 30_000;
-
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub meta: ConversationMeta,
@@ -47,10 +44,6 @@ impl Entry {
             RecentOrder::Updated => self.activity_ms,
             RecentOrder::Created => self.created_ms,
         }
-    }
-
-    pub fn is_live(&self, now_ms: i64) -> bool {
-        now_ms - self.activity_ms < LIVE_WINDOW_MS
     }
 }
 

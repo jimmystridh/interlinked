@@ -694,6 +694,7 @@ impl App {
                 if let Some(title) = alert {
                     self.notify_session(&key, title);
                 }
+                self.live.finished(self.pairs.active_key(&key));
                 self.save_draft(&key);
                 self.check_blocker(&key);
                 if let Some(name) = self

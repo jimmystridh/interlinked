@@ -124,7 +124,16 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         body = body.child(banner);
     }
     if let Some(busy) = blocker {
+        let target = s
+            .pairs
+            .pair(key)
+            .filter(|p| p.peer.harness == harness)
+            .map_or(key, |p| &p.peer);
+        let attach = s.live.owners.get(target).is_some_and(|o| o.attach);
         let message = match busy {
+            Blocker::OpenIn(app) | Blocker::RunningIn(app) if attach => {
+                format!("Open in {app}. Attach in the terminal to work there.")
+            }
             Blocker::OpenIn(app) => format!("Open in {app}. Close the session there to send here."),
             Blocker::RunningIn(app) => {
                 format!("Waiting for {app} to finish. You can keep drafting.")
@@ -143,6 +152,29 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                     .grow(1.)
                     .wrap_anywhere(),
             );
+        #[cfg(target_os = "macos")]
+        if attach {
+            let target = target.clone();
+            notice = notice.child(
+                Button::new("Attach")
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut App, tx: &mut Tx| s.attach_runtime(&target, tx))
+                    .build(k)
+                    .key("attach-runtime"),
+            );
+        }
+        let watch = target.clone();
+        let supports_watch =
+            computer.is_none_or(|name| s.computers.hosts.get(name).is_some_and(|c| c.presence));
+        if supports_watch {
+            let label = if s.live.watching.contains(&watch) {
+                "Cancel alert"
+            } else {
+                "Notify when free"
+            };
+            notice =
+                notice.child(action(k, label, move |s| s.toggle_watch(&watch)).key("notify-free"));
+        }
         if let Some(name) = computer {
             let name = name.to_owned();
             notice = notice.child(action(k, "Refresh", move |s| s.refresh_computer(&name)));

@@ -15,7 +15,13 @@ use crate::catalog::{relative_time, Entry, RecentOrder, SessionKey, SidebarItem,
 use crate::state::App;
 use crate::view::{glyphs, harness_mark, labels};
 
-const ROW_HEIGHT: f32 = 46.0;
+fn height(s: &App) -> f32 {
+    if s.compact {
+        34.
+    } else {
+        46.
+    }
+}
 
 pub fn view(s: &App, k: &'static Kit) -> El {
     let items = s.items();
@@ -34,7 +40,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         .on_press(open_filter_menu);
     let controls = row().w_full().gap(6.0).center_y().child(mode).child(filter);
     let label_filter = labels::filter_bar(s, k);
-    let labels_section = labels::section(s, k);
+    let labels_section = s.show_labels.then(|| labels::section(s, k)).flatten();
     let order = (s.mode == SidebarMode::ByDate).then(|| {
         row()
             .key("recent-order-row")
@@ -89,6 +95,17 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 .w_full()
                 .gap(4.)
                 .child(row().grow(1.).min_w(0.).child(search))
+                .child(
+                    IconButton::new(&glyphs::COMMAND)
+                        .label("Commands")
+                        .help(crate::shortcuts::with_hint(
+                            "Commands",
+                            crate::shortcuts::Command::Commands,
+                        ))
+                        .on_press(|s: &mut App| s.show_commands())
+                        .build(k)
+                        .key("show-commands"),
+                )
                 .child(
                     IconButton::new(&icons::PLUS)
                         .label("New session")
@@ -183,7 +200,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
     } else {
         let count = items.len();
         sidebar
-            .row_height(ROW_HEIGHT)
+            .row_height(height(s))
             .virtual_rows(
                 count,
                 |s: &App, i| Cow::Owned(s.items().get(i).map(SidebarItem::key).unwrap_or_default()),
@@ -213,7 +230,7 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
             let Some(entry) = s.catalog.get(key) else {
                 return rune::el();
             };
-            let now = s.now_ms();
+            let owner = s.owner(key);
             let subtitle = match s.mode {
                 SidebarMode::ByProject if s.pairs.pair(key).is_some() => {
                     let active = s.pairs.active(key);
@@ -238,23 +255,36 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
                 } else {
                     "Approval needed".into()
                 }
+            } else if let Some((native, owner)) = owner {
+                owner.label(native.harness)
             } else {
                 subtitle
             };
             let select_key = key.clone();
             let menu_key = key.clone();
             let mut row = SidebarRow::new(entry.title.clone())
-                .height(ROW_HEIGHT)
+                .height(height(s))
                 .avatar(harness_mark(s.pairs.active(key), 16.0, k))
-                .subtitle(subtitle)
                 .trailing(row_actions(s, key, entry, k))
                 .selected(s.selected.as_ref() == Some(key))
                 .on_select(move |s: &mut App, tx| {
                     s.touch_sidebar(tx.t());
                     s.select(select_key.clone());
                 });
-            if entry.is_live(now) || s.running(key) {
+            if !s.compact {
+                row = row.subtitle(subtitle);
+            }
+            if s.running(key) {
                 row = row.status(RowStatus::Busy);
+            } else if let Some((_, owner)) = owner {
+                use agent_history_lib::Activity;
+                row = row.status(match owner.activity {
+                    Activity::Waiting => RowStatus::Attention,
+                    Activity::Working | Activity::Interlinked => RowStatus::Busy,
+                    Activity::Open | Activity::Idle => {
+                        RowStatus::Other(icon(&icons::LOCK, 12.).color(k.c.text_muted))
+                    }
+                });
             }
             let hover_key = key.clone();
             row.build(k)
@@ -278,7 +308,28 @@ fn row_actions(s: &App, key: &SessionKey, entry: &Entry, k: &'static Kit) -> El 
     let session_labels = s.session_labels(key);
     let dots = labels::row_dots(&session_labels, k);
     let width = WIDTH + session_labels.len().min(labels::ROW_DOTS) as f32 * 10.0;
-    let time = relative_time(entry.time_ms(s.catalog.order_by()), s.now_ms());
+    let time = if s.compact && s.running(key) {
+        if s.composers
+            .get(key)
+            .is_some_and(|c| !c.approvals.is_empty())
+        {
+            "Input"
+        } else {
+            "Running"
+        }
+        .to_owned()
+    } else if let Some((_, owner)) = s.owner(key).filter(|_| s.compact) {
+        use agent_history_lib::Activity;
+        match owner.activity {
+            Activity::Open => "Open",
+            Activity::Idle => "Idle",
+            Activity::Waiting => "Input",
+            Activity::Working | Activity::Interlinked => "Working",
+        }
+        .into()
+    } else {
+        relative_time(entry.time_ms(s.catalog.order_by()), s.now_ms())
+    };
     let at_rest = row()
         .key("at-rest")
         .w(width)

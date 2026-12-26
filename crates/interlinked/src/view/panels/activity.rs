@@ -26,6 +26,49 @@ pub fn overview(s: &App, k: &'static Kit) -> El {
                 .child(action(k,if s.service.background {"Turn off"} else {"Turn on"}, App::toggle_background)))
             .child(line().justify_between().child(title(k,"Mac notifications")).child(action(k,if s.service.requesting {"Waiting…"} else if s.service.alerts {"Disable alerts"} else {"Enable alerts"}, App::toggle_alerts)))
             .child(note(k,"Turns, queues, goals and T3 Remote stay active while your Mac is awake. Reopen from the Dock. Quit with ⌘Q to stop.")));
+    let mut external = s
+        .live
+        .owners
+        .iter()
+        .filter_map(|(key, owner)| {
+            let root = s.pairs.root(key);
+            if s.running(root) {
+                return None;
+            }
+            let entry = s.catalog.get(root)?;
+            Some((entry, key, *owner))
+        })
+        .collect::<Vec<_>>();
+    external.sort_by_key(|(e, _, _)| std::cmp::Reverse(e.activity_ms));
+    if !external.is_empty() {
+        body = body.child(title(k, "Open elsewhere"));
+        for (entry, key, owner) in external {
+            let source = entry
+                .meta
+                .path
+                .as_deref()
+                .and_then(crate::computers::split)
+                .map_or("This Mac", |(host, _)| host);
+            let root = entry.key();
+            let watch = key.clone();
+            let label = if s.live.watching.contains(&watch) {
+                "Cancel alert"
+            } else {
+                "Notify when free"
+            };
+            body = body.child(
+                card(k).child(title(k, entry.title.clone())).child(
+                    line()
+                        .child(note(k, format!("{} · {source}", owner.label(key.harness))))
+                        .child(action(k, label, move |s| s.toggle_watch(&watch)))
+                        .child(action(k, "Open", move |s| {
+                            s.panel = None;
+                            s.select(root.clone());
+                        })),
+                ),
+            );
+        }
+    }
     let mut jobs = s
         .composers
         .iter()

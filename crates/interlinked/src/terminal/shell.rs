@@ -65,7 +65,7 @@ impl Shell {
         })
     }
 
-    fn spawn(
+    pub(super) fn spawn(
         wake: Option<Waker>,
         build: impl FnOnce() -> Result<CommandBuilder> + Send + 'static,
     ) -> Self {

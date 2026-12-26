@@ -127,6 +127,13 @@ impl Row {
             "waiting"
         } else if self.running {
             "running"
+        } else if self.external == Some(agent_history_lib::Activity::Waiting) {
+            "waiting"
+        } else if matches!(
+            self.external,
+            Some(agent_history_lib::Activity::Working | agent_history_lib::Activity::Interlinked)
+        ) {
+            "running"
         } else if self.error.is_some() {
             "failed"
         } else {

@@ -98,7 +98,20 @@ fn block_row(s: &App, i: usize, k: &'static Kit, second: bool) -> El {
     let expanded = open.is_expanded(block);
     let found = second == s.split.second && s.current_find_match() == Some(block.key.as_str());
     let child_version = child_version(open, transcript, block);
+    let turn = &transcript.turns[block.turn];
+    let starts_reply = !matches!(block.kind, BlockKind::User | BlockKind::Notice(_))
+        && (i == 0
+            || matches!(
+                open.blocks[i - 1].kind,
+                BlockKind::User | BlockKind::Notice(_)
+            ));
     let version = (
+        (
+            starts_reply,
+            turn.timestamp_ms,
+            turn.model.clone(),
+            s.composers.contains_key(&open.key),
+        ),
         open.key.row_key(),
         block.revision,
         s.pictures.revision,
@@ -119,6 +132,86 @@ fn block_row(s: &App, i: usize, k: &'static Kit, second: bool) -> El {
             cwd: open.meta.path.as_deref(),
         };
         let content = ctx.block(block, expanded);
+        let message = match block.kind {
+            BlockKind::User => Some(
+                turn.parts
+                    .iter()
+                    .filter_map(|p| {
+                        if let Part::Text { text, .. } = p {
+                            Some(text.as_str())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            ),
+            BlockKind::Prose(j) => ctx.part(block, j).and_then(|p| {
+                if let Part::Text { text, .. } = p {
+                    Some(text.clone())
+                } else {
+                    None
+                }
+            }),
+            _ => None,
+        };
+        let content = if let Some(message) = message {
+            let key = open.key.clone();
+            let writable = s.composers.contains_key(&key);
+            content.on_secondary_press(move |_: &mut App, press, tx: &mut rune::Tx| {
+                let mut menu =
+                    rune::PopupMenu::new().item(rune::PopupItem::new("copy", "Copy message"));
+                if writable {
+                    menu = menu.item(rune::PopupItem::new("quote", "Quote in reply"));
+                }
+                let message = message.clone();
+                let key = key.clone();
+                tx.popup_menu(menu, press, move |s: &mut App, picked, tx| match picked {
+                    Some("copy") => tx.copy(message.clone()),
+                    Some("quote") => {
+                        s.select(key.clone());
+                        let mut quote = message
+                            .lines()
+                            .map(|line| format!("> {line}\n"))
+                            .collect::<String>();
+                        quote.push('\n');
+                        s.insert_text(&key, &quote);
+                    }
+                    _ => {}
+                });
+            })
+        } else {
+            content
+        };
+        let content = if starts_reply {
+            let model = turn
+                .model
+                .as_deref()
+                .filter(|v| !v.is_empty())
+                .unwrap_or("Assistant");
+            let time = turn
+                .timestamp_ms
+                .and_then(chrono::DateTime::from_timestamp_millis)
+                .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string());
+            let mut author = row().center_y().w_full().gap(7.).pb(8.).child(
+                text(model.to_owned())
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_muted)
+                    .truncate()
+                    .shrink(),
+            );
+            if s.pairs.pair(&open.key).is_none() {
+                author = author.child(super::harness_mark(open.key.harness, 13., k));
+            }
+            col()
+                .w_full()
+                .child(
+                    author.children(time.map(|t| text(t).font(k.ty.small).color(k.c.text_faint))),
+                )
+                .child(content)
+        } else {
+            content
+        };
         let framed = if found {
             content
                 .padding(6.0)

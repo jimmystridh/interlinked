@@ -1,0 +1,462 @@
+//! Opportunistic sidebar status plus explicit, one-shot checks for availability.
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use agent_history_lib::{Activity, Blocker, Harness, LiveSession};
+use interlinked_host::protocol::{Event, Request};
+use uuid::Uuid;
+
+use crate::catalog::SessionKey;
+use crate::computers::{self, Host};
+use crate::state::App;
+use crate::workers::Message;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Owner {
+    pub activity: Activity,
+    pub attach: bool,
+}
+
+impl Owner {
+    pub fn label(self, harness: Harness) -> String {
+        let name = harness.label();
+        match self.activity {
+            Activity::Open => format!("Open in {name}"),
+            Activity::Working => format!("{name} · Working"),
+            Activity::Waiting => format!("{name} · Needs input"),
+            Activity::Idle => format!("{name} · Idle"),
+            Activity::Interlinked => "Interlinked · Working".into(),
+        }
+    }
+
+    fn blocker(self, harness: Harness) -> Blocker {
+        match self.activity {
+            Activity::Interlinked => Blocker::RunningIn("Interlinked"),
+            Activity::Working | Activity::Waiting => Blocker::RunningIn(harness.label()),
+            Activity::Idle | Activity::Open => Blocker::OpenIn(harness.label()),
+        }
+    }
+}
+
+type Source = Option<Uuid>;
+type Checks = Vec<(SessionKey, Option<Blocker>)>;
+
+pub struct Sample {
+    source: Source,
+    data: Option<(Vec<LiveSession>, Checks)>,
+    loaded: Option<HashSet<String>>,
+}
+
+#[derive(Default)]
+pub struct Live {
+    pub owners: HashMap<SessionKey, Owner>,
+    pub watching: HashSet<SessionKey>,
+    confirming: HashSet<SessionKey>,
+    pending: HashMap<Source, HashSet<SessionKey>>,
+    loaded: HashSet<String>,
+    next_check: f64,
+    next_remote: f64,
+    next_server: f64,
+}
+
+impl Live {
+    fn begin_sample(&mut self, source: Source) -> bool {
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.pending.entry(source) {
+            slot.insert(HashSet::new());
+            true
+        } else {
+            false
+        }
+    }
+
+    /// A snapshot started before SDK shutdown can arrive after the queue advances.
+    pub fn finished(&mut self, native: &SessionKey) {
+        self.owners.remove(native);
+        for pending in self.pending.values_mut() {
+            pending.insert(native.clone());
+        }
+    }
+
+    pub fn disconnect(&mut self, id: Uuid) {
+        let prefix = format!("ssh-{}-", id.simple());
+        self.owners.retain(|k, _| !k.id.starts_with(&prefix));
+        self.watching.retain(|k| !k.id.starts_with(&prefix));
+        self.confirming.retain(|k| !k.id.starts_with(&prefix));
+    }
+}
+
+fn remote_sample(host: Host, watching: Vec<(SessionKey, String)>) -> Sample {
+    let source = Some(host.id);
+    let data = match computers::ssh::fetch(&host.destination, Request::Presence { watching }) {
+        Ok(Event::Presence {
+            mut owners,
+            checked,
+        }) => {
+            for owner in &mut owners {
+                owner.id = host.scope(&owner.id);
+            }
+            let checks = checked
+                .into_iter()
+                .map(|(mut key, b)| {
+                    key.id = host.scope(&key.id);
+                    let blocker = b.map(|b| b.blocker(key.harness));
+                    (key, blocker)
+                })
+                .collect();
+            Some((owners, checks))
+        }
+        _ => None,
+    };
+    Sample {
+        source,
+        data,
+        loaded: None,
+    }
+}
+
+impl App {
+    pub fn owner(&self, key: &SessionKey) -> Option<(&SessionKey, Owner)> {
+        let get = |key| self.live.owners.get_key_value(key).map(|(k, o)| (k, *o));
+        let peer = self.pairs.pair(key).and_then(|p| get(&p.peer));
+        if self.pairs.active(key) == key.harness {
+            get(key).or(peer)
+        } else {
+            peer.or_else(|| get(key))
+        }
+    }
+
+    pub fn native_blocker(&self, key: &SessionKey) -> Option<Blocker> {
+        self.live
+            .owners
+            .get(key)
+            .map(|o| o.blocker(key.harness))
+            .or_else(|| self.blockers.get(key).copied().flatten())
+    }
+
+    pub fn toggle_watch(&mut self, key: &SessionKey) {
+        self.live.confirming.remove(key);
+        if !self.live.watching.remove(key) && self.native_blocker(key).is_some() {
+            self.live.watching.insert(key.clone());
+            self.toast("Watching for availability",Some(if self.service.alerts {
+                "You’ll get a Mac notification when the session is free."
+            } else {
+                "An alert will appear here. Enable Mac notifications in Activity for desktop alerts."
+            }.into()),false);
+        }
+    }
+
+    pub(crate) fn poll_blocker(&mut self, clock: f64) -> Option<Duration> {
+        if self.demo.is_some() {
+            return None;
+        }
+        if clock >= self.live.next_check {
+            self.live.next_check = clock + 2.;
+            if self.live.begin_sample(None) {
+                let mut keys = self.live.watching.clone();
+                for open in self.open.iter().chain(self.split.other.iter()) {
+                    keys.insert(open.key.clone());
+                    if let Some(p) = self.pairs.pair(&open.key) {
+                        keys.insert(p.peer.clone());
+                    }
+                }
+                let targets: Vec<_> = keys
+                    .into_iter()
+                    .filter(|key| {
+                        !self.is_ssh(key)
+                            && !self.work.local(key)
+                            && !self.running(self.pairs.root(key))
+                    })
+                    .filter_map(|key| Some((key.clone(), self.catalog.get(&key)?.meta.clone())))
+                    .collect();
+                let history = self.workers.history.clone();
+                let out = self.workers.outbox();
+                let probe = clock >= self.live.next_server
+                    && targets.iter().any(|(key, _)| key.harness == Harness::Codex);
+                if probe {
+                    self.live.next_server = clock + 12.;
+                }
+                std::thread::spawn(move || {
+                    let owners = history.live_sessions();
+                    let checked = targets
+                        .into_iter()
+                        .map(|(key, meta)| (key, history.blocker(&meta)))
+                        .collect();
+                    #[cfg(target_os = "macos")]
+                    let loaded = (probe && owners.iter().any(|o| o.harness == Harness::Codex))
+                        .then(|| {
+                            crate::terminal::loaded_threads(history.codex_reader().home().root())
+                                .unwrap_or_default()
+                        });
+                    #[cfg(not(target_os = "macos"))]
+                    let loaded = None;
+                    out.send(Message::Presence(Sample {
+                        source: None,
+                        data: Some((owners, checked)),
+                        loaded,
+                    }));
+                });
+            }
+        }
+        if clock >= self.live.next_remote {
+            self.live.next_remote = clock + 10.;
+            for c in self
+                .computers
+                .hosts
+                .values()
+                .filter(|c| c.host.enabled && c.connected && c.presence)
+            {
+                if !self.live.begin_sample(Some(c.host.id)) {
+                    continue;
+                }
+                let host = c.host.clone();
+                let mut keys = self.live.watching.clone();
+                for open in self.open.iter().chain(self.split.other.iter()) {
+                    if self.blockers.get(&open.key).is_some_and(Option::is_some) {
+                        keys.insert(open.key.clone());
+                    }
+                }
+                let watching = keys
+                    .iter()
+                    .filter(|k| k.id.starts_with(&host.scope("")))
+                    .filter_map(|key| {
+                        let route = self.computers.route(self.catalog.get(key)?, false).ok()??;
+                        Some((route.native?, route.cwd))
+                    })
+                    .collect();
+                let out = self.workers.outbox();
+                std::thread::spawn(move || {
+                    out.send(Message::Presence(remote_sample(host, watching)));
+                });
+            }
+        }
+        Some(Duration::from_secs_f64(self.live.next_check - clock))
+    }
+
+    pub fn apply_presence(&mut self, sample: Sample) -> bool {
+        let finished = self.live.pending.remove(&sample.source).unwrap_or_default();
+        let Some((owners, checks)) = sample.data else {
+            // A dropped SSH connection never means that a writer has released a Session.
+            return false;
+        };
+        if let Some(id) = sample.source {
+            if !self
+                .computers
+                .hosts
+                .values()
+                .any(|c| c.connected && c.host.enabled && c.host.id == id)
+            {
+                return false;
+            }
+        }
+        if let Some(loaded) = sample.loaded {
+            self.live.loaded = loaded
+        }
+        let mut next = HashMap::new();
+        for owner in owners {
+            let key = SessionKey {
+                harness: owner.harness,
+                id: owner.id,
+            };
+            let root = self.pairs.root(&key);
+            if finished.contains(&key)
+                || (self.running(root) && self.pairs.active_key(root) == &key)
+            {
+                continue;
+            }
+            let attach = cfg!(target_os = "macos")
+                && sample.source.is_none()
+                && match key.harness {
+                    Harness::Claude => owner.background,
+                    Harness::Codex => self.live.loaded.contains(&key.id),
+                    _ => false,
+                }
+                && owner.activity != Activity::Interlinked;
+            next.insert(
+                key,
+                Owner {
+                    activity: owner.activity,
+                    attach,
+                },
+            );
+        }
+        let prefix = sample.source.map(|id| format!("ssh-{}-", id.simple()));
+        let mut changed = false;
+        self.live.owners.retain(|key, old| {
+            let same = prefix
+                .as_ref()
+                .map_or_else(|| !key.id.starts_with("ssh-"), |p| key.id.starts_with(p));
+            if same && next.get(key) != Some(old) {
+                changed = true;
+                return false;
+            }
+            true
+        });
+        for (key, owner) in next {
+            changed |= self.live.owners.insert(key, owner) != Some(owner);
+        }
+        if changed {
+            self.remote.notify(false);
+        }
+        for (key, blocker) in checks {
+            let root = self.pairs.root(&key).clone();
+            if finished.contains(&key) || self.running(&root) {
+                self.live.confirming.remove(&key);
+                continue;
+            }
+            let previous = self.blockers.insert(key.clone(), blocker);
+            changed |= previous != Some(blocker);
+            if self.native_blocker(&key).is_some() {
+                self.live.confirming.remove(&key);
+                continue;
+            }
+            if let Some(id) = sample.source.filter(|_| previous.flatten().is_some()) {
+                self.reload_released(id, &key);
+            }
+            if self.live.watching.contains(&key) && !self.live.confirming.insert(key.clone()) {
+                self.live.confirming.remove(&key);
+                self.live.watching.remove(&key);
+                self.notify_session(&root, "Session available");
+                self.toast(
+                    "Session available",
+                    self.catalog.get(&root).map(|e| e.title.clone()),
+                    false,
+                );
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn reload_released(&mut self, id: Uuid, key: &SessionKey) {
+        if let Some(c) = self.computers.hosts.values_mut().find(|c| c.host.id == id) {
+            c.invalidate(key);
+        }
+        for (second, slot) in [(false, &mut self.open), (true, &mut self.split.other)] {
+            if let Some(open) = slot.as_mut().filter(|o| &o.key == key) {
+                if let Some(route) = self
+                    .catalog
+                    .get(key)
+                    .and_then(|e| self.computers.route(e, false).ok().flatten())
+                {
+                    open.generation = self.workers.open_ssh(second, route);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{demo_app, scenes};
+
+    fn sample(source: Source, key: &SessionKey, activity: Option<Activity>) -> Sample {
+        let owners = activity
+            .into_iter()
+            .map(|activity| LiveSession {
+                harness: key.harness,
+                id: key.id.clone(),
+                activity,
+                background: false,
+            })
+            .collect();
+        Sample {
+            source,
+            data: Some((
+                owners,
+                vec![(
+                    key.clone(),
+                    activity.map(|_| Blocker::OpenIn(key.harness.label())),
+                )],
+            )),
+            loaded: Some(HashSet::from([key.id.clone()])),
+        }
+    }
+
+    #[test]
+    fn a_late_sample_of_our_own_turn_cannot_pause_the_queue() {
+        let mut s = demo_app(false);
+        scenes::open(&mut s, "Fix flaky webhook");
+        let key = s.selected.clone().unwrap();
+        let (stop, _) = tokio::sync::watch::channel(false);
+        let composer = s.composers.get_mut(&key).unwrap();
+        composer.cancel = Some(stop);
+        let generation = composer.generation;
+        s.apply_presence(sample(None, &key, Some(Activity::Interlinked)));
+        assert!(!s.live.owners.contains_key(&key));
+        assert!(s.live.begin_sample(None));
+        s.turn_update(
+            key.clone(),
+            generation,
+            crate::runner::Update::Finished(Ok(())),
+        );
+        s.apply_presence(sample(None, &key, Some(Activity::Interlinked)));
+        assert_eq!(s.resume_blocker(&key, key.harness), None);
+        s.apply_presence(sample(None, &key, Some(Activity::Interlinked)));
+        assert_eq!(
+            s.resume_blocker(&key, key.harness),
+            Some(Blocker::RunningIn("Interlinked"))
+        );
+    }
+
+    #[test]
+    fn idle_ownership_survives_navigation_and_only_release_notifies_once() {
+        let mut s = demo_app(false);
+        scenes::open(&mut s, "Fix flaky webhook");
+        let key = s.selected.clone().unwrap();
+        s.apply_presence(sample(None, &key, Some(Activity::Working)));
+        assert_eq!(
+            s.resume_blocker(&key, key.harness),
+            Some(Blocker::RunningIn("Codex"))
+        );
+        assert_eq!(s.live.owners[&key].attach, cfg!(target_os = "macos"));
+        s.toggle_watch(&key);
+        let before = s.toasts.len();
+        scenes::open(&mut s, "Retry billing client");
+        s.apply_presence(sample(None, &key, Some(Activity::Idle)));
+        assert_eq!(s.native_blocker(&key), Some(Blocker::OpenIn("Codex")));
+        s.apply_presence(sample(None, &key, None));
+        s.apply_presence(sample(None, &key, Some(Activity::Idle)));
+        s.apply_presence(sample(None, &key, None));
+        assert_eq!(s.toasts.len(), before);
+        s.apply_presence(sample(None, &key, None));
+        assert_eq!(s.native_blocker(&key), None);
+        assert!(!s.live.watching.contains(&key));
+        assert_eq!(s.toasts.len(), before + 1);
+        s.apply_presence(sample(None, &key, None));
+        assert_eq!(s.toasts.len(), before + 1);
+    }
+
+    #[test]
+    fn a_failed_or_forgotten_host_cannot_clear_a_watch_or_offer_attachment() {
+        let mut s = demo_app(false);
+        crate::computers::demo(&mut s);
+        let entry = s.catalog.entries().find(|e| s.is_ssh(&e.key())).unwrap();
+        let key = entry.key();
+        let host = s
+            .computers
+            .hosts
+            .values()
+            .find(|c| key.id.starts_with(&c.host.scope("")))
+            .unwrap()
+            .host
+            .clone();
+        let source = Some(host.id);
+        s.apply_presence(sample(source, &key, Some(Activity::Idle)));
+        assert!(!s.live.owners[&key].attach);
+        s.toggle_watch(&key);
+        let before = s.toasts.len();
+        s.apply_presence(Sample {
+            source,
+            data: None,
+            loaded: None,
+        });
+        s.apply_presence(sample(None, &key, None));
+        assert!(s.live.watching.contains(&key));
+        assert_eq!(s.toasts.len(), before);
+        s.disconnect_computer(&host.destination, true);
+        assert!(!s.live.watching.contains(&key));
+        assert!(!s.apply_presence(sample(source, &key, Some(Activity::Working))));
+        assert!(!s.live.owners.contains_key(&key));
+    }
+}
