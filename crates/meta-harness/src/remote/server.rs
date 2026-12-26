@@ -1,0 +1,338 @@
+use super::{
+    digest, protocol, qr, secret, tailnet, wire, Desktop, Grant, Store, ACCESS_SECONDS,
+    PAIR_SECONDS,
+};
+use anyhow::{Context, Result};
+use axum::{
+    extract::{ws::WebSocketUpgrade, ConnectInfo, DefaultBodyLimit, Path, Query, Request, State},
+    http::{HeaderMap, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Form, Json, Router,
+};
+use chrono::Utc;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{oneshot, Mutex};
+use uuid::Uuid;
+
+const GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
+const SUBJECT: &str = "urn:t3:params:oauth:token-type:environment-bootstrap";
+const ACCESS: &str = "urn:ietf:params:oauth:token-type:access_token";
+const SCOPES: [&str; 2] = ["orchestration:read", "orchestration:operate"];
+
+struct Credentials {
+    store: Store,
+    pairing: Option<([u8; 32], i64)>,
+    tickets: Vec<([u8; 32], i64)>,
+}
+
+pub(super) struct Host {
+    pub desktop: Desktop,
+    pub environment: Uuid,
+    addr: SocketAddr,
+    credentials: Mutex<Credentials>,
+}
+
+fn now() -> i64 {
+    Utc::now().timestamp()
+}
+
+pub(super) async fn serve(
+    desktop: Desktop,
+    addr: SocketAddr,
+    store: Store,
+    mut stop: oneshot::Receiver<()>,
+) -> Result<()> {
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("Cannot listen on {addr}"))?;
+    let addr = listener.local_addr()?;
+    let code = store.grant.is_none().then(secret);
+    let pairing = code.as_ref().map(|c| (digest(c), now() + PAIR_SECONDS));
+    let host = Arc::new(Host {
+        desktop: desktop.clone(),
+        environment: store.environment,
+        addr,
+        credentials: Mutex::new(Credentials {
+            store,
+            pairing,
+            tickets: vec![],
+        }),
+    });
+    let app = Router::new()
+        .route("/.well-known/t3/environment", get(descriptor))
+        .route("/oauth/token", post(exchange))
+        .route("/api/auth/session", get(session))
+        .route("/api/auth/websocket-ticket", post(ticket))
+        .route("/api/auth/websocket-ticket/rpc", post(ticket))
+        .route("/api/orchestration/shell", get(shell))
+        .route("/api/orchestration/threads/{id}", get(thread))
+        .route("/api/orchestration/threads/{id}/bounded", get(thread))
+        .route("/api/orchestration/threads/{id}/history", get(history))
+        .route("/ws", get(upgrade))
+        .layer(DefaultBodyLimit::max(16384))
+        .layer(middleware::from_fn_with_state(host.clone(), boundary))
+        .with_state(host.clone());
+    desktop.post(move |s| {
+        s.remote.address = Some(addr);
+        let url = code.map(|c| format!("http://{addr}/#token={c}"));
+        s.remote.qr = url.as_deref().map(qr);
+        #[cfg(test)]
+        {
+            s.remote.pairing_url = url;
+        }
+        true
+    });
+    tokio::select! {
+        biased;
+        _ = &mut stop => Ok(()),
+        result = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()) => Ok(result?),
+        _ = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let auth = host.credentials.lock().await;
+                if auth.store.grant.as_ref().is_none_or(|g| g.expires <= now())
+                    && auth.pairing.is_none_or(|(_, end)| end <= now()) { break; }
+            }
+        } => anyhow::bail!("Pairing expired. Pair again to reconnect."),
+    }
+}
+
+async fn boundary(
+    State(host): State<Arc<Host>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let addr = host.addr.to_string();
+    let headers = request.headers();
+    let allowed = matches!(peer.ip(),std::net::IpAddr::V4(ip) if tailnet(ip))
+        || (cfg!(test) && host.addr.ip().is_loopback() && peer.ip().is_loopback());
+    if !allowed
+        || (cfg!(test) && host.addr.ip() != peer.ip())
+        || headers.get("host").is_none_or(|v| v != addr.as_str())
+        || headers
+            .get("origin")
+            .is_some_and(|v| v != format!("http://{addr}").as_str())
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .insert("cache-control", "no-store".parse().unwrap());
+    response
+}
+
+async fn descriptor(State(host): State<Arc<Host>>) -> Json<Value> {
+    Json(wire::descriptor(host.environment))
+}
+
+fn denied() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(
+            json!({"_tag":"EnvironmentAuthInvalidError","code":"auth_invalid",
+        "reason":"invalid_credential","traceId":Uuid::new_v4().to_string()}),
+        ),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct Exchange {
+    grant_type: String,
+    subject_token: String,
+    subject_token_type: String,
+    requested_token_type: String,
+    scope: Option<String>,
+}
+
+async fn exchange(
+    State(host): State<Arc<Host>>,
+    headers: HeaderMap,
+    Form(form): Form<Exchange>,
+) -> Response {
+    if form.grant_type != GRANT
+        || form.subject_token_type != SUBJECT
+        || form.requested_token_type != ACCESS
+        || headers.contains_key("dpop")
+        || form.scope.is_some_and(|s| {
+            !SCOPES
+                .iter()
+                .all(|scope| s.split_ascii_whitespace().any(|v| v == *scope))
+        })
+    {
+        return denied();
+    }
+    let mut auth = host.credentials.lock().await;
+    if auth
+        .pairing
+        .is_none_or(|(key, until)| until <= now() || key != digest(&form.subject_token))
+    {
+        return denied();
+    }
+    let token = secret();
+    let grant = Grant {
+        digest: digest(&token),
+        expires: now() + ACCESS_SECONDS,
+        session: Uuid::new_v4(),
+    };
+    let environment = host.environment;
+    let result = host
+        .desktop
+        .request(move |app| {
+            let store = Store {
+                environment,
+                grant: Some(grant),
+            };
+            store.save(&app.roots.data_dir)?;
+            Ok(store)
+        })
+        .await;
+    let Ok(store) = result else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    auth.store = store;
+    auth.pairing = None;
+    host.desktop.post(|s| {
+        s.remote.qr = None;
+        s.remote.paired = true;
+        s.toast("Phone paired", None, false);
+        true
+    });
+    Json(
+        json!({"access_token":token,"issued_token_type":ACCESS,"token_type":"Bearer",
+        "expires_in":ACCESS_SECONDS,"scope":SCOPES.join(" ")}),
+    )
+    .into_response()
+}
+
+impl Credentials {
+    fn authorize(&self, headers: &HeaderMap) -> Option<&Grant> {
+        let token = headers
+            .get("authorization")?
+            .to_str()
+            .ok()?
+            .strip_prefix("Bearer ")?;
+        self.store
+            .grant
+            .as_ref()
+            .filter(|g| g.expires > now() && g.digest == digest(token))
+    }
+}
+
+async fn session(State(host): State<Arc<Host>>, headers: HeaderMap) -> Json<Value> {
+    let auth = host.credentials.lock().await;
+    Json(match auth.authorize(&headers) {
+        Some(grant) => {
+            json!({"authenticated":true,"auth":wire::auth(),"sessionMethod":"bearer-access-token",
+            "sessionId":grant.session.to_string(),"permissions":SCOPES,"scopes":SCOPES,"expiresAt":wire::date(grant.expires*1000)})
+        }
+        None => json!({"authenticated":false,"auth":wire::auth()}),
+    })
+}
+
+async fn ticket(State(host): State<Arc<Host>>, headers: HeaderMap) -> Response {
+    let mut auth = host.credentials.lock().await;
+    if auth.authorize(&headers).is_none() {
+        return denied();
+    }
+    let token = secret();
+    let until = now() + 30;
+    auth.tickets.retain(|(_, expires)| *expires > now());
+    if auth.tickets.len() >= 16 {
+        auth.tickets.remove(0);
+    }
+    auth.tickets.push((digest(&token), until));
+    Json(json!({"ticket":token,"expiresAt":wire::date(until*1000)})).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SocketQuery {
+    ws_ticket: Option<String>,
+    orchestration_protocol: Option<String>,
+}
+
+async fn upgrade(
+    State(host): State<Arc<Host>>,
+    Query(q): Query<SocketQuery>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if q.orchestration_protocol.is_some_and(|v| v != "2") {
+        return StatusCode::UPGRADE_REQUIRED.into_response();
+    }
+    {
+        let mut auth = host.credentials.lock().await;
+        if let Some(ticket) = q.ws_ticket {
+            let token = digest(&ticket);
+            let Some(index) = auth
+                .tickets
+                .iter()
+                .position(|(key, end)| *key == token && *end > now())
+            else {
+                return denied();
+            };
+            auth.tickets.swap_remove(index);
+        } else if auth.authorize(&headers).is_none() {
+            return denied();
+        }
+        if auth.store.grant.as_ref().is_none_or(|g| g.expires <= now()) {
+            return denied();
+        }
+    }
+    ws.max_message_size(512 * 1024)
+        .max_frame_size(512 * 1024)
+        .on_upgrade(move |socket| protocol::socket(host, socket))
+}
+
+async fn shell(State(host): State<Arc<Host>>, headers: HeaderMap) -> Response {
+    if host.credentials.lock().await.authorize(&headers).is_none() {
+        return denied();
+    }
+    match host.desktop.shell().await {
+        Ok(v) => Json(v).into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+async fn thread(
+    State(host): State<Arc<Host>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if host.credentials.lock().await.authorize(&headers).is_none() {
+        return denied();
+    }
+    match host.desktop.thread(id, None).await {
+        Ok(v) => Json(v).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct History {
+    cursor: usize,
+}
+
+async fn history(
+    State(host): State<Arc<Host>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(page): Query<History>,
+) -> Response {
+    if host.credentials.lock().await.authorize(&headers).is_none() {
+        return denied();
+    }
+    match host.desktop.thread(id, Some(page.cursor)).await {
+        Ok(v) => Json(v).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}

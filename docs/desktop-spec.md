@@ -173,6 +173,36 @@ Transcripts. Rename, Star, Labels and Snooze use the original row. Archive,
 Restore and Undo move both Sessions and try to reverse a partial move if the
 second operation fails. Move and Duplicate apply only to unlinked Sessions.
 
+### T3 Code over Tailscale
+
+**Settings → T3 Remote** pairs the existing T3 Code app directly. The desktop
+starts with remote access off. Pairing obtains the Tailscale address with
+`tailscale ip -4`, validates it and binds only that address on TCP 3774. A
+failed lookup or bind leaves the listener off. Demo mode never starts one.
+The QR embeds the host and a one-time credential in a URL fragment. A device
+can exchange it within five minutes for a bearer token. Only the token digest,
+expiration and session and environment IDs persist in the active profile's
+`t3-remote.json`. One paired phone per profile can reconnect for 30 days.
+Forgetting it stops the listener and removes the grant. Closing the app or
+changing profile closes the sockets and invalidates pending requests.
+
+The server supplies the T3 environment descriptor, OAuth token exchange,
+session state, one-use 30-second WebSocket tickets, HTTP shell and history
+snapshots and Effect JSON RPC over `/ws` for orchestration protocol 2.
+It publishes model discovery, lifecycle, project and Session changes. Each
+continuable live Session gets one thread, including a linked pair. Projects
+map to recorded working directories. A thread launched from the phone keeps
+its ID as the draft becomes a native Session. Reconnecting requests a fresh
+snapshot. History pages contain up to 80 messages.
+
+Commands use the same composer, SDK workers, approval IDs and stop channel
+as the Mac. They leave desktop selection and unsent drafts intact. Repeated
+command IDs are deduplicated for the most recent 1,024 commands while the host
+runs. New Sessions use Supervised mode. A phone cannot raise permissions.
+Use the Mac for secret answers and for changing permission modes. Only a text
+turn in an idle Session with an empty queue is accepted. Mobile access pauses
+while the Mac shows the archive. Unsupported RPCs return an error.
+
 ### Snooze and archive
 
 The clock button, Z or the Session menu offers snooze presets. Wake deadlines

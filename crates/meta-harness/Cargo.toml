@@ -14,6 +14,9 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "form", "query", "tokio", "ws"] }
+qrcode = { version = "0.14", default-features = false }
+sha2 = "0.10"
 which = "8"
 claude-agents-sdk = { git = "https://github.com/jimmystridh/claude-agents-sdk", rev = "bde33f79cf92367d8629ff303e5eec0dee26ebc4" }
 codex-sdk-rs = { git = "https://github.com/jimmystridh/codex-sdk-rs", rev = "10be9d6aad03cd8a2e9afb76c9f34a43673a65b5", default-features = false }
@@ -29,7 +32,7 @@ dirs = "5.0"
 notify = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0"
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "serde"] }
 tempfile = "3.12"
 
 # Semantic search needs a prebuilt ONNX Runtime, which exists only for these
@@ -41,5 +44,8 @@ agent-history-lib = { path = "../agent-history-lib", features = ["semantic"] }
 version = "2.4"
 
 [dev-dependencies]
+futures-util = { version = "0.3", features = ["sink"] }
+tokio-tungstenite = "0.29"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
 fs2 = "0.4"
 png = "0.18"

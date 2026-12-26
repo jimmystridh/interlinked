@@ -39,6 +39,7 @@ const SEMANTIC_INTERVAL: Duration = Duration::from_secs(120);
 const SEARCH_HITS: usize = 50;
 
 pub enum Message {
+    Remote(crate::remote::Event),
     Health {
         harness: agent_history_lib::Harness,
         result: Result<crate::providers::Health, String>,

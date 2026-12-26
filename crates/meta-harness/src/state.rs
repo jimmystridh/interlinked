@@ -186,6 +186,7 @@ pub enum IndexStatus {
 }
 
 pub struct App {
+    pub remote: crate::remote::Remote,
     pub providers: crate::providers::Providers,
     pub work: crate::workspace::Workspace,
     pub panel: Option<crate::workspace::Panel>,
@@ -311,6 +312,7 @@ impl App {
         let workers = Workers::start(history, &roots, scope, background, semantic_search.clone());
         let work = crate::workspace::Workspace::load(&roots.data_dir, workers.outbox());
         Self {
+            remote: Default::default(),
             providers,
             work,
             panel: None,
@@ -439,13 +441,27 @@ impl App {
     pub fn drain(&mut self) -> bool {
         let mut changed = false;
         while let Ok(message) = self.workers.inbox.try_recv() {
-            changed |= self.apply(message);
+            let detail_only = matches!(
+                &message,
+                Message::Transcript { .. }
+                    | Message::Turn {
+                        update: crate::runner::Update::Delta(_)
+                            | crate::runner::Update::Text(_)
+                            | crate::runner::Update::Working(_),
+                        ..
+                    }
+            );
+            if self.apply(message) {
+                self.remote.notify(detail_only);
+                changed = true;
+            }
         }
         changed
     }
 
     fn apply(&mut self, message: Message) -> bool {
         match message {
+            Message::Remote(event) => event.handle(self),
             Message::Health { harness, result } => {
                 self.providers.loading.remove(&harness);
                 self.providers.checks.insert(harness, result);
@@ -671,6 +687,7 @@ impl App {
     }
 
     pub fn rebuild_items(&mut self) {
+        self.remote.notify(false);
         let (harness, labels, filter) = (self.filter, &self.labels, &self.label_filter);
         let keep = |entry: &Entry| {
             let key = entry.key();
@@ -802,6 +819,21 @@ impl App {
         self.rebuild_items();
     }
 
+    pub fn ensure_composer(&mut self, key: &SessionKey) {
+        if self.supports(key, SessionOperation::Continue) {
+            self.composers.entry(key.clone()).or_insert_with(|| {
+                let choice = self.models.saved(key, self.pairs.active(key));
+                let record = self
+                    .work
+                    .records
+                    .get(&key.row_key())
+                    .cloned()
+                    .unwrap_or_default();
+                crate::conversation::Composer::restore(record, choice)
+            });
+        }
+    }
+
     pub fn select(&mut self, key: SessionKey) {
         if self.selected.as_ref() == Some(&key) && self.open.is_some() {
             return;
@@ -819,18 +851,7 @@ impl App {
         {
             previous.draft.focused = false;
         }
-        if self.supports(&key, SessionOperation::Continue) {
-            self.composers.entry(key.clone()).or_insert_with(|| {
-                let choice = self.models.saved(&key, self.pairs.active(&key));
-                let record = self
-                    .work
-                    .records
-                    .get(&key.row_key())
-                    .cloned()
-                    .unwrap_or_default();
-                crate::conversation::Composer::restore(record, choice)
-            });
-        }
+        self.ensure_composer(&key);
         self.check_blocker(&key);
         let peer = self.paired_locator(&key);
         let local = self.work.local(&key);

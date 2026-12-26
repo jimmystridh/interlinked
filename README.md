@@ -84,6 +84,37 @@ Droid, OpenCode and Antigravity keep their existing browsing and supported
 actions. **R** still opens a supported session in a terminal. **T** copies
 a conversation to a different harness with a new ID.
 
+## Connect the T3 Code iPhone app over Tailscale
+
+1. Connect the Mac and iPhone to the same tailnet. Keep Meta Harness open
+   on the Mac with the live session list selected and the Mac awake.
+2. Open **Settings → T3 Remote → Pair phone**. If macOS asks, allow incoming
+   connections for **Meta Harness**.
+3. In [T3 Code from the App Store](https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824),
+   tap **Connect locally instead** on the welcome screen or **Add environment**
+   if already connected. Tap **Scan QR code**, scan the code on the Mac and
+   tap the checkmark. The code works once and expires in five minutes.
+4. Select **Meta Harness** and open a session. The Mac runs the agent using
+   that profile's CLI login and permissions. You can also start a supervised
+   session in an existing project.
+
+**Only pair a trusted phone.** It can read the active profile's live Codex and
+Claude Code sessions, send text prompts, switch models and providers, stop a
+turn, snooze or wake a session and respond to approvals and questions. A prompt
+can change files or run commands. Keep the QR private. To revoke access, use
+**Settings → T3 Remote → Disconnect and forget phone**. One phone can pair per
+profile for 30 days. Reopening the profile reconnects it while Tailscale is up.
+
+Pairing starts a direct listener on the Mac's Tailscale IPv4 address, TCP
+port 3774. Your tailnet must allow the phone to reach that port. The QR uses
+HTTP over Tailscale. No public URL, separate T3 server or T3 Connect account
+is required. If the Mac was offline at launch, connect Tailscale and use
+**Retry**. The demo has no listener.
+
+The phone shows text and tool summaries. Use the Mac for attachments, changing
+permissions, secret answers, queuing while busy, archive and restore. T3 terminal,
+Git, browser, push notifications and T3 Connect relay features are unavailable.
+
 ## Work from the composer
 
 | Action | How it works |
@@ -209,6 +240,19 @@ session before continuing it.
   `profiles/<id>/` directories under the settings and data roots.
 
 ## Development
+
+The remote interoperability check runs against T3 Code's own Effect RPC
+client and HTTP schemas. With Bun and a T3 Code checkout with its dependencies
+installed, run the following from the Meta Harness root.
+
+```sh
+T3_CONTRACTS="$HOME/code/3rd/t3code/packages/contracts" \
+  cargo test --workspace --bin meta-harness t3_client_interop -- --ignored
+```
+
+It uses a temporary fixture profile and loopback. The reference iOS production
+build is 2.6.2 (`695890a4554`). See [desktop behavior](docs/desktop-spec.md)
+for protocol coverage.
 
 This is a fork of [Agent History](https://github.com/jimmystridh/agent-history)
 at `624da0e`. The native Rune app in `crates/meta-harness` is the default

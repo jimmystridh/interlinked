@@ -13,6 +13,7 @@ mod labeling;
 mod links;
 mod models;
 mod providers;
+mod remote;
 mod runner;
 mod scenes;
 mod semantic;
@@ -72,6 +73,7 @@ pub fn demo_app(background: bool) -> App {
 
 fn setup(s: &mut App, waker: rune::Waker) {
     s.workers.set_waker(waker);
+    s.start_remote(false);
 }
 
 fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {

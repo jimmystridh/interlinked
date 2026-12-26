@@ -539,7 +539,22 @@ fn settings_dialog(
                 .w_full()
                 .center_y()
                 .justify_between()
-                .child(section("Providers"))
+                .child(section("Connections"))
+                .child(
+                    Button::new(if s.remote.started() {
+                        "T3 Remote · On"
+                    } else {
+                        "T3 Remote"
+                    })
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut App| {
+                        s.commit_label_names();
+                        s.dialog = None;
+                        s.panel = Some(crate::workspace::Panel::Remote);
+                    })
+                    .build(k)
+                    .key("remote-settings"),
+                )
                 .child(
                     Button::new("Accounts and usage")
                         .variant(ButtonVariant::Ghost)

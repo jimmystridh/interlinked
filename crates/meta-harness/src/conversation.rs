@@ -31,7 +31,10 @@ pub struct Composer {
     pub(crate) pending: Option<(SessionKey, crate::models::Choice)>,
 }
 
+#[derive(Clone)]
 pub struct Preview {
+    pub started_ms: i64,
+    pub message_id: String,
     baseline: usize,
     pub prompt: String,
     pub reply: String,
@@ -41,6 +44,8 @@ pub struct Preview {
 impl Preview {
     pub fn new(transcript: &Transcript, prompt: String) -> Self {
         Self {
+            started_ms: chrono::Utc::now().timestamp_millis(),
+            message_id: uuid::Uuid::new_v4().to_string(),
             baseline: transcript.turns.len(),
             prompt,
             reply: String::new(),
@@ -154,7 +159,7 @@ impl App {
         }
     }
 
-    fn can_send(&self, key: &SessionKey) -> bool {
+    pub(crate) fn can_send(&self, key: &SessionKey) -> bool {
         self.scope == SessionScope::Live
             && self.supports(key, SessionOperation::Continue)
             && self.snoozes.until(key).is_none()
@@ -186,7 +191,7 @@ impl App {
         self.dispatch(key, false, true);
     }
 
-    fn dispatch(&mut self, key: &SessionKey, queued: bool, compact: bool) {
+    pub(crate) fn dispatch(&mut self, key: &SessionKey, queued: bool, compact: bool) {
         if !self.can_send(key) || self.running(key) {
             return;
         }

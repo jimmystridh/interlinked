@@ -187,6 +187,7 @@ impl App {
         *self = App::new(HistoryRoots::discover(), None, None, true);
         if let Some(w) = waker {
             self.workers.set_waker(w);
+            self.start_remote(false);
         }
         self.show_providers();
         Ok(())

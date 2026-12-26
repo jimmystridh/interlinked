@@ -144,6 +144,7 @@ mod scenes_match_their_goldens {
     scene!(antigravity, "antigravity");
     scene!(palette, "palette");
     scene!(settings, "settings");
+    scene!(remote_pairing, "remote-pairing");
     scene!(shortcuts, "shortcuts");
     scene!(archive, "archive");
     scene!(find, "find");

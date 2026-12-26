@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Meta Harness
 
+- Pair the App Store T3 Code client over Tailscale to read, continue and stop
+  live Sessions, start a supervised Session and respond to approvals.
+
 - Start sessions with ⌘N, set project defaults and organize model names, visibility and order.
 - Check provider accounts and usage, sign in through the CLI and switch between profiles.
 - Keep drafts across restarts, queue follow-ups, steer active turns and attach files, images or skills.

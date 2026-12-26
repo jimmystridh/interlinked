@@ -206,6 +206,12 @@ pub const SCENES: &[Scene] = &[
     }),
     ("antigravity", |s| open(s, "Fix flaky retry test")),
     ("palette", palette),
+    ("remote-pairing", |s| {
+        if s.demo.is_some() {
+            s.remote = crate::remote::Remote::pairing_scene();
+            s.panel = Some(crate::workspace::Panel::Remote);
+        }
+    }),
     ("settings", |s| {
         semantic_demo(s);
         s.open_settings();

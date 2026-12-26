@@ -127,6 +127,8 @@ pub struct ContextUsage {
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Record {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_id: Option<String>,
     pub draft: Draft,
     pub queue: VecDeque<Draft>,
     pub stashes: Vec<Draft>,
@@ -140,7 +142,7 @@ pub struct Record {
     pub steering: Option<Draft>,
 }
 impl Record {
-    fn entry(&self) -> Option<Entry> {
+    pub(crate) fn entry(&self) -> Option<Entry> {
         let start = self.start.as_ref()?;
         let title = self
             .relation
@@ -185,6 +187,7 @@ impl Record {
 }
 
 pub enum Panel {
+    Remote,
     Providers,
     New { path: TextEdit, harness: Harness },
     Permissions(bool),
@@ -328,6 +331,7 @@ impl Drop for Workspace {
 
 impl App {
     pub fn save_draft(&mut self, key: &SessionKey) {
+        self.remote.notify(false);
         if let Some(c) = self.composers.get_mut(key) {
             c.record.draft.text = c.draft.text.clone();
             c.record.choice = c.choice.clone();

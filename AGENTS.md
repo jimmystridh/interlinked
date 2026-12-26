@@ -55,6 +55,7 @@ crates/meta-harness/src/
   compose.rs       Attachments, mentions, commands, skills and steering
   workspace.rs     Drafts, saved queues, new and related Sessions
   providers.rs     Account profiles, CLI homes, health and limits
+  remote/          T3 Code pairing, authentication, RPC and live Session projections
   models.rs        Model discovery state, favorites, defaults and picker actions
   handoff.rs       Logical Sessions, context transfer and merged transcripts
   runner.rs        Codex app-server and Claude Code streaming SDK workers
@@ -126,7 +127,7 @@ Quit the running app first (`pkill -f "Meta Harness.app/Contents/MacOS"`). The b
 - **The UI thread never does I/O that can take long.** Listing, blocker checks (is the Session open elsewhere?), search, embedding and actions run in `workers.rs` threads and report back as `Message`s.
 - **Live tail must not flicker** (see the spec's "Live tail" rules): keep Part keys stable, and append rather than rebuild.
 - **Meta Harness files:**
-  - Data lives in `~/.local/share/meta-harness/`: `search.sqlite`, `semantic.sqlite`, `models/`, `stars.json`, `labels.json`, `workspace/`, `profiles/` and `backups/`.
+  - Data lives in `~/.local/share/meta-harness/`: `search.sqlite`, `semantic.sqlite`, `models/`, `stars.json`, `labels.json`, `workspace/`, `t3-remote.json`, `profiles/` and `backups/`.
   - Settings live in `~/.config/meta-harness/config.json`, with the desktop app's view state under `"desktop"`.
   - Write both by re-reading, merging and replacing atomically: the TUI, `ah` and the app may run at once.
 

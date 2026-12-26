@@ -66,6 +66,7 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
     };
     let (heading, contents) = match panel {
         Panel::New { path, harness } => ("New session", new_session(s, k, path, *harness)),
+        Panel::Remote => ("T3 Remote", remote(s, k)),
         Panel::Providers => ("Accounts and usage", providers(s, k)),
         Panel::Manage(harness) => ("Manage models", manage(s, k, *harness)),
         Panel::Rename(id, edit) => {
@@ -131,6 +132,66 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                 .child(contents),
         )
         .build(k, layer);
+}
+
+fn remote(s: &App, k: &'static Kit) -> El {
+    let remote = &s.remote;
+    let mut body=col().w_full().gap(12.)
+        .child(title(k,"Connect through Tailscale"))
+        .child(note(k,"A paired phone can read live Codex and Claude Code sessions, send prompts and approve actions on this Mac. Keep Meta Harness open and both devices connected to your tailnet."));
+    if s.demo.is_some() && remote.qr.is_none() {
+        return body.child(note(k, "Remote access is off in the demo."));
+    }
+    if let Some(error) = &remote.error {
+        body = body.child(note(k, error));
+    }
+    if let Some(addr) = remote.address {
+        body = body.child(title(k, format!("Meta Harness  ·  {addr}")));
+    } else if remote.started() {
+        body = body.child(note(k, "Checking Tailscale…"));
+    }
+    if let Some(pixels) = &remote.qr {
+        body = body
+            .child(note(
+                k,
+                "In T3 Code, choose Add environment → Scan QR code. This code expires in 5 minutes.",
+            ))
+            .child(
+                row()
+                    .w_full()
+                    .justify_center()
+                    .child(rune::el().size(245., 245.).pixels(pixels)),
+            );
+    } else if remote.paired {
+        body = body.child(note(
+            k,
+            "One device paired. Pairing lasts 30 days and reconnects when this profile opens.",
+        ));
+    }
+    let mut buttons = line();
+    if !remote.started() {
+        buttons = buttons.child(
+            submit(k, if remote.paired { "Retry" } else { "Pair phone" }, |s| {
+                s.start_remote(true)
+            })
+            .key("remote-pair"),
+        );
+    }
+    if remote.started() || remote.paired {
+        buttons = buttons.child(
+            action(
+                k,
+                if remote.paired {
+                    "Disconnect and forget phone"
+                } else {
+                    "Cancel pairing"
+                },
+                App::stop_remote,
+            )
+            .key("remote-stop"),
+        );
+    }
+    body.child(buttons)
 }
 
 fn new_session(s: &App, k: &'static Kit, path: &TextEdit, harness: Harness) -> El {
