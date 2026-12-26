@@ -40,3 +40,14 @@ pub static SEND: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M8 13V3M3.5 7.5L8 3L12.5 7.5" stroke-linecap="round" stroke-width="1.5" stroke-linejoin="round" stroke="currentColor"/>"#,
 };
+
+pub static SPLIT: Icon = Icon {
+    name: "meta-split",
+    view: 16.0,
+    body: r#"<rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor"/><path d="M8 3V13" stroke="currentColor"/>"#,
+};
+pub static STACK: Icon = Icon {
+    name: "meta-stack",
+    view: 16.0,
+    body: r#"<rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor"/><path d="M2 8H14" stroke="currentColor"/>"#,
+};

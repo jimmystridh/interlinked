@@ -84,6 +84,18 @@ Droid, OpenCode and Antigravity keep their existing browsing and supported
 actions. **R** still opens a supported session in a terminal. **T** copies
 a conversation to a different harness with a new ID.
 
+## Work in two sessions
+
+Press **⌘\\** or click the split icon in the header to open a second
+session beside the first. Select a different row to replace the focused
+pane. Click a pane's title or press **⇧⌘J** to move the shared composer,
+find bar and session actions to that pane. Both transcripts follow new
+messages. Each session keeps its own draft and pending approvals.
+
+Drag the divider to resize. Use **⇧⌘\\** for stacked panes or click the
+layout icon in the focused pane. Repeat the active layout shortcut to keep
+only the focused pane. Closing a pane leaves its running turn alone.
+
 ## Manage MCP servers
 
 Open **Settings → MCP servers → Add server**. Choose a local command or an

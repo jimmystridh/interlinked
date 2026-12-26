@@ -53,6 +53,15 @@ Decisions from the design interview that are not recorded as ADRs. Terms are def
   - Single letters, matching the TUI: A archive or restore, U undo, S or * star, L or # labels, R resume, C copy resume command, N rename, P move to directory, T copy to, E export, . all actions, / search, ⇧A archived or live, ? the sheet. ↑/↓ and j/k move in the sidebar.
   - Only search, find and Settings work while typing in a field or with a dialog open; every other key leaves text fields alone, so ⌘⌫ in the rename field edits text.
 
+### Split views
+
+A split keeps two distinct Sessions in side-by-side or stacked panes. Drag
+the divider to resize. Each pane has a separate live tail, expansion state
+and scroll position. The highlighted pane owns the shared composer, find
+bar, footer and toolbar. Selecting the other pane's row focuses it. Selecting
+a third Session replaces only the focused pane. Changing lists clears the
+split. Removing a Session from the list keeps its surviving neighbor open.
+
 ## Live tail (no flicker)
 
 1. Turns and Parts are keyed by the Harness's own ids (byte offset as fallback), never list position.

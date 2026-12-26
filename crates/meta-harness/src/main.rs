@@ -228,6 +228,63 @@ mod tests {
     }
 
     #[test]
+    fn switching_panes_keeps_both_scroll_views_and_inactive_live_updates() {
+        let mut rt = rune::App::new(spec(retry_session))
+            .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        frames(&mut rt, 10);
+        let first = rt.state.selected.clone().unwrap();
+        let scroll = format!("transcript-scroll/{}", first.row_key());
+        let keys = |c, shift| KeyEvent {
+            key: Key::Command(c),
+            mods: rune::Mods {
+                cmd: true,
+                shift,
+                ..Default::default()
+            },
+        };
+        rt.key(keys('\\', false));
+        frames(&mut rt, 20);
+        assert!(rt.state.split.other.is_some());
+        rt.update(|s, _| crate::scenes::open(s, "Fix flaky webhook"));
+        frames(&mut rt, 30);
+        let other = rt.state.selected.clone().unwrap();
+        let other_scroll = format!("transcript-scroll/{}", other.row_key());
+        assert_ne!(other, first);
+        assert!(rt.scroll_max_f64(&scroll).unwrap().1 > 100.);
+        assert!(rt.scroll_max_f64(&other_scroll).is_some());
+        rt.key(keys('j', true));
+        frames(&mut rt, 20);
+        assert_eq!(rt.state.selected.as_ref(), Some(&first));
+        rt.scroll_to_top();
+        frames(&mut rt, 90);
+        let offset = rt.scroll_offset_f64(&scroll).unwrap();
+        let count = block_keys(&rt.state).len();
+        rt.key(keys('j', true));
+        frames(&mut rt, 30);
+        assert_eq!(rt.scroll_offset_f64(&scroll).unwrap(), offset);
+        assert_eq!(rt.state.selected.as_ref(), Some(&other));
+        rt.update(|s, _| {
+            s.focus_other();
+            append_reply(s, "Inactive update");
+            s.focus_other();
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while rt.state.split.other.as_ref().unwrap().blocks.len() <= count {
+            assert!(Instant::now() < deadline, "inactive pane stopped following");
+            std::thread::sleep(Duration::from_millis(50));
+            rt.update(|s, _| {
+                s.drain();
+            });
+        }
+        frames(&mut rt, 30);
+        assert_eq!(rt.state.selected.as_ref(), Some(&other));
+        rt.key(keys('\\', true));
+        frames(&mut rt, 30);
+        assert!(rt.state.split.stacked);
+        assert!(rt.scroll_max_f64(&other_scroll).is_some());
+    }
+
+    #[test]
     fn a_live_append_adds_rows_without_moving_the_ones_being_read() {
         let mut rt = rune::App::new(spec(retry_session))
             .headless_runtime((1280.0, 820.0), rune::Env::new(true, 1.0));

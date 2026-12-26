@@ -33,6 +33,11 @@ pub const SCENES: &[Scene] = &[
             Ok(())
         });
     }),
+    ("split", |s| {
+        open(s, "Retry billing client");
+        s.toggle_split(false);
+        open(s, "Fix flaky webhook");
+    }),
     ("codex", |s| open(s, "Fix flaky webhook")),
     ("follow-up", |s| {
         open(s, "Fix flaky webhook");

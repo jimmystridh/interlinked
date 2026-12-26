@@ -21,6 +21,9 @@ pub enum Command {
     Settings,
     Shortcuts,
     Archive,
+    Split,
+    Stack,
+    NextPane,
     Snooze,
     Star,
     Labels,
@@ -85,6 +88,21 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
                 command: Command::Compose,
                 description: "Write a follow-up",
                 keys: &[Keys::Return],
+            },
+            Binding {
+                command: Command::Split,
+                description: "Toggle side-by-side sessions",
+                keys: &[Keys::Cmd('\\')],
+            },
+            Binding {
+                command: Command::Stack,
+                description: "Toggle stacked sessions",
+                keys: &[Keys::ShiftCmd('\\')],
+            },
+            Binding {
+                command: Command::NextPane,
+                description: "Focus the other session",
+                keys: &[Keys::ShiftCmd('j')],
             },
             Binding {
                 command: Command::Snooze,
@@ -290,6 +308,9 @@ pub fn works_anywhere(command: Command) -> bool {
     matches!(
         command,
         Command::New
+            | Command::Split
+            | Command::Stack
+            | Command::NextPane
             | Command::Permissions
             | Command::Providers
             | Command::Stash
@@ -323,6 +344,17 @@ pub fn run(s: &mut App, command: Command, tx: &mut Tx) -> bool {
             }
         }
         Command::Models => return s.open_models(),
+        Command::Split | Command::Stack | Command::NextPane => {
+            if s.dialog.is_some() || s.palette.is_some() || s.label_picker.is_some() {
+                return false;
+            }
+            tx.blur();
+            if command == Command::NextPane {
+                s.focus_other();
+            } else {
+                s.toggle_split(command == Command::Stack);
+            }
+        }
         Command::Compose => {
             let Some(key) = s.selected.as_ref() else {
                 return false;

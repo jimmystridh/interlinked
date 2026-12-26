@@ -17,8 +17,8 @@ pub const COLUMN_WIDTH: f32 = 760.0;
 const OUTPUT_LINES: usize = 60;
 const DIFF_LINES: usize = 400;
 
-pub fn view(s: &App, k: &'static Kit) -> El {
-    let Some(open) = &s.open else {
+pub fn view(s: &App, k: &'static Kit, second: bool) -> El {
+    let Some(open) = s.pane(second) else {
         return empty(
             k,
             if s.catalog.is_loaded() {
@@ -50,7 +50,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         .scroll(ScrollSpec { stick_bottom: true })
         .child(
             col()
-                .key("transcript-rows")
+                .key(format!("transcript-rows/{}", open.key.row_key()))
                 .w_full()
                 .pt(24.0)
                 .pb(18.0)
@@ -61,14 +61,13 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 .virtual_rows(
                     rows,
                     64.0,
-                    |s: &App, i| {
-                        s.open
-                            .as_ref()
+                    move |s: &App, i| {
+                        s.pane(second)
                             .and_then(|open| open.blocks.get(i))
                             .map(|block| block.key.as_str().into())
                             .unwrap_or_else(|| "turn-preview".into())
                     },
-                    move |s: &App, i| block_row(s, i, k),
+                    move |s: &App, i| block_row(s, i, k, second),
                 ),
         )
 }
@@ -86,8 +85,10 @@ fn empty(k: &Kit, message: &str) -> El {
         )
 }
 
-fn block_row(s: &App, i: usize, k: &'static Kit) -> El {
-    let Some(open) = &s.open else { return el() };
+fn block_row(s: &App, i: usize, k: &'static Kit, second: bool) -> El {
+    let Some(open) = s.pane(second) else {
+        return el();
+    };
     if i == open.blocks.len() {
         return super::composer::preview(s, open, k);
     }
@@ -95,9 +96,10 @@ fn block_row(s: &App, i: usize, k: &'static Kit) -> El {
         return el();
     };
     let expanded = open.is_expanded(block);
-    let found = s.current_find_match() == Some(block.key.as_str());
+    let found = second == s.split.second && s.current_find_match() == Some(block.key.as_str());
     let child_version = child_version(open, transcript, block);
     let version = (
+        open.key.row_key(),
         block.revision,
         expanded,
         found,
@@ -256,6 +258,7 @@ impl Ctx<'_> {
 
     fn disclosure(&self, key: &str, expanded: bool, lead: El, label: El) -> El {
         let k = self.k;
+        let session = self.open.key.clone();
         let toggle = self.toggle_key(key);
         let chevron = icon(&icons::CHEVRON_RIGHT, 12.0)
             .color(k.c.icon_faint)
@@ -271,7 +274,10 @@ impl Ctx<'_> {
             .hover_fill(k.c.surface_hover)
             .role("button")
             .expanded(expanded)
-            .on_press(move |s: &mut App| s.toggle_block(&toggle))
+            .on_press(move |s: &mut App| {
+                s.select(session.clone());
+                s.toggle_block(&toggle)
+            })
             .child(lead)
             .child(label.shrink())
             .child(chevron)
@@ -482,8 +488,12 @@ impl Ctx<'_> {
         };
         let toggle = self.toggle_key(&block.key);
         let header = self.disclosure(&block.key, expanded, lead, label);
+        let session = self.open.key.clone();
         let header = if self.depth == 0 {
-            header.on_press(move |s: &mut App| s.toggle_child(&toggle, turn, index))
+            header.on_press(move |s: &mut App| {
+                s.select(session.clone());
+                s.toggle_child(&toggle, turn, index)
+            })
         } else {
             header
         };

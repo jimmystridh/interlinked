@@ -80,6 +80,7 @@ pub enum Message {
         error: String,
     },
     Child {
+        generation: u64,
         call: String,
         transcript: Result<Arc<Transcript>, String>,
     },
@@ -206,7 +207,7 @@ pub struct Workers {
     waker: Arc<OnceLock<Waker>>,
     catalog: Sender<CatalogEvent>,
     _watcher: Option<notify::RecommendedWatcher>,
-    tail_generation: Arc<AtomicU64>,
+    tail_generation: [Arc<AtomicU64>; 2],
     search: Option<Sender<SearchRequest>>,
     blockers: Option<Sender<(SessionKey, ConversationMeta)>>,
     rebuild: Option<Sender<()>>,
@@ -214,6 +215,13 @@ pub struct Workers {
     semantic: Option<Arc<SemanticWorker>>,
     /// Whether an open Session keeps following appends after its first read.
     pub follow: bool,
+}
+
+impl Drop for Workers {
+    fn drop(&mut self) {
+        self.close(false);
+        self.close(true);
+    }
 }
 
 fn combined(
@@ -252,7 +260,7 @@ impl Workers {
             } else {
                 None
             },
-            tail_generation: Arc::new(AtomicU64::new(0)),
+            tail_generation: std::array::from_fn(|i| Arc::new(AtomicU64::new(i as u64))),
             search: None,
             blockers: None,
             rebuild: None,
@@ -530,15 +538,15 @@ impl Workers {
         }
     }
 
-    /// Follows `locator` until another Session is opened. Returns the
-    /// generation its messages carry.
+    /// Each pane owns a disjoint sequence of generations, even across focus changes.
     pub fn open(
         &self,
+        companion: bool,
         locator: SessionLocator,
         peer: Option<(crate::handoff::Pair, SessionLocator)>,
     ) -> u64 {
-        let generation = self.tail_generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let current = self.tail_generation.clone();
+        let current = self.tail_generation[usize::from(companion)].clone();
+        let generation = current.fetch_add(2, Ordering::SeqCst) + 2;
         let history = self.history.clone();
         let outbox = self.outbox();
         let follow = self.follow;
@@ -613,11 +621,15 @@ impl Workers {
         generation
     }
 
-    pub fn close(&self) {
-        self.tail_generation.fetch_add(1, Ordering::SeqCst);
+    pub fn swap_tails(&mut self) {
+        self.tail_generation.swap(0, 1);
     }
 
-    pub fn load_child(&self, call: String, locator: SessionLocator) {
+    pub fn close(&self, companion: bool) {
+        self.tail_generation[usize::from(companion)].fetch_add(2, Ordering::SeqCst);
+    }
+
+    pub fn load_child(&self, generation: u64, call: String, locator: SessionLocator) {
         let history = self.history.clone();
         let outbox = self.outbox();
         thread::spawn(move || {
@@ -625,7 +637,11 @@ impl Workers {
                 .get_transcript_for(&locator)
                 .map(Arc::new)
                 .map_err(|error| error.to_string());
-            outbox.send(Message::Child { call, transcript });
+            outbox.send(Message::Child {
+                generation,
+                call,
+                transcript,
+            });
         });
     }
 

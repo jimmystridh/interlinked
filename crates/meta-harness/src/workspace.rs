@@ -523,6 +523,10 @@ impl App {
             }
             self.work.set(&native, Some(r));
             self.work.set(&key, None);
+            if let Some(other) = self.split.other.as_mut().filter(|o| o.key == key) {
+                other.key = native.clone();
+                other.transcript = None;
+            }
             if self.selected.as_ref() == Some(&key) {
                 self.selected = None;
                 self.open = None;

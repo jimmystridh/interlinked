@@ -77,6 +77,15 @@ pub enum ChildState {
     Failed(String),
 }
 
+#[derive(Default)]
+pub struct Split {
+    pub other: Option<OpenSession>,
+    pub second: bool,
+    pub stacked: bool,
+    pub offset: f32,
+    pub extent: f32,
+}
+
 pub struct OpenSession {
     peer: Option<(crate::handoff::Pair, agent_history_lib::SessionLocator)>,
     pub key: SessionKey,
@@ -216,6 +225,7 @@ pub struct App {
 
     pub selected: Option<SessionKey>,
     pub open: Option<OpenSession>,
+    pub split: Split,
     pub palette: Option<Palette>,
     pub find: Option<Find>,
     pub dialog: Option<Dialog>,
@@ -341,6 +351,7 @@ impl App {
             items: Vec::new(),
             selected: None,
             open: None,
+            split: Split::default(),
             palette: None,
             find: None,
             dialog: None,
@@ -551,11 +562,7 @@ impl App {
                 transcript,
                 change,
             } => {
-                let Some(open) = self
-                    .open
-                    .as_mut()
-                    .filter(|open| open.generation == generation)
-                else {
+                let Some(open) = self.pane_generation(generation) else {
                     return false;
                 };
                 if change == TailChange::Unchanged {
@@ -568,11 +575,7 @@ impl App {
                 true
             }
             Message::TranscriptFailed { generation, error } => {
-                match self
-                    .open
-                    .as_mut()
-                    .filter(|open| open.generation == generation)
-                {
+                match self.pane_generation(generation) {
                     Some(open) => {
                         open.error = Some(error);
                         true
@@ -580,8 +583,12 @@ impl App {
                     None => false,
                 }
             }
-            Message::Child { call, transcript } => {
-                let Some(open) = &mut self.open else {
+            Message::Child {
+                generation,
+                call,
+                transcript,
+            } => {
+                let Some(open) = self.pane_generation(generation) else {
                     return false;
                 };
                 let state = match transcript {
@@ -652,23 +659,119 @@ impl App {
         Some((pair.clone(), peer.meta.locator()))
     }
 
-    pub fn follow_pair(&mut self) {
-        let Some(key) = &self.selected else {
+    fn pane_generation(&mut self, generation: u64) -> Option<&mut OpenSession> {
+        self.open
+            .iter_mut()
+            .chain(&mut self.split.other)
+            .find(|o| o.generation == generation)
+    }
+
+    pub fn pane(&self, second: bool) -> Option<&OpenSession> {
+        if self.split.second == second {
+            self.open.as_ref()
+        } else {
+            self.split.other.as_ref()
+        }
+    }
+
+    fn blur_composer(&mut self) {
+        if let Some(c) = self
+            .selected
+            .as_ref()
+            .and_then(|k| self.composers.get_mut(k))
+        {
+            c.draft.focused = false;
+        }
+    }
+
+    pub fn focus_other(&mut self) {
+        if self.split.other.is_none() {
+            return;
+        }
+        self.blur_composer();
+        self.workers.swap_tails();
+        std::mem::swap(&mut self.open, &mut self.split.other);
+        self.selected = self.open.as_ref().map(|o| o.key.clone());
+        self.split.second = !self.split.second;
+        self.find = None;
+        self.models.picker = None;
+        self.panel = None;
+    }
+
+    pub fn close_split(&mut self) {
+        self.workers.close(true);
+        self.split = Split::default();
+    }
+
+    pub fn toggle_split(&mut self, stacked: bool) {
+        if self.split.other.is_some() {
+            if self.split.stacked == stacked {
+                self.close_split();
+            } else {
+                self.split.stacked = stacked;
+                self.split.offset = 0.;
+            }
+            return;
+        }
+        let Some(current) = &self.selected else {
             return;
         };
-        let peer = self.paired_locator(key);
-        if let Some(open) = &mut self.open {
-            if peer != open.peer {
-                open.generation = self.workers.open(open.meta.locator(), peer.clone());
-                open.peer = peer;
+        let next = Catalog::neighbour(self.items(), Some(current), true)
+            .filter(|k| k != current)
+            .or_else(|| Catalog::neighbour(self.items(), Some(current), false))
+            .filter(|k| k != current);
+        let Some(next) = next else {
+            self.toast("Open another session to split the view", None, false);
+            return;
+        };
+        self.blur_composer();
+        self.split.other = self.open.take();
+        self.workers.swap_tails();
+        self.split.stacked = stacked;
+        self.split.second = true;
+        self.select(next);
+    }
+
+    pub fn follow_pair(&mut self) {
+        for companion in [false, true] {
+            let Some(open) = self.pane(self.split.second ^ companion) else {
+                continue;
+            };
+            let peer = self.paired_locator(&open.key);
+            if peer != open.peer
+                || (open.generation == 0
+                    && !self.work.local(&open.key)
+                    && open.transcript.is_none())
+            {
+                let generation = self
+                    .workers
+                    .open(companion, open.meta.locator(), peer.clone());
+                let slot = if companion {
+                    &mut self.split.other
+                } else {
+                    &mut self.open
+                };
+                if let Some(open) = slot {
+                    open.generation = generation;
+                    open.peer = peer;
+                }
             }
         }
     }
 
     fn refresh_open_meta(&mut self) {
-        let Some(open) = &mut self.open else { return };
-        if let Some(entry) = self.catalog.get(&open.key) {
-            open.meta = entry.meta.clone();
+        if self
+            .split
+            .other
+            .as_ref()
+            .is_some_and(|o| self.catalog.get(&o.key).is_none())
+        {
+            self.close_split();
+        }
+        for open in self.open.iter_mut().chain(&mut self.split.other) {
+            if let Some(entry) = self.catalog.get(&open.key) {
+                open.meta = entry.meta.clone();
+            }
         }
     }
 
@@ -687,6 +790,14 @@ impl App {
     }
 
     pub fn rebuild_items(&mut self) {
+        if self
+            .split
+            .other
+            .as_ref()
+            .is_some_and(|o| self.scope == SessionScope::Live && !self.snoozes.visible(&o.key))
+        {
+            self.close_split();
+        }
         self.remote.notify(false);
         let (harness, labels, filter) = (self.filter, &self.labels, &self.label_filter);
         let keep = |entry: &Entry| {
@@ -727,6 +838,11 @@ impl App {
     /// The selected Session left the list (archived, restored or deleted,
     /// here or elsewhere): open the row that took its place, or nothing.
     pub(crate) fn select_in_place_of_gone(&mut self, position: Option<usize>) {
+        if self.split.other.is_some() {
+            self.focus_other();
+            self.close_split();
+            return;
+        }
         let keys: Vec<SessionKey> = self.session_keys().cloned().collect();
         let replacement = position
             .and_then(|at| keys.get(at.min(keys.len().saturating_sub(1))))
@@ -737,7 +853,7 @@ impl App {
             None => {
                 self.selected = None;
                 self.open = None;
-                self.workers.close();
+                self.workers.close(false);
             }
         }
     }
@@ -808,7 +924,8 @@ impl App {
         self.items.clear();
         self.selected = None;
         self.open = None;
-        self.workers.close();
+        self.workers.close(false);
+        self.close_split();
         self.workers.refresh_catalog(scope);
     }
 
@@ -835,6 +952,10 @@ impl App {
     }
 
     pub fn select(&mut self, key: SessionKey) {
+        if self.split.other.as_ref().is_some_and(|o| o.key == key) {
+            self.focus_other();
+            return;
+        }
         if self.selected.as_ref() == Some(&key) && self.open.is_some() {
             return;
         }
@@ -844,22 +965,16 @@ impl App {
             return;
         };
         let meta = entry.meta.clone();
-        if let Some(previous) = self
-            .selected
-            .as_ref()
-            .and_then(|k| self.composers.get_mut(k))
-        {
-            previous.draft.focused = false;
-        }
+        self.blur_composer();
         self.ensure_composer(&key);
         self.check_blocker(&key);
         let peer = self.paired_locator(&key);
         let local = self.work.local(&key);
         let generation = if local {
-            self.workers.close();
+            self.workers.close(false);
             0
         } else {
-            self.workers.open(meta.locator(), peer.clone())
+            self.workers.open(false, meta.locator(), peer.clone())
         };
         self.find = None;
         self.open = Some(OpenSession {
@@ -925,7 +1040,8 @@ impl App {
         match history.child_locator(parent, child) {
             Some(locator) => {
                 open.children.insert(call.key.clone(), ChildState::Loading);
-                self.workers.load_child(call.key.clone(), locator);
+                self.workers
+                    .load_child(open.generation, call.key.clone(), locator);
             }
             None => {
                 open.children.insert(
@@ -1441,5 +1557,62 @@ fn order_for(mode: SidebarMode, recent_order: RecentOrder) -> RecentOrder {
     match mode {
         SidebarMode::ByDate => recent_order,
         SidebarMode::ByProject => RecentOrder::Updated,
+    }
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+    #[test]
+    fn snoozing_one_pane_keeps_the_other_and_changing_lists_closes_the_split() {
+        let mut s = crate::demo_app(false);
+        crate::scenes::open(&mut s, "Retry billing client");
+        let first = s.selected.clone().unwrap();
+        s.toggle_split(false);
+        crate::scenes::open(&mut s, "Fix flaky webhook");
+        let other = s.selected.clone().unwrap();
+        s.set_snooze(&first, Some(s.now_ms() + 1000));
+        assert!(s.split.other.is_none());
+        assert_eq!(s.selected, Some(other));
+        s.toggle_split(false);
+        s.toggle_snoozed();
+        assert_eq!(s.selected, Some(first));
+        assert!(s.split.other.is_none());
+    }
+    #[test]
+    fn both_panes_keep_drafts_and_only_accept_their_own_tail() {
+        let mut s = crate::demo_app(false);
+        crate::scenes::open(&mut s, "Retry billing client");
+        let first = s.selected.clone().unwrap();
+        s.composers.get_mut(&first).unwrap().draft.text = "unsent".into();
+        s.toggle_split(false);
+        crate::scenes::open(&mut s, "Fix flaky webhook");
+        let other = s.selected.clone().unwrap();
+        let generation = s.open.as_ref().unwrap().generation;
+        assert_ne!(s.split.other.as_ref().unwrap().generation, generation);
+        s.select(first.clone());
+        assert_eq!(s.composers[&first].draft.text, "unsent");
+        assert!(s.apply(Message::TranscriptFailed {
+            generation,
+            error: "peer".into()
+        }));
+        assert!(s.open.as_ref().unwrap().error.is_none());
+        assert_eq!(
+            s.split.other.as_ref().unwrap().error.as_deref(),
+            Some("peer")
+        );
+        assert_eq!(s.pane(true).unwrap().key, other);
+        s.toggle_split(true);
+        assert!(s.split.stacked);
+        s.toggle_split(true);
+        assert!(!s.apply(Message::TranscriptFailed {
+            generation,
+            error: "late".into()
+        }));
+        assert!(s.split.other.is_none());
+        assert_eq!(s.selected, Some(first));
+        s.toggle_split(true);
+        s.set_scope(SessionScope::Archive);
+        assert!(s.split.other.is_none());
     }
 }
