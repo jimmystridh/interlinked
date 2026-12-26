@@ -521,6 +521,10 @@ impl App {
                 c.record.start = None;
                 self.composers.insert(native.clone(), c);
             }
+            #[cfg(target_os = "macos")]
+            for tab in self.terminals.tabs.iter_mut().filter(|t| t.session == key) {
+                tab.session = native.clone();
+            }
             self.work.set(&native, Some(r));
             self.work.set(&key, None);
             if let Some(other) = self.split.other.as_mut().filter(|o| o.key == key) {

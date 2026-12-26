@@ -9,6 +9,8 @@ mod overlays;
 mod panels;
 pub mod sidebar;
 mod split;
+#[cfg(target_os = "macos")]
+mod terminal;
 pub mod transcript;
 
 use agent_history_lib::{Harness, TokenUsage};
@@ -30,6 +32,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(overlays::find_bar(s, k))
         .child(split::view(s, k))
         .child(composer::view(s, k));
+    #[cfg(target_os = "macos")]
+    let main = main
+        .on_layout(|s: &mut App, [_, _, _, h]| s.terminals.max_height = (h * 0.55).max(100.))
+        .children(terminal::drawer(s, k));
     let main = main.child(footer(s, k));
     let shell = SplitView::new(main)
         .sidebar(
@@ -66,7 +72,12 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
 
 fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
     let Some(entry) = s.selected_entry() else {
-        return Toolbar::new().title("Meta Harness");
+        let toolbar = Toolbar::new().title("Meta Harness");
+        #[cfg(target_os = "macos")]
+        if !s.terminals.tabs.is_empty() {
+            return toolbar.trailing(terminal::toggle(k));
+        }
+        return toolbar;
     };
     let title = row()
         .key("breadcrumb")
@@ -154,6 +165,8 @@ fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
         .center_y()
         .child(badge)
         .child(split::toggle(s, k));
+    #[cfg(target_os = "macos")]
+    let tools = tools.child(terminal::toggle(k));
     Toolbar::new()
         .leading(title)
         .trailing(tools.children(snooze).child(menu))

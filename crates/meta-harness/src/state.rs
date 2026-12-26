@@ -226,6 +226,8 @@ pub struct App {
     pub selected: Option<SessionKey>,
     pub open: Option<OpenSession>,
     pub split: Split,
+    #[cfg(target_os = "macos")]
+    pub terminals: crate::terminal::Terminals,
     pub palette: Option<Palette>,
     pub find: Option<Find>,
     pub dialog: Option<Dialog>,
@@ -352,6 +354,8 @@ impl App {
             selected: None,
             open: None,
             split: Split::default(),
+            #[cfg(target_os = "macos")]
+            terminals: Default::default(),
             palette: None,
             find: None,
             dialog: None,
@@ -451,6 +455,10 @@ impl App {
     /// Applies everything the workers sent. Returns whether state changed.
     pub fn drain(&mut self) -> bool {
         let mut changed = false;
+        #[cfg(target_os = "macos")]
+        {
+            changed |= self.terminals.drain();
+        }
         while let Ok(message) = self.workers.inbox.try_recv() {
             let detail_only = matches!(
                 &message,
@@ -674,7 +682,7 @@ impl App {
         }
     }
 
-    fn blur_composer(&mut self) {
+    pub(crate) fn blur_composer(&mut self) {
         if let Some(c) = self
             .selected
             .as_ref()
@@ -692,6 +700,10 @@ impl App {
         self.workers.swap_tails();
         std::mem::swap(&mut self.open, &mut self.split.other);
         self.selected = self.open.as_ref().map(|o| o.key.clone());
+        #[cfg(target_os = "macos")]
+        if let Some(key) = &self.selected {
+            self.terminals.follow(key);
+        }
         self.split.second = !self.split.second;
         self.find = None;
         self.models.picker = None;
@@ -854,6 +866,10 @@ impl App {
                 self.selected = None;
                 self.open = None;
                 self.workers.close(false);
+                #[cfg(target_os = "macos")]
+                {
+                    self.terminals.visible = None;
+                }
             }
         }
     }
@@ -926,6 +942,10 @@ impl App {
         self.open = None;
         self.workers.close(false);
         self.close_split();
+        #[cfg(target_os = "macos")]
+        {
+            self.terminals.visible = None;
+        }
         self.workers.refresh_catalog(scope);
     }
 
@@ -988,6 +1008,8 @@ impl App {
             toggled: HashSet::new(),
             children: HashMap::new(),
         });
+        #[cfg(target_os = "macos")]
+        self.terminals.follow(&key);
         self.selected = Some(key);
     }
 

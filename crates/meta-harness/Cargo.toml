@@ -43,6 +43,10 @@ tempfile = "3.12"
 [target.'cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_env = "gnu", any(target_arch = "x86_64", target_arch = "aarch64"))))'.dependencies]
 agent-history-lib = { path = "../agent-history-lib", features = ["semantic"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+ghostty-vt = { version = "=0.9.0", default-features = false }
+portable-pty = "0.9"
+
 [dependencies.similar]
 version = "2.4"
 

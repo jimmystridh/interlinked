@@ -127,6 +127,7 @@ mod scenes_match_their_goldens {
     scene!(steps, "steps");
     scene!(subagent, "subagent");
     scene!(mcp, "mcp");
+    scene!(terminal, "terminal");
     scene!(split, "split");
     scene!(codex, "codex");
     scene!(follow_up, "follow-up");

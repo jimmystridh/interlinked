@@ -21,6 +21,7 @@ pub enum Command {
     Settings,
     Shortcuts,
     Archive,
+    Terminal,
     Split,
     Stack,
     NextPane,
@@ -88,6 +89,11 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
                 command: Command::Compose,
                 description: "Write a follow-up",
                 keys: &[Keys::Return],
+            },
+            Binding {
+                command: Command::Terminal,
+                description: "Toggle integrated terminal",
+                keys: &[Keys::Cmd('j')],
             },
             Binding {
                 command: Command::Split,
@@ -308,6 +314,7 @@ pub fn works_anywhere(command: Command) -> bool {
     matches!(
         command,
         Command::New
+            | Command::Terminal
             | Command::Split
             | Command::Stack
             | Command::NextPane
@@ -344,6 +351,15 @@ pub fn run(s: &mut App, command: Command, tx: &mut Tx) -> bool {
             }
         }
         Command::Models => return s.open_models(),
+        Command::Terminal => {
+            if s.dialog.is_some() || s.palette.is_some() || s.label_picker.is_some() {
+                return false;
+            }
+            #[cfg(target_os = "macos")]
+            s.toggle_terminal(tx);
+            #[cfg(not(target_os = "macos"))]
+            s.toast("The integrated terminal requires macOS", None, false);
+        }
         Command::Split | Command::Stack | Command::NextPane => {
             if s.dialog.is_some() || s.palette.is_some() || s.label_picker.is_some() {
                 return false;

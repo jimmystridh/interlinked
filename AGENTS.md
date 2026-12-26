@@ -63,6 +63,7 @@ crates/meta-harness/src/
   snooze.rs        Persistent wake times and the Snoozed view
   blocks.rs     Transcript → rendered blocks with Step groups
   actions.rs    The Session actions menu and what each item does
+  terminal.rs terminal/shell.rs view/terminal.rs   libghostty-vt, PTY workers and terminal drawer
   view/split.rs    Resizable Session panes backed by independent live tails
   shortcuts.rs  The one keyboard-shortcut table (keys, menu hints, tooltips, ? sheet)
   labeling.rs semantic.rs links.rs scenes.rs view/

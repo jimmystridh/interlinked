@@ -21,6 +21,8 @@ mod semantic;
 mod shortcuts;
 mod snooze;
 mod state;
+#[cfg(target_os = "macos")]
+mod terminal;
 mod view;
 mod workers;
 mod workspace;

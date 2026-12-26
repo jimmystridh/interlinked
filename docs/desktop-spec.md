@@ -53,6 +53,17 @@ Decisions from the design interview that are not recorded as ADRs. Terms are def
   - Single letters, matching the TUI: A archive or restore, U undo, S or * star, L or # labels, R resume, C copy resume command, N rename, P move to directory, T copy to, E export, . all actions, / search, ⇧A archived or live, ? the sheet. ↑/↓ and j/k move in the sidebar.
   - Only search, find and Settings work while typing in a field or with a dialog open; every other key leaves text fields alone, so ⌘⌫ in the rename field edits text.
 
+### Integrated terminal
+
+On macOS, ⌘J opens a resizable terminal drawer beneath the composer.
+Each tab owns a PTY and a libghostty-vt instance. The shell starts in
+the selected Working directory. Hiding a tab preserves the process and
+scrollback. Closing it ends the shell. Tabs follow their Session when a
+local draft acquires a native ID. Switching profiles requires closing
+active shells. Terminal output and keystrokes stay out of the Transcript
+and the remote protocol. The offline demo feeds example bytes to the
+emulator without launching a shell.
+
 ### Split views
 
 A split keeps two distinct Sessions in side-by-side or stacked panes. Drag

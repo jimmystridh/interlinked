@@ -33,6 +33,13 @@ pub const SCENES: &[Scene] = &[
             Ok(())
         });
     }),
+    #[cfg(target_os = "macos")]
+    ("terminal", |s| {
+        open(s, "Fix flaky webhook");
+        if s.demo.is_some() {
+            s.new_terminal().expect("demo terminal");
+        }
+    }),
     ("split", |s| {
         open(s, "Retry billing client");
         s.toggle_split(false);

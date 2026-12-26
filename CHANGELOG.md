@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Meta Harness
 
+- Open a libghostty-vt terminal in the session folder with ⌘J on macOS.
 - Follow two sessions in resizable panes and move the composer between them.
 - Manage stdio and HTTP MCP servers by profile, folder and harness in Settings.
 - Pair the App Store T3 Code client over Tailscale to read, continue and stop

@@ -18,8 +18,9 @@ the other agent without leaving the session.
 
 ## Run
 
-Use stable Rust on macOS. Install and sign in to the CLI for each agent you
-use. Open the project in a terminal and run either command.
+Use stable Rust on macOS. The first build downloads the pinned
+libghostty-vt framework and verifies its checksum. Install and sign in
+to the CLI for each agent you use. Open the project in a terminal and run either command.
 
 ```sh
 cargo run -- --demo     # Temporary sessions and an offline example reply
@@ -83,6 +84,19 @@ ordinary Claude Code sessions listed in the Claude desktop app. Cowork,
 Droid, OpenCode and Antigravity keep their existing browsing and supported
 actions. **R** still opens a supported session in a terminal. **T** copies
 a conversation to a different harness with a new ID.
+
+## Use the integrated terminal
+
+Press **⌘J** or click the terminal icon to start a login shell in the
+selected session's working directory. Use **+** for another shell, **Next**
+to cycle through open tabs, and the top edge to resize. **Hide** keeps the
+shell running. **×** ends the shell. Close running tabs before changing
+profiles. Scroll with the trackpad and use **⌘V** to paste. The terminal asks
+before pasting multiple lines or control characters.
+
+Shell commands run as your Mac user, independently of agent permissions.
+The terminal is local to the Mac. The demo shows sample output only.
+**⌘R** still resumes a session in the configured external terminal.
 
 ## Work in two sessions
 

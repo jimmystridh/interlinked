@@ -51,3 +51,10 @@ pub static STACK: Icon = Icon {
     view: 16.0,
     body: r#"<rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor"/><path d="M2 8H14" stroke="currentColor"/>"#,
 };
+
+#[cfg(target_os = "macos")]
+pub static TERMINAL: Icon = Icon {
+    name: "meta-terminal",
+    view: 16.0,
+    body: r#"<rect x="1.5" y="2.5" width="13" height="11" rx="2" stroke="currentColor"/><path d="M4.5 6L6.5 8L4.5 10M8 10H11" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
+};

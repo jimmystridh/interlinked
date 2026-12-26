@@ -177,6 +177,10 @@ impl App {
         if self.composers.values().any(|c| c.running()) {
             bail!("Wait for running turns or stop them before switching.");
         }
+        #[cfg(target_os = "macos")]
+        if self.terminals.tabs.iter().any(|t| t.status.is_none()) {
+            bail!("Close running terminal tabs before switching profiles.");
+        }
         if !id.is_empty() && !self.providers.saved().iter().any(|p| p.id == id) {
             bail!("Unknown profile.");
         }
