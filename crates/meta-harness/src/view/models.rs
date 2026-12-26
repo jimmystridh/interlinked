@@ -373,7 +373,8 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
     let destination = selected
         .map(|m| m.id.harness)
         .or_else(|| s.models.custom_candidate().map(|id| id.harness));
-    let switching = destination.is_some_and(|h| h != s.pairs.active(&p.key));
+    let switching =
+        !s.work.local(&p.key) && destination.is_some_and(|h| h != s.pairs.active(&p.key));
     let hint = if switching {
         format!(
             "Your next send shares conversation context with {}.",
@@ -413,6 +414,17 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                 .py(9.)
                 .gap(10.)
                 .child(search)
+                .child(
+                    Button::new("Manage")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut App| {
+                            if let Some(p) = s.models.picker.take() {
+                                s.panel = Some(crate::workspace::Panel::Manage(p.selected.harness));
+                            }
+                        })
+                        .build(k)
+                        .key("manage-models"),
+                )
                 .child(refresh),
         )
         .child(body)

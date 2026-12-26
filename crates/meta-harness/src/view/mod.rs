@@ -6,6 +6,7 @@ mod glyphs;
 pub mod labels;
 mod models;
 mod overlays;
+mod panels;
 pub mod sidebar;
 pub mod transcript;
 
@@ -54,10 +55,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     overlays::palette(s, k, &mut layer);
     overlays::dialog(s, k, &mut layer);
     labels::picker(s, k, &mut layer);
+    models::view(s, k, &mut layer);
+    panels::view(s, k, &mut layer);
     if s.models.picker.is_none() {
         overlays::toasts(s, k, &mut layer);
     }
-    models::view(s, k, &mut layer);
     rune_kit::root(shell, layer)
 }
 

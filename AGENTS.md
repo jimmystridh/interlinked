@@ -52,7 +52,10 @@ crates/meta-harness/src/
   workers.rs    Background threads and the Message channel back to the UI
   catalog.rs    Sidebar ordering and grouping (Projects / Recent / Starred)
   conversation.rs  Drafts, turn routing, pending replies, stop and approvals
-  models.rs        Model discovery state, favorites, choices and picker actions
+  compose.rs       Attachments, mentions, commands, skills and steering
+  workspace.rs     Drafts, saved queues, new and related Sessions
+  providers.rs     Account profiles, CLI homes, health and limits
+  models.rs        Model discovery state, favorites, defaults and picker actions
   handoff.rs       Logical Sessions, context transfer and merged transcripts
   runner.rs        Codex app-server and Claude Code streaming SDK workers
   snooze.rs        Persistent wake times and the Snoozed view
@@ -123,7 +126,7 @@ Quit the running app first (`pkill -f "Meta Harness.app/Contents/MacOS"`). The b
 - **The UI thread never does I/O that can take long.** Listing, blocker checks (is the Session open elsewhere?), search, embedding and actions run in `workers.rs` threads and report back as `Message`s.
 - **Live tail must not flicker** (see the spec's "Live tail" rules): keep Part keys stable, and append rather than rebuild.
 - **Meta Harness files:**
-  - Data lives in `~/.local/share/meta-harness/`: `search.sqlite`, `semantic.sqlite`, `models/`, `stars.json`, `labels.json` and `backups/`.
+  - Data lives in `~/.local/share/meta-harness/`: `search.sqlite`, `semantic.sqlite`, `models/`, `stars.json`, `labels.json`, `workspace/`, `profiles/` and `backups/`.
   - Settings live in `~/.config/meta-harness/config.json`, with the desktop app's view state under `"desktop"`.
   - Write both by re-reading, merging and replacing atomically: the TUI, `ah` and the app may run at once.
 
@@ -139,9 +142,10 @@ Quit the running app first (`pkill -f "Meta Harness.app/Contents/MacOS"`). The b
 
 Use the local process fixtures for both SDKs. Tests must not contact a real agent account.
 Keep the session ID, harness and working directory together. New turns resume the
-existing session. Only an explicit first send to the other Harness may start a
-new Session. A model change within a Harness always uses the same ID. No code
-path may fall back to starting a fresh session on failure.
+existing session. A first send from an explicit new draft, fork, side chat,
+delegated task or first switch to another Harness may create a Session.
+Changing models within a Harness keeps its ID. Never start a replacement
+session automatically when a resume, fork or context transfer fails.
 Do not use the Codex SDK default approval callback.
 
 ## Git

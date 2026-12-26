@@ -79,6 +79,10 @@ struct Preferences {
     favorites: HashSet<ModelId>,
     custom: Vec<ModelId>,
     recent: Vec<Choice>,
+    names: Vec<(ModelId, String)>,
+    order: Vec<ModelId>,
+    hidden: HashSet<ModelId>,
+    projects: HashMap<String, Choice>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -232,7 +236,38 @@ impl Models {
         self.preferences.custom.contains(id)
     }
 
+    pub fn default_choice(&self, cwd: &str) -> Option<Choice> {
+        self.preferences
+            .projects
+            .get(cwd)
+            .or_else(|| {
+                self.preferences
+                    .projects
+                    .iter()
+                    .filter(|(root, _)| std::path::Path::new(cwd).starts_with(root))
+                    .max_by_key(|(root, _)| root.len())
+                    .map(|(_, choice)| choice)
+            })
+            .or_else(|| self.preferences.recent.iter().find(|c| !self.hidden(&c.id)))
+            .cloned()
+    }
+    pub fn has_default(&self, cwd: &str) -> bool {
+        self.preferences.projects.contains_key(cwd)
+    }
+    pub fn hidden(&self, id: &ModelId) -> bool {
+        self.preferences.hidden.contains(id)
+    }
+    fn alias(&self, id: &ModelId) -> Option<String> {
+        self.preferences
+            .names
+            .iter()
+            .find(|(k, _)| k == id)
+            .map(|(_, name)| name.clone())
+    }
     pub fn title(&self, id: &ModelId) -> String {
+        if let Some(name) = self.alias(id) {
+            return name;
+        }
         self.data
             .get(&id.harness)
             .and_then(|list| list.iter().find(|m| &m.id == id))
@@ -249,14 +284,18 @@ impl Models {
     }
 
     pub fn rows(&self) -> Vec<Model> {
-        let Some(p) = &self.picker else {
-            return vec![];
-        };
-        let query = p.edit.text.trim().to_lowercase();
+        self.picker
+            .as_ref()
+            .map(|p| self.list(p.tab, &p.edit.text, p.legacy, false))
+            .unwrap_or_default()
+    }
+
+    pub fn list(&self, tab: Tab, search: &str, legacy: bool, all: bool) -> Vec<Model> {
+        let query = search.trim().to_lowercase();
         let mut rows = Vec::new();
         let mut seen = HashSet::new();
         for harness in PROVIDERS {
-            if matches!(p.tab, Tab::Provider(h) if h != harness) {
+            if matches!(tab, Tab::Provider(h) if h != harness) {
                 continue;
             }
             let provided = self.data.get(&harness).into_iter().flatten().cloned();
@@ -268,17 +307,24 @@ impl Models {
                 .filter(|id| id.harness == harness)
                 .cloned()
                 .map(Model::fallback);
-            for model in provided.chain(stored) {
+            for mut model in provided.chain(stored) {
+                if !all && self.hidden(&model.id) {
+                    continue;
+                }
+                if let Some(alias) = self.alias(&model.id) {
+                    model.detail = format!("{} · {}", model.title, model.detail);
+                    model.title = alias;
+                }
                 if !seen.insert(model.id.clone()) {
                     continue;
                 }
                 let favorite = self.favorite(&model.id);
-                if (p.tab == Tab::Favorites && !favorite)
+                if (tab == Tab::Favorites && !favorite)
                     || (model.legacy
-                        && !p.legacy
+                        && !legacy
                         && query.is_empty()
                         && !favorite
-                        && self.saved(&p.key, harness).is_none_or(|c| c.id != model.id))
+                        && self.picker.as_ref().is_none_or(|p| p.selected != model.id))
                 {
                     continue;
                 }
@@ -297,7 +343,12 @@ impl Models {
         }
         rows.sort_by_key(|model| {
             (
-                !self.favorite(&model.id),
+                !all && !self.favorite(&model.id),
+                self.preferences
+                    .order
+                    .iter()
+                    .position(|v| v == &model.id)
+                    .unwrap_or(usize::MAX),
                 self.preferences
                     .recent
                     .iter()
@@ -327,7 +378,7 @@ impl Models {
             harness,
             slug: slug.into(),
         };
-        (!self.rows().iter().any(|m| m.id == id)).then_some(id)
+        (!self.list(p.tab, "", true, true).iter().any(|m| m.id == id)).then_some(id)
     }
 
     pub fn highlight(&mut self, id: ModelId) {
@@ -424,8 +475,10 @@ impl App {
             }
             self.models.errors.remove(&harness);
             let outbox = self.workers.outbox();
+            let home = crate::providers::home(&self.roots, harness);
             thread::spawn(move || {
-                let result = crate::runner::list_models(harness).map_err(|e| format!("{e:#}"));
+                let result =
+                    crate::runner::list_models(harness, home).map_err(|e| format!("{e:#}"));
                 outbox.send(Message::Models { harness, result });
             });
         }
@@ -472,7 +525,70 @@ impl App {
         }
     }
 
+    pub fn project_folder<'a>(&'a self, cwd: &'a str) -> &'a str {
+        self.catalog
+            .entries()
+            .filter(|e| e.meta.path.as_deref() == Some(cwd) && !self.work.local(&e.key()))
+            .find_map(|e| e.project.path()?.to_str())
+            .unwrap_or(cwd)
+    }
+
+    pub fn project_default(&mut self, clear: bool) {
+        let Some(key) = self.selected.clone() else {
+            return;
+        };
+        let Some(path) = self.open.as_ref().and_then(|o| o.meta.path.as_deref()) else {
+            return;
+        };
+        let path = self.project_folder(path).to_owned();
+        if clear {
+            self.models.preferences.projects.remove(&path);
+        } else {
+            let choice = self.choice(&key);
+            self.models.preferences.projects.insert(path, choice);
+        }
+        self.save_models();
+    }
+    pub fn rename_model(&mut self, id: ModelId, name: &str) {
+        self.models.preferences.names.retain(|(m, _)| *m != id);
+        if !name.trim().is_empty() {
+            self.models
+                .preferences
+                .names
+                .push((id, name.trim().to_owned()));
+        }
+        self.save_models();
+    }
+    pub fn hide_model(&mut self, id: ModelId) {
+        if !self.models.preferences.hidden.remove(&id) {
+            self.models.preferences.hidden.insert(id);
+        }
+        self.save_models();
+    }
+    pub fn move_model(&mut self, id: &ModelId, delta: isize) {
+        let mut order: Vec<_> = self
+            .models
+            .list(Tab::Provider(id.harness), "", true, true)
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        if let Some(i) = order.iter().position(|m| m == id) {
+            let j = i.saturating_add_signed(delta).min(order.len() - 1);
+            order.swap(i, j);
+            self.models
+                .preferences
+                .order
+                .retain(|m| m.harness != id.harness);
+            self.models.preferences.order.extend(order);
+            self.save_models();
+        }
+    }
+
     pub fn remove_custom(&mut self, id: &ModelId) {
+        self.models.preferences.hidden.remove(id);
+        self.models.preferences.names.retain(|(m, _)| m != id);
+        self.models.preferences.order.retain(|m| m != id);
+        self.models.preferences.projects.retain(|_, c| &c.id != id);
         self.models.preferences.custom.retain(|i| i != id);
         self.models.preferences.favorites.remove(id);
         self.models.preferences.recent.retain(|c| &c.id != id);
@@ -521,6 +637,7 @@ impl App {
         recent.retain(|c| c.id != choice.id);
         recent.insert(0, choice);
         recent.truncate(12);
+        self.save_draft(&key);
         self.save_models();
     }
 }
@@ -634,6 +751,35 @@ mod tests {
         s.remove_custom(&choice.id);
         assert!(!s.models.rows().iter().any(|m| m.id == choice.id));
         assert!(s.pairs.pair(&key).is_none());
+    }
+
+    #[test]
+    fn model_preferences_apply_to_new_sessions_and_survive_reloading() {
+        let mut s = session();
+        let rows = s.models.list(Tab::Provider(Harness::Codex), "", true, true);
+        let id = rows[1].id.clone();
+        s.move_model(&id, -1);
+        s.rename_model(id.clone(), "Review");
+        s.open_models();
+        s.models.highlight(id.clone());
+        s.choose_model(false);
+        s.project_default(false);
+        s.hide_model(id.clone());
+        s.models = Models::load(&s.settings, true);
+        assert_eq!(
+            s.models.list(Tab::Provider(Harness::Codex), "", true, true)[0].id,
+            id
+        );
+        assert_eq!(s.models.title(&id), "Review");
+        assert!(!s
+            .models
+            .list(Tab::All, "", true, false)
+            .iter()
+            .any(|m| m.id == id));
+        s.hide_model(id.clone());
+        s.open_new();
+        s.start_new();
+        assert_eq!(s.choice(s.selected.as_ref().unwrap()).id, id);
     }
 
     #[test]

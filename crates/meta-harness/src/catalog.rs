@@ -215,8 +215,18 @@ impl Catalog {
         })
     }
 
-    /// Takes a new listing. Rows already shown keep their place; new ones go
-    /// after them until the next re-sort. Returns whether anything changed.
+    pub fn insert_local(&mut self, entry: Entry) {
+        let key = entry.key();
+        self.entries.insert(key.clone(), entry);
+        self.order.insert(0, key);
+        self.rerank();
+    }
+    pub fn remove_local(&mut self, key: &SessionKey) {
+        self.entries.remove(key);
+        self.order.retain(|k| k != key);
+        self.rerank();
+    }
+    /// Keeps existing rows in place until the next sort.
     pub fn merge(&mut self, fresh: Vec<Entry>) -> bool {
         let first_load = !self.loaded;
         self.loaded = true;

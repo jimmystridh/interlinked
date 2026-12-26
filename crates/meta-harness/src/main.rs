@@ -6,11 +6,13 @@
 mod actions;
 mod blocks;
 mod catalog;
+mod compose;
 mod conversation;
 mod handoff;
 mod labeling;
 mod links;
 mod models;
+mod providers;
 mod runner;
 mod scenes;
 mod semantic;
@@ -19,6 +21,7 @@ mod snooze;
 mod state;
 mod view;
 mod workers;
+mod workspace;
 
 use std::time::Duration;
 
@@ -91,6 +94,13 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let command = shortcuts::command_for(event);
+    if s.panel.is_some() {
+        if event.key == Key::Escape {
+            s.panel = None;
+            return true;
+        }
+        return false;
+    }
     if s.models.picker.is_some() {
         if event.key == Key::Escape || command == Some(shortcuts::Command::Models) {
             s.models.picker = None;

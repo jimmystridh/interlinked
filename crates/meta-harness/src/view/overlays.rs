@@ -534,6 +534,23 @@ fn settings_dialog(
         .gap(10.0)
         .child(section("Appearance"))
         .child(themes)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(section("Providers"))
+                .child(
+                    Button::new("Accounts and usage")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut App| {
+                            s.commit_label_names();
+                            s.show_providers();
+                        })
+                        .build(k)
+                        .key("provider-settings"),
+                ),
+        )
         .child(section("Keyboard"))
         .child(
             row()

@@ -91,6 +91,85 @@ pub const SCENES: &[Scene] = &[
         s.models.picker.as_mut().unwrap().effort = Some("high".into());
         s.choose_model(false);
     }),
+    ("new-session", |s| {
+        open(s, "Fix flaky webhook");
+        s.open_new();
+        if let Some(crate::workspace::Panel::New { path, .. }) = &mut s.panel {
+            *path = rune::TextEdit::new("/Users/demo/code/api");
+        }
+    }),
+    ("permissions", |s| {
+        open(s, "Fix flaky webhook");
+        s.panel = Some(crate::workspace::Panel::Permissions(false));
+    }),
+    ("related", |s| {
+        open(s, "Retry billing client");
+        s.panel = Some(crate::workspace::Panel::Related);
+    }),
+    ("manage", |s| {
+        open(s, "Fix flaky webhook");
+        s.panel = Some(crate::workspace::Panel::Manage(
+            agent_history_lib::Harness::Codex,
+        ));
+    }),
+    ("context", |s| {
+        open(s, "Fix flaky webhook");
+        let key = s.selected.as_ref().unwrap();
+        s.composers.get_mut(key).unwrap().record.usage.insert(
+            key.harness,
+            crate::workspace::ContextUsage {
+                used: 46_200,
+                limit: Some(128_000),
+            },
+        );
+        s.panel = Some(crate::workspace::Panel::Context);
+    }),
+    ("accounts", |s| {
+        if s.demo.is_none() {
+            return;
+        }
+        open(s, "Fix flaky webhook");
+        s.show_providers();
+        s.providers.checks.insert(
+            agent_history_lib::Harness::Codex,
+            Ok(crate::providers::Health {
+                account: "demo@example.invalid".into(),
+                ready: true,
+                version: "0.180.0".into(),
+                limits: vec![
+                    crate::providers::Limit {
+                        label: "5 hours".into(),
+                        used: 32.,
+                        reset: None,
+                    },
+                    crate::providers::Limit {
+                        label: "Weekly".into(),
+                        used: 18.,
+                        reset: None,
+                    },
+                ],
+                ..Default::default()
+            }),
+        );
+    }),
+    ("commands", |s| {
+        open(s, "Fix flaky webhook");
+        let key = s.selected.clone().unwrap();
+        s.insert_text(&key, "/");
+    }),
+    ("queue", |s| {
+        open(s, "Fix flaky webhook");
+        let c = s.composers.get_mut(s.selected.as_ref().unwrap()).unwrap();
+        c.record.queue.push_back(crate::workspace::Draft {
+            text: "Check the idempotency key before retrying.".into(),
+            ..Default::default()
+        });
+        c.record.stashes.push(crate::workspace::Draft {
+            text: "Document how to replay a webhook locally.".into(),
+            ..Default::default()
+        });
+        s.panel = Some(crate::workspace::Panel::Queue);
+    }),
     ("streaming", |s| {
         open(s, "Retry billing client");
         let session = s.open.as_ref().unwrap();

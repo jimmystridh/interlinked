@@ -8,11 +8,27 @@ while IFS= read -r line; do
     case "$line" in
       *'"method":"initialize"'*)
         printf '{"id":"%s","result":{"userAgent":"codex-cli/0.180.0","serverInfo":{"name":"codex-cli","version":"0.180.0"}}}\n' "$id" ;;
-      *'"method":"thread/resume"'*|*'"method":"thread/start"'*)
+      *'"method":"thread/fork"'*|*'"method":"thread/resume"'*|*'"method":"thread/start"'*)
         printf '{"id":"%s","result":{"thread":{"id":"session-1","sessionId":"session-1","cliVersion":"0.180.0","createdAt":0,"updatedAt":0,"cwd":"/","modelProvider":"mock","preview":"","source":"cli","ephemeral":false,"status":{"type":"idle"},"turns":[]}}}\n' "$id" ;;
+      *'"method":"thread/inject_items"'*)
+        if [ -f old-cli ]; then
+            printf '{"id":"%s","error":{"code":-32601,"message":"Unsupported"}}\n' "$id"
+        elif [ -f disconnect ]; then
+            exit 0
+        else
+            printf '{"id":"%s","result":{}}\n' "$id"
+        fi ;;
+      *'"method":"thread/compact/start"'*)
+        printf '{"id":"%s","result":{}}\n' "$id"
+        echo '{"method":"turn/started","params":{"threadId":"session-1","turn":{"id":"compact-1","status":"inProgress","items":[]}}}'
+        echo '{"method":"turn/completed","params":{"threadId":"session-1","turn":{"id":"compact-1","status":"completed","items":[]}}}' ;;
+      *'"method":"turn/steer"'*)
+        printf '{"id":"%s","result":{"turnId":"turn-1"}}\n' "$id"
+        echo '{"method":"turn/completed","params":{"threadId":"session-1","turn":{"id":"turn-1","status":"completed","items":[]}}}' ;;
       *'"method":"turn/start"'*)
         printf '{"id":"%s","result":{"turn":{"id":"turn-1","status":"inProgress","items":[]}}}\n' "$id"
         echo '{"method":"item/agentMessage/delta","params":{"threadId":"session-1","turnId":"turn-1","itemId":"hello","delta":"Hi"}}'
+        if [ -f steer ]; then continue; fi
         echo '{"id":"check","method":"item/commandExecution/requestApproval","params":{"threadId":"session-1","turnId":"turn-1","itemId":"command-1","command":"example"}}' ;;
       *'"id":"check"'*)
         if [ ! -f wait-for-stop ]; then

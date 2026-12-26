@@ -9,7 +9,13 @@ deferral. Archive and Restore use the existing Harness storage operations.
 
 Model selection follows the installed CLIs. A Logical Session appears only
 on the first send to another Harness. Subsequent switches reuse each native
-Session and pass new context in the prompt.
+Session. Codex accepts native history injection and Claude receives a
+quoted excerpt with the next prompt.
+
+The app can also start a Session, fork it, open a Side chat or delegate
+work. Drafts and queues survive restarts. Profile selection, account checks,
+project defaults, model management, steering, attachments, skill references,
+permission modes and compaction are available in the Mac app.
 
 ## Agent History before the fork
 

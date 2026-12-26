@@ -899,8 +899,8 @@ dependencies = [
 
 [[package]]
 name = "codex-sdk-rs"
-version = "0.1.2"
-source = "git+https://github.com/jimmystridh/codex-sdk-rs?rev=b66bb1b50e0b0e9972789eb97030f11f20e8d336#b66bb1b50e0b0e9972789eb97030f11f20e8d336"
+version = "0.2.0"
+source = "git+https://github.com/jimmystridh/codex-sdk-rs?rev=10be9d6aad03cd8a2e9afb76c9f34a43673a65b5#10be9d6aad03cd8a2e9afb76c9f34a43673a65b5"
 dependencies = [
  "futures-core",
  "rand",

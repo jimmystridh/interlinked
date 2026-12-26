@@ -31,6 +31,24 @@ Harness receives the next turn unless the user chooses another one.
 The context passed with a message when changing Harnesses in a Logical
 Session. Selecting another model within a Harness needs no Handoff.
 
+**Draft**
+
+A local message with optional file and skill references. A new Session
+begins as a draft with a Working directory. After the first send, its
+native ID takes over as soon as the Session appears in the catalog.
+
+**Related Session**
+
+A user-created Side chat, Fork or Delegate with its own desktop row and a
+link to the parent. Returning an answer adds quoted text to the parent's
+draft. Related Sessions share the Working directory and have independent
+lifetimes.
+
+**Profile**
+
+A named selection of Codex and Claude Code home directories with its own
+workspace and preferences. The CLIs manage credentials.
+
 **Child Session**:
 A Session started by a Tool call in another Session (its parent) to run a sub-agent. It is never shown, searched, or mutated on its own: it is reached through its parent, and moves with it.
 _Avoid_: Subagent session, sidechain, spawned thread

@@ -1,0 +1,756 @@
+use agent_history_lib::{Harness, Part, Role};
+use rune::{col, row, text, El, ScrollSpec, TextEdit, Tx};
+use rune_kit::{Button, ButtonVariant, Dialog, Kit, TextInput};
+
+use super::{compact, harness_mark};
+use crate::catalog::SessionKey;
+use crate::models::{Tab, PROVIDERS};
+use crate::state::App;
+use crate::workspace::{Kind, Mode, Panel};
+
+fn line() -> El {
+    row().w_full().center_y().gap(8.)
+}
+fn title(k: &Kit, label: impl Into<String>) -> El {
+    text(label.into())
+        .font(k.ty.ui_medium)
+        .color(k.c.text_base)
+        .truncate()
+}
+fn note(k: &Kit, label: impl Into<String>) -> El {
+    text(label.into())
+        .font(k.ty.small)
+        .color(k.c.text_muted)
+        .wrap_anywhere()
+}
+pub fn action(k: &'static Kit, label: impl Into<String>, run: impl Fn(&mut App) + 'static) -> El {
+    let label = label.into();
+    row()
+        .h(26.)
+        .px(8.)
+        .radius(k.radius.md)
+        .center_y()
+        .role("button")
+        .label(label.clone())
+        .cursor(rune::Cursor::Pointer)
+        .hover_fill(k.c.surface_hover)
+        .on_press(run)
+        .child(
+            text(label)
+                .font(k.ty.small_medium)
+                .color(k.c.text_base)
+                .truncate(),
+        )
+}
+fn submit(k: &'static Kit, label: &str, run: impl Fn(&mut App) + 'static) -> El {
+    Button::new(label.to_owned())
+        .variant(ButtonVariant::Submit)
+        .on_press(run)
+        .build(k)
+}
+fn card(k: &Kit) -> El {
+    col()
+        .w_full()
+        .padding(11.)
+        .gap(6.)
+        .radius(k.radius.lg)
+        .border(1., k.c.border_weak)
+}
+fn result(s: &mut App, r: anyhow::Result<()>) {
+    s.providers.error = r.err().map(|e| e.to_string());
+}
+
+pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
+    let Some(panel) = &s.panel else {
+        return;
+    };
+    let (heading, contents) = match panel {
+        Panel::New { path, harness } => ("New session", new_session(s, k, path, *harness)),
+        Panel::Providers => ("Accounts and usage", providers(s, k)),
+        Panel::Manage(harness) => ("Manage models", manage(s, k, *harness)),
+        Panel::Rename(id, edit) => {
+            let harness = id.harness;
+            (
+                "Rename model",
+                col()
+                    .w_full()
+                    .gap(12.)
+                    .child(note(k, &id.slug))
+                    .child(
+                        TextInput::new(edit)
+                            .label("Display name")
+                            .placeholder("Provider name")
+                            .on_edit_opt(|s: &mut App| match s.panel.as_mut() {
+                                Some(Panel::Rename(_, e)) => Some(e),
+                                _ => None,
+                            })
+                            .on_submit(|s: &mut App, _| rename(s))
+                            .build(k),
+                    )
+                    .child(
+                        line()
+                            .justify_between()
+                            .child(action(k, "Cancel", move |s| {
+                                s.panel = Some(Panel::Manage(harness))
+                            }))
+                            .child(submit(k, "Save", rename)),
+                    ),
+            )
+        }
+        panel => {
+            let Some(key) = &s.selected else {
+                return;
+            };
+            if !s.composers.contains_key(key) {
+                return;
+            }
+            match panel {
+                Panel::Permissions(confirm) => {
+                    ("Session permissions", permissions(s, k, key, *confirm))
+                }
+                Panel::Queue => ("Queue and saved drafts", queue(s, k, key)),
+                Panel::Related => ("Related sessions", related(s, k, key)),
+                Panel::Context => ("Context", context(s, k, key)),
+                _ => unreachable!(),
+            }
+        }
+    };
+    Dialog::new("workspace", heading)
+        .width(600.)
+        .fit()
+        .open(true)
+        .body_padded(false)
+        .on_close(|s: &mut App| s.panel = None)
+        .child(
+            col()
+                .w_full()
+                .max_h(485.)
+                .scroll(ScrollSpec::default())
+                .px(18.)
+                .pb(18.)
+                .child(contents),
+        )
+        .build(k, layer);
+}
+
+fn new_session(s: &App, k: &'static Kit, path: &TextEdit, harness: Harness) -> El {
+    let mut buttons = line();
+    for h in PROVIDERS {
+        buttons = buttons.child(
+            Button::new(h.label())
+                .variant(if h == harness {
+                    ButtonVariant::Submit
+                } else {
+                    ButtonVariant::Outline
+                })
+                .on_press(move |s: &mut App| {
+                    if let Some(Panel::New { harness, .. }) = &mut s.panel {
+                        *harness = h;
+                    }
+                })
+                .build(k)
+                .key(h.badge()),
+        );
+    }
+    let choice = s
+        .models
+        .default_choice(s.project_folder(path.text.trim()))
+        .filter(|c| c.id.harness == harness);
+    let name = choice
+        .map(|c| s.models.title(&c.id))
+        .unwrap_or_else(|| "Provider default".to_owned());
+    col()
+        .w_full()
+        .gap(12.)
+        .child(title(k, "Project folder"))
+        .child(
+            line()
+                .child(
+                    TextInput::new(path)
+                        .label("Project folder")
+                        .placeholder("/path/to/project")
+                        .width(None)
+                        .on_edit_opt(|s: &mut App| match &mut s.panel {
+                            Some(Panel::New { path, .. }) => Some(path),
+                            _ => None,
+                        })
+                        .on_change(|s: &mut App, _| s.folder_changed())
+                        .on_submit(|s: &mut App, _| s.start_new())
+                        .build(k)
+                        .grow(1.)
+                        .key("new-folder"),
+                )
+                .child(folder(k, None, s.demo.is_some())),
+        )
+        .child(buttons.child(note(k, name)))
+        .child(note(
+            k,
+            "Choose a model and permissions in the composer. The first send creates the session.",
+        ))
+        .child(
+            line()
+                .justify_end()
+                .child(submit(k, "Open draft", App::start_new).key("start-draft")),
+        )
+}
+
+fn folder(k: &'static Kit, h: Option<Harness>, offline: bool) -> El {
+    Button::new("Choose…")
+        .variant(ButtonVariant::Outline)
+        .disabled(offline)
+        .on_press(move |_: &mut App, tx: &mut Tx| {
+            tx.open_folder(
+                rune::FileDialogOptions {
+                    title: "Choose folder".into(),
+                    ..Default::default()
+                },
+                move |s: &mut App, result, _| {
+                    let Ok(Some(dir)) = result else {
+                        return;
+                    };
+                    match h {
+                        Some(Harness::Codex) => s.providers.edit.codex = Some(dir),
+                        Some(_) => s.providers.edit.claude = Some(dir),
+                        None => {
+                            if let Some(Panel::New { path, .. }) = &mut s.panel {
+                                *path = TextEdit::new(dir.display().to_string());
+                                s.folder_changed();
+                            }
+                        }
+                    }
+                },
+            );
+        })
+        .build(k)
+}
+
+fn providers(s: &App, k: &'static Kit) -> El {
+    let p = &s.providers;
+    let offline = s.demo.is_some();
+    let mut body = col().w_full().gap(10.).child(
+        line()
+            .justify_between()
+            .child(title(
+                k,
+                if p.active.id.is_empty() {
+                    "Default profile"
+                } else {
+                    &p.active.name
+                },
+            ))
+            .child(action(k, "Refresh", App::refresh_providers).key("refresh-accounts")),
+    );
+    if let Some(error) = &p.error {
+        body = body.child(note(k, error));
+    }
+    if offline {
+        body = body.child(note(k, "Demo · Account checks are offline."));
+    }
+    for h in PROVIDERS {
+        let mut header = line()
+            .child(harness_mark(h, 18., k))
+            .child(title(k, h.label()).grow(1.));
+        if !offline {
+            header = header
+                .child(action(k, "Sign in", move |s| s.account_command(h, false)))
+                .child(action(k, "Update CLI", move |s| s.account_command(h, true)));
+        }
+        let mut content = card(k).key(h.badge()).child(header);
+        if p.loading.contains(&h) {
+            content = content.child(note(k, "Checking account…"));
+        } else if let Some(check) = p.checks.get(&h) {
+            match check {
+                Ok(health) => {
+                    let status = if health.ready {
+                        "Connected"
+                    } else {
+                        "Disconnected"
+                    };
+                    content = content.child(note(
+                        k,
+                        format!("{status} · {}  {}", health.account, health.version),
+                    ));
+                    if !health.note.is_empty() {
+                        content = content.child(note(k, &health.note));
+                    }
+                    if health.ready && health.limits.is_empty() && health.note.is_empty() {
+                        content =
+                            content.child(note(k, "Usage limits unavailable for this account."));
+                    }
+                    for limit in &health.limits {
+                        let time = limit
+                            .reset
+                            .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
+                            .map(|d| {
+                                format!(
+                                    " · resets {}",
+                                    d.with_timezone(&chrono::Local).format("%a %H:%M")
+                                )
+                            })
+                            .unwrap_or_default();
+                        content = content.child(note(
+                            k,
+                            format!("{} · {:.0}% used{time}", limit.label, limit.used),
+                        ));
+                    }
+                }
+                Err(error) => content = content.child(note(k, error)),
+            }
+        }
+        if !offline {
+            content = content.child(note(
+                k,
+                crate::providers::home(&s.roots, h).display().to_string(),
+            ));
+        }
+        body = body.child(content);
+    }
+    body = body.child(
+        line()
+            .justify_between()
+            .child(title(k, "Models"))
+            .child(action(k, "Manage models", |s| {
+                s.refresh_models(false);
+                s.panel = Some(Panel::Manage(Harness::Codex));
+            })),
+    );
+    if offline {
+        return body;
+    }
+    body=body.child(title(k,"Profiles")).child(note(k,"Each profile has its own drafts and preferences. Sign in through the CLI. An unselected folder uses your usual login."));
+    for account in std::iter::once(&crate::providers::Profile::default()).chain(p.saved()) {
+        let id = account.id.clone();
+        let forget = id.clone();
+        let mut r = line().key(format!("profile/{id}")).child(
+            title(
+                k,
+                if id.is_empty() {
+                    "Default"
+                } else {
+                    &account.name
+                },
+            )
+            .grow(1.),
+        );
+        if id == p.active.id {
+            r = r.child(note(k, "Active"));
+        } else {
+            if !id.is_empty() {
+                r = r.child(action(k, "Forget", move |s| {
+                    let r = s.providers.forget(&forget);
+                    result(s, r);
+                }));
+            }
+            r = r.child(action(k, "Switch", move |s| {
+                let r = s.switch_profile(id.clone());
+                result(s, r);
+            }));
+        }
+        body = body.child(r);
+    }
+    let mut edit = card(k).child(
+        TextInput::new(&p.name)
+            .label("Profile name")
+            .placeholder("New profile name")
+            .on_edit(|s: &mut App| &mut s.providers.name)
+            .build(k),
+    );
+    for h in PROVIDERS {
+        let path = if h == Harness::Codex {
+            &p.edit.codex
+        } else {
+            &p.edit.claude
+        };
+        edit = edit.child(
+            line()
+                .key(h.badge())
+                .child(title(k, h.label()))
+                .child(
+                    note(
+                        k,
+                        path.as_ref()
+                            .map(|v| v.display().to_string())
+                            .unwrap_or("Default folder".into()),
+                    )
+                    .grow(1.),
+                )
+                .child(folder(k, Some(h), false)),
+        );
+    }
+    body.child(
+        edit.child(line().justify_end().child(submit(k, "Save profile", |s| {
+            let r = s.providers.save_edit();
+            result(s, r);
+        }))),
+    )
+}
+
+fn rename(s: &mut App) {
+    if let Some(Panel::Rename(id, edit)) = s.panel.take() {
+        let h = id.harness;
+        s.rename_model(id, &edit.text);
+        s.panel = Some(Panel::Manage(h));
+    }
+}
+
+fn manage(s: &App, k: &'static Kit, harness: Harness) -> El {
+    let mut bar = line();
+    for h in PROVIDERS {
+        bar = bar.child(
+            Button::new(h.label())
+                .variant(if h == harness {
+                    ButtonVariant::Submit
+                } else {
+                    ButtonVariant::Outline
+                })
+                .on_press(move |s: &mut App| s.panel = Some(Panel::Manage(h)))
+                .build(k)
+                .key(h.badge()),
+        );
+    }
+    let mut body =
+        col()
+            .w_full()
+            .gap(10.)
+            .child(bar.child(action(k, "Accounts", App::show_providers)));
+    if let Some(key) = &s.selected {
+        if let Some(cwd) = s
+            .open
+            .as_ref()
+            .and_then(|o| o.meta.path.as_deref())
+            .filter(|_| s.composers.contains_key(key))
+        {
+            let cwd = s.project_folder(cwd);
+            let default = s.models.has_default(cwd);
+            let current = s.choice(key);
+            let label = if default {
+                let c = s.models.default_choice(cwd).unwrap();
+                format!("{} · {}", c.id.harness.label(), s.models.title(&c.id))
+            } else {
+                "Last used".into()
+            };
+            let mut r = line().child(action(
+                k,
+                format!("Use {} for new sessions here", s.models.title(&current.id)),
+                |s| s.project_default(false),
+            ));
+            if default {
+                r = r.child(action(k, "Reset", |s| s.project_default(true)));
+            }
+            body = body.child(
+                card(k)
+                    .child(title(k, format!("Project default · {label}")))
+                    .child(note(
+                        k,
+                        if s.demo.is_some() {
+                            "/Users/demo/code/api"
+                        } else {
+                            cwd
+                        },
+                    ))
+                    .child(r),
+            );
+        }
+    }
+    body = body.child(note(
+        k,
+        "Favorites appear first in the picker. Hidden models stay available here.",
+    ));
+    for (i, model) in s
+        .models
+        .list(Tab::Provider(harness), "", true, true)
+        .into_iter()
+        .enumerate()
+    {
+        let id = model.id;
+        let up = id.clone();
+        let down = id.clone();
+        let rename = id.clone();
+        let label = if s.models.hidden(&id) { "Show" } else { "Hide" };
+        let name = model.title;
+        body = body.child(
+            line()
+                .key(format!("model/{i}"))
+                .child(
+                    col()
+                        .grow(1.)
+                        .min_w(0.)
+                        .child(title(k, &name))
+                        .child(note(k, &id.slug)),
+                )
+                .child(action(k, "↑", move |s| s.move_model(&up, -1)).help("Move up"))
+                .child(action(k, "↓", move |s| s.move_model(&down, 1)).help("Move down"))
+                .child(action(k, "Rename", move |s| {
+                    let mut edit = TextEdit::new(&name);
+                    edit.focused = true;
+                    s.panel = Some(Panel::Rename(rename.clone(), edit));
+                }))
+                .child(action(k, label, move |s| s.hide_model(id.clone()))),
+        );
+    }
+    if s.selected.is_some() {
+        body = body.child(action(k, "Choose model…", |s| {
+            s.panel = None;
+            s.open_models();
+        }));
+    }
+    body
+}
+
+fn permissions(s: &App, k: &'static Kit, key: &SessionKey, confirm: bool) -> El {
+    let c = &s.composers[key];
+    let mut body = col().w_full().gap(9.);
+    if c.running() {
+        body = body.child(note(k, "Changes apply to the next turn."));
+    }
+    if c.record
+        .relation
+        .as_ref()
+        .is_some_and(|r| r.kind == Kind::Delegate)
+    {
+        body = body.child(note(
+            k,
+            "Delegated sessions inherit a permission limit from their parent.",
+        ));
+    }
+    for mode in Mode::ALL {
+        if !c.record.allows(mode) {
+            continue;
+        }
+        let key = key.clone();
+        let select = move |s: &mut App| {
+            if mode == Mode::Full && !confirm {
+                s.panel = Some(Panel::Permissions(true));
+                return;
+            }
+            if let Some(c) = s.composers.get_mut(&key).filter(|c| c.record.allows(mode)) {
+                c.record.mode = mode;
+            }
+            s.save_draft(&key);
+            s.panel = None;
+        };
+        let mut r = card(k).key(mode.label());
+        let mut name = line().justify_between().child(title(k, mode.label()));
+        name = if c.record.mode == mode {
+            name.child(note(k, "Selected"))
+        } else if confirm && mode == Mode::Full {
+            name.child(submit(k, "Confirm full access", select))
+        } else {
+            name.child(action(k, "Select", select))
+        };
+        r = r.child(name).child(note(k, mode.description()));
+        body = body.child(r);
+    }
+    body
+}
+
+fn queue(s: &App, k: &'static Kit, key: &SessionKey) -> El {
+    let c = &s.composers[key];
+    let paused = c.paused;
+    let id = key.clone();
+    let mut body=col().w_full().gap(10.).child(line().justify_between().child(title(k,if paused{"Queue paused"}else{"Send in order"}))
+        .child(action(k,if paused{"Resume queue"}else{"Pause queue"},move|s|{
+            if let Some(c)=s.composers.get_mut(&id){c.paused = !paused;}
+            s.drain_queues();
+        }))).child(note(k,"Queued messages use the model and permissions selected when they run. Editing a message saves any current draft below."));
+    if c.record.queue.is_empty() {
+        body = body.child(note(k, "Send during a running turn to queue a follow-up."));
+    }
+    for stash in [false, true] {
+        if stash {
+            let id = key.clone();
+            body = body.child(
+                line()
+                    .justify_between()
+                    .child(title(k, "Saved drafts"))
+                    .child(action(k, "Stash current draft", move |s| s.stash(&id))),
+            );
+        }
+        let items: Vec<_> = if stash {
+            c.record.stashes.iter().collect()
+        } else {
+            c.record.queue.iter().collect()
+        };
+        for (i, draft) in items.iter().enumerate() {
+            let edit = key.clone();
+            let remove = key.clone();
+            body = body.child(
+                line()
+                    .key(format!("{stash}/{i}"))
+                    .child(
+                        title(
+                            k,
+                            format!("{}  {}", i + 1, draft.display().replace('\n', " ")),
+                        )
+                        .grow(1.)
+                        .min_w(0.),
+                    )
+                    .child(action(k, "Edit", move |s| {
+                        s.restore_message(&edit, i, stash, false)
+                    }))
+                    .child(action(k, "Remove", move |s| {
+                        s.restore_message(&remove, i, stash, true)
+                    })),
+            );
+        }
+    }
+    body
+}
+
+pub fn meter(s: &App, key: &SessionKey) -> String {
+    let harness = s.choice(key).id.harness;
+    if let Some(usage) = s.composers[key].record.usage.get(&harness) {
+        if let Some(limit) = usage.limit.filter(|n| *n > 0) {
+            return format!(
+                "{}% · {} / {}",
+                usage.used.saturating_mul(100) / limit,
+                compact(usage.used),
+                compact(limit)
+            );
+        }
+        return format!("{} tokens", compact(usage.used));
+    }
+    "Context".into()
+}
+
+fn context(s: &App, k: &'static Kit, key: &SessionKey) -> El {
+    let c = &s.composers[key];
+    let harness = s.choice(key).id.harness;
+    let mut body = col()
+        .w_full()
+        .gap(12.)
+        .child(title(k, format!("{} · {}", harness.label(), meter(s, key))));
+    if !c.record.usage.contains_key(&harness) {
+        let size = s
+            .open
+            .as_ref()
+            .and_then(|o| o.transcript.as_deref())
+            .into_iter()
+            .flat_map(|t| &t.turns)
+            .flat_map(|t| &t.parts)
+            .map(|part| match part {
+                Part::Text { text, .. } => text.len(),
+                _ => 0,
+            })
+            .sum::<usize>();
+        body=body.child(note(k,format!("About {} tokens in the visible messages. The provider has not reported its context window.",compact(size.div_ceil(4) as u64))));
+    } else {
+        body=body.child(note(k,"Based on the last reported input. A percentage appears when the provider supplies a window size."));
+    }
+    let id = key.clone();
+    body.child(note(k,"Compaction asks this provider to summarize its current context. The other provider’s session is unchanged."))
+        .child(line().justify_between().child(action(k,"Accounts and usage",App::show_providers))
+            .child(Button::new("Compact context").variant(ButtonVariant::Outline).disabled(c.running()||s.work.local(key))
+                .on_press(move|s:&mut App|s.compact(&id)).build(k).key("compact-context")))
+}
+
+fn related(s: &App, k: &'static Kit, key: &SessionKey) -> El {
+    let c = &s.composers[key];
+    let mut body = col().w_full().gap(10.);
+    if let Some(r) = &c.record.relation {
+        let parent = r.parent.clone();
+        body = body.child(
+            card(k)
+                .child(title(k, format!("{} · {}", r.kind.label(), r.name)))
+                .child(
+                    line()
+                        .child(action(k, "Open parent", move |s| s.select(parent.clone())))
+                        .child(action(k, "Quote reply in parent", App::add_back)),
+                ),
+        );
+    }
+    if !s.work.local(key) {
+        let mut bar = line();
+        for kind in [Kind::Side, Kind::Fork, Kind::Delegate] {
+            bar = bar.child(
+                Button::new(kind.label())
+                    .variant(ButtonVariant::Outline)
+                    .on_press(move |s: &mut App| s.branch(kind, None, String::new()))
+                    .build(k)
+                    .key(kind.label()),
+            );
+        }
+        body=body.child(bar).child(note(k,"Each opens a draft in this project. Fork copies the current session. Side chats start read-only. Delegates run within the parent’s permission limit."));
+    }
+    let mut running = false;
+    for entry in s.catalog.entries() {
+        let child = entry.key();
+        let Some(rel) = s
+            .work
+            .records
+            .get(&child.row_key())
+            .and_then(|r| r.relation.as_ref())
+            .filter(|r| r.parent == *key)
+        else {
+            continue;
+        };
+        let state = if s
+            .composers
+            .get(&child)
+            .is_some_and(|c| !c.approvals.is_empty())
+        {
+            "Approval needed"
+        } else if s.running(&child) {
+            "Running"
+        } else {
+            "Open"
+        };
+        running |= rel.kind == Kind::Delegate && s.running(&child);
+        body = body.child(
+            line()
+                .key(child.row_key())
+                .child(
+                    title(k, format!("{} · {}", rel.kind.label(), entry.title))
+                        .grow(1.)
+                        .min_w(0.),
+                )
+                .child(action(k, state, move |s| s.select(child.clone()))),
+        );
+    }
+    if running {
+        let id = key.clone();
+        body = body.child(action(k, "Stop session and delegates", move |s| {
+            s.stop_group(&id)
+        }));
+    }
+    if !s.work.local(key) {
+        body = body.child(title(k, "Replies"));
+        if let Some(t) = s.open.as_ref().and_then(|o| o.transcript.as_deref()) {
+            for (i, reply) in t
+                .turns
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, t)| t.role == Role::Assistant)
+                .filter_map(|(i, t)| {
+                    let text = t
+                        .parts
+                        .iter()
+                        .filter_map(|p| match p {
+                            Part::Text { text, .. } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    (!text.is_empty()).then_some((i, text))
+                })
+                .take(24)
+            {
+                let id = key.clone();
+                body = body.child(
+                    line()
+                        .key(format!("reply/{i}"))
+                        .child(title(k, reply.replace('\n', " ")).grow(1.).min_w(0.))
+                        .child(action(k, "Quote", move |s| {
+                            s.panel = None;
+                            s.insert_text(&id, &format!("\n> {}\n", reply.replace('\n', "\n> ")));
+                        }))
+                        .child(action(k, "Fork here", move |s| {
+                            s.branch(Kind::Fork, Some(i), String::new())
+                        })),
+                );
+            }
+        }
+    }
+    body
+}

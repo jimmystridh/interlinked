@@ -10,6 +10,10 @@ use crate::state::{App, Dialog};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
+    New,
+    Providers,
+    Permissions,
+    Stash,
     Models,
     Compose,
     Search,
@@ -52,6 +56,26 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
     (
         "Session",
         &[
+            Binding {
+                command: Command::New,
+                description: "New session",
+                keys: &[Keys::Cmd('n')],
+            },
+            Binding {
+                command: Command::Providers,
+                description: "Accounts and usage",
+                keys: &[Keys::ShiftCmd('p')],
+            },
+            Binding {
+                command: Command::Permissions,
+                description: "Session permissions",
+                keys: &[Keys::ShiftCmd('a')],
+            },
+            Binding {
+                command: Command::Stash,
+                description: "Stash draft or open queue",
+                keys: &[Keys::Cmd('s')],
+            },
             Binding {
                 command: Command::Models,
                 description: "Choose model and harness",
@@ -265,7 +289,14 @@ pub fn command_for(event: &KeyEvent) -> Option<Command> {
 pub fn works_anywhere(command: Command) -> bool {
     matches!(
         command,
-        Command::Models | Command::Search | Command::Find | Command::Settings
+        Command::New
+            | Command::Permissions
+            | Command::Providers
+            | Command::Stash
+            | Command::Models
+            | Command::Search
+            | Command::Find
+            | Command::Settings
     )
 }
 
@@ -273,6 +304,24 @@ pub fn works_anywhere(command: Command) -> bool {
 /// on to whatever else wants it.
 pub fn run(s: &mut App, command: Command, tx: &mut Tx) -> bool {
     match command {
+        Command::New | Command::Permissions | Command::Providers | Command::Stash => {
+            if s.dialog.is_some() || s.palette.is_some() || s.label_picker.is_some() {
+                return false;
+            }
+            if command == Command::New {
+                s.open_new();
+            } else if command == Command::Providers {
+                s.show_providers();
+            } else if let Some(key) = s.selected.clone().filter(|k| s.composers.contains_key(k)) {
+                if command == Command::Stash {
+                    s.stash(&key);
+                } else {
+                    s.panel = Some(crate::workspace::Panel::Permissions(false));
+                }
+            } else {
+                return false;
+            }
+        }
         Command::Models => return s.open_models(),
         Command::Compose => {
             let Some(key) = s.selected.as_ref() else {
@@ -281,7 +330,7 @@ pub fn run(s: &mut App, command: Command, tx: &mut Tx) -> bool {
             if s.snoozes.until(key).is_some() || !s.supports(key, SessionOperation::Continue) {
                 return false;
             }
-            let Some(c) = s.composers.get_mut(key).filter(|c| !c.running()) else {
+            let Some(c) = s.composers.get_mut(key) else {
                 return false;
             };
             c.draft.focused = true;

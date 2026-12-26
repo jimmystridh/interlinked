@@ -98,11 +98,43 @@ it streams and removes the preview when the same text reaches the Transcript.
 The local Harness owns the durable record. Switching rows preserves drafts,
 requests and active turns. Stop interrupts the selected turn. The app refuses
 to archive, move or rename a Session during a turn. In-app approvals ask for
-one decision per request. Codex routes approvals to a human reviewer. The
+one decision per request. In Supervised mode Codex routes approvals to a human reviewer. The
 SDK cancels withdrawn requests. Each pending prompt has its own reply channel
 and key so late clicks cannot answer a different prompt. Questions are
 answered by ID, and MCP requests support URL confirmation and JSON forms.
 Closing a request without answering grants nothing.
+
+### Drafts, accounts and related work
+
+⌘N opens a local draft in a chosen directory. A draft can be discarded
+without modifying any Harness history. Once the first turn finishes and
+the corresponding native Session appears, the app moves the draft, queue
+and relationship to that ID. A failed resume never creates a new Session.
+
+⇧⌘P opens account checks and provider usage. Login and CLI updates use the
+selected terminal. Profiles select CLI directories and separate settings
+and workspace storage. The selected profile cannot change during a turn.
+Default Claude Code authentication preserves an unset `CLAUDE_CONFIG_DIR`.
+
+The composer accepts file references, pasted images, @ mentions, $ skills
+and slash commands. During a turn Return queues the next message and
+⌘Return steers the active CLI. ⌘S stashes a draft. Queue delivery pauses on
+restart, failure or Stop. Interrupted sends are available for review.
+`workspace/drafts.json` stores these states using the same atomic update
+mechanism as settings. Pasted PNGs stay in `workspace/images/`.
+
+⇧⌘A opens permissions. The default is Supervised. Read only selects the
+read-only sandbox or Plan mode. Accept edits handles ordinary file edits,
+Auto selects provider review, and Full access requires explicit confirmation.
+The Context panel shows usage and lets the user compact an idle Session.
+
+Related opens Side chats, Forks and Delegates. Each receives its own draft
+and row. A full Fork of a single Session uses the matching native CLI.
+A Fork from a reply receives history through that reply. A Fork across
+Harnesses, Side chat or Delegate receives bounded quoted history. Side chats
+start read-only. A Delegate's permissions are limited by the parent mode at
+creation. Stop group interrupts the parent and running Delegates. Bringing
+an answer back inserts it into the parent draft for review.
 
 ### Models and handoffs
 
@@ -112,7 +144,9 @@ Refresh. The picker offers favorites, custom model IDs, a legacy toggle and
 the reasoning effort and service tiers the CLI reports. In the picker ⌘D
 stars a model, Tab cycles filters, ↑ and ↓ move the selection, Return applies
 it, ⌘1–9 choose a result directly and Escape dismisses the picker. A running
-turn keeps the options it started with.
+turn keeps the options it started with. Manage allows renaming, hiding,
+ordering and restoring models. A Project default includes Harness, model,
+reasoning effort and service tier for new Sessions.
 
 The draft belongs to the original Session. A same-Harness send uses the
 original native ID. The first cross-Harness send creates a peer in the same
@@ -121,11 +155,15 @@ Working directory. Once recorded, the two IDs and active Harness live under
 preferences and `model_selections` stores choices for individual rows.
 The app never creates a Logical Session just for browsing or selecting models.
 
-Each cross-Harness send carries a quoted excerpt inside the user message.
-The last source Part key stored in the destination's Transcript determines
-which turns are new. If that position disappears, send bounded context again.
+Codex receives new history through `thread/inject_items`. Only a missing
+method permits inline fallback. Claude receives a quoted excerpt with the
+user message. The last source Part key in the destination Transcript or
+acknowledged in `workspace/handoffs.json` determines which turns are new.
+Unconfirmed injection requires review before retry. A missing cursor
+selects bounded context again.
 The app prioritizes the first request and latest work within a 64,000-byte
-budget for context. The new prompt is kept intact. The SDKs receive no
+budget for context, reduced if the receiving context window has less room.
+The new prompt is kept intact. The SDKs receive no
 reasoning blocks or raw tool results from the other Harness.
 
 Both Transcripts are followed in the same view. Harness-specific keys keep

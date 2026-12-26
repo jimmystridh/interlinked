@@ -11,6 +11,12 @@ while IFS= read -r line; do
       *'"type":"user"'*)
         echo '{"type":"system","subtype":"init","session_id":"session-1"}'
         echo '{"type":"stream_event","uuid":"event-1","session_id":"session-1","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}}'
+        if [ -f steer ]; then
+            case "$line" in
+                *redirect*) echo '{"type":"result","subtype":"success","duration_ms":42,"duration_api_ms":40,"is_error":false,"num_turns":1,"session_id":"session-1","result":"Received","usage":{"input_tokens":100,"cache_read_input_tokens":510}}' ;;
+            esac
+            continue
+        fi
         echo '{"type":"control_request","request_id":"check","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"example"}}}' ;;
       *'"type":"control_response"'*)
         echo '{"type":"result","subtype":"success","duration_ms":42,"duration_api_ms":40,"is_error":false,"num_turns":1,"session_id":"session-1","result":"Hi there"}' ;;

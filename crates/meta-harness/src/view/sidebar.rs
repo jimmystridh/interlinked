@@ -83,7 +83,24 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         .header_gap(6.0)
         .header_padding(0.0, 10.0)
         .row_gap(2.0)
-        .header(search)
+        .header(
+            row()
+                .center_y()
+                .w_full()
+                .gap(4.)
+                .child(row().grow(1.).min_w(0.).child(search))
+                .child(
+                    IconButton::new(&icons::PLUS)
+                        .label("New session")
+                        .help(crate::shortcuts::with_hint(
+                            "New session",
+                            crate::shortcuts::Command::New,
+                        ))
+                        .on_press(|s: &mut App| s.open_new())
+                        .build(k)
+                        .key("new-session"),
+                ),
+        )
         .header(controls);
     if let Some(order) = order {
         sidebar = sidebar.header(order);

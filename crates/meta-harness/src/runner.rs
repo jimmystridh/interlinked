@@ -4,6 +4,7 @@ mod approvals;
 pub use approvals::{Approval, Prompt, Reply};
 
 use crate::models::{Choice, Model, ModelId};
+use crate::workspace::{ContextUsage, Draft, Mode};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -27,6 +28,9 @@ use tokio_stream::StreamExt;
 
 pub enum Update {
     Bound(String),
+    Steered(Result<(), String>),
+    Usage(ContextUsage),
+    Compacted,
     Working(String),
     Delta(String),
     Text(String),
@@ -68,6 +72,7 @@ impl Channel {
 
 struct Request {
     new_session: bool,
+    fork: Option<String>,
     choice: Choice,
     id: String,
     cwd: String,
@@ -75,9 +80,15 @@ struct Request {
     path: OsString,
     home: PathBuf,
     prompt: String,
+    draft: Draft,
+    mode: Mode,
+    transfer: bool,
+    ledger: agent_history_lib::Settings,
+    compact: bool,
+    steering: tokio::sync::mpsc::UnboundedReceiver<String>,
 }
 
-fn executable(harness: Harness) -> Result<(PathBuf, OsString)> {
+pub fn executable(harness: Harness) -> Result<(PathBuf, OsString)> {
     let (binary, variable) = match harness {
         Harness::Codex => ("codex", "CODEX_BINARY"),
         Harness::Claude => ("claude", "CLAUDE_BINARY"),
@@ -98,43 +109,89 @@ fn executable(harness: Harness) -> Result<(PathBuf, OsString)> {
     Ok((exe, path))
 }
 
-pub fn run(
-    history: &AgentHistory,
-    source: ConversationMeta,
-    target: Option<ConversationMeta>,
-    choice: Choice,
-    prompt: String,
-    channel: Channel,
-) -> Result<()> {
+pub struct RunSpec {
+    pub source: ConversationMeta,
+    pub target: Option<ConversationMeta>,
+    pub choice: Choice,
+    pub draft: Draft,
+    pub mode: Mode,
+    pub start: Option<crate::workspace::Start>,
+    pub usage: Option<ContextUsage>,
+    pub steering: tokio::sync::mpsc::UnboundedReceiver<String>,
+    pub compact: bool,
+}
+
+pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()> {
+    let RunSpec {
+        source,
+        target,
+        choice,
+        draft,
+        mode,
+        start,
+        usage,
+        steering,
+        compact,
+    } = spec;
     let harness = choice.id.harness;
     let new_session = target.is_none();
     ensure!(
-        source.harness != harness || !new_session,
-        "Refusing to replace a missing session"
+        !compact || !new_session,
+        "Start a session before compacting it"
     );
     ensure!(
         target.as_ref().is_none_or(|m| m.harness == harness),
         "Mismatched target harness"
     );
     let meta = target.as_ref().unwrap_or(&source);
-    ensure!(
-        history.supports(meta, SessionOperation::Continue)
-            && history.supports(&source, SessionOperation::Continue),
-        "This session cannot be continued"
-    );
-    ensure!(
-        meta.file.is_file(),
-        "Session file is missing. Refresh the session list."
-    );
-    if let Some(blocker) = target.as_ref().and_then(|m| history.blocker(m)) {
-        bail!("{}", blocker.reason("continue here"));
-    }
-    let prompt = if source.harness != harness {
-        channel.working("Preparing handoff…");
-        crate::handoff::prepare(history, &source, target.as_ref(), prompt)?
+    let mut prompt = draft.display();
+    let mut transfer = false;
+    let mut fork = None;
+    if let Some(start) = start {
+        ensure!(
+            start.key == crate::catalog::SessionKey::of(&source)
+                && source.file.as_os_str().is_empty()
+                && start.bound.is_none()
+                && new_session
+                && source.id.starts_with("draft-"),
+            "Waiting for the new session to appear. Refresh the session list."
+        );
+        if let Some(parent) = start.fork.filter(|p| p.harness == harness) {
+            fork = Some(parent.id);
+        } else if let Some(seed) = start.seed.filter(|s| !s.is_empty()) {
+            prompt.insert_str(0, &seed);
+            transfer = true;
+        }
     } else {
-        prompt
-    };
+        ensure!(
+            source.harness != harness || !new_session,
+            "Refusing to replace a missing session"
+        );
+        ensure!(
+            history.supports(meta, SessionOperation::Continue)
+                && history.supports(&source, SessionOperation::Continue),
+            "This session cannot be continued"
+        );
+        ensure!(
+            meta.file.is_file() && source.file.is_file(),
+            "Session file is missing. Refresh the session list."
+        );
+        if let Some(blocker) = target.as_ref().and_then(|m| history.blocker(m)) {
+            bail!("{}", blocker.reason("continue here"));
+        }
+        if source.harness != harness && !compact {
+            channel.working("Preparing handoff…");
+            let packed = crate::handoff::prepare(
+                history,
+                &source,
+                target.as_ref(),
+                prompt.clone(),
+                usage.as_ref(),
+            )?;
+            transfer = packed != prompt;
+            prompt = packed;
+        }
+    }
     ensure!(
         source.path == meta.path
             || source
@@ -168,6 +225,7 @@ pub fn run(
     .to_owned();
     let request = Request {
         new_session,
+        fork,
         choice,
         id: if new_session {
             uuid::Uuid::new_v4().to_string()
@@ -179,6 +237,12 @@ pub fn run(
         path,
         home,
         prompt,
+        draft,
+        mode,
+        transfer,
+        compact,
+        steering,
+        ledger: crate::handoff::ledger(history),
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -195,7 +259,15 @@ pub fn run(
 
 const INTERRUPT_WAIT: Duration = Duration::from_secs(3);
 
-async fn codex(req: Request, ui: &Channel) -> Result<()> {
+async fn codex(mut req: Request, ui: &Channel) -> Result<()> {
+    use codex_sdk_rs::{ApprovalDecision, ApprovalRequest, ApprovalResponse};
+    let (sandbox, approval) = match req.mode {
+        Mode::ReadOnly => (Sandbox::ReadOnly, ApprovalMode::DenyAll),
+        Mode::Supervised | Mode::Edits => (Sandbox::WorkspaceWrite, ApprovalMode::User),
+        Mode::Full => (Sandbox::FullAccess, ApprovalMode::DenyAll),
+        Mode::Auto => (Sandbox::WorkspaceWrite, ApprovalMode::AutoReview),
+    };
+    let mode = req.mode;
     let approvals = ui.clone();
     let identity = Arc::new(OnceLock::<String>::new());
     let thread_id = identity.clone();
@@ -216,6 +288,9 @@ async fn codex(req: Request, ui: &Channel) -> Result<()> {
         let thread_id = thread_id.clone();
         async move {
             match thread_id.get() {
+                Some(id) if mode == Mode::Edits && matches!(&request,
+                    ApprovalRequest::FileChange(change) if change.thread_id == *id && change.grant_root.is_none()
+                ) => Ok(ApprovalResponse::Decision(ApprovalDecision::Accept)),
                 Some(id) => Ok(approvals.review(id, request).await),
                 None => Ok(codex_sdk_rs::ApprovalResponse::Decline),
             }
@@ -224,20 +299,25 @@ async fn codex(req: Request, ui: &Channel) -> Result<()> {
     let client = AsyncCodex::new(config);
     let result = async {
         let connect = async {
-            if req.new_session {
+            if let Some(parent)=&req.fork{
+                client.thread_fork_with(parent,&codex_sdk_rs::ThreadForkOptions{
+                    cwd: Some(req.cwd),model:req.choice.model(),sandbox:Some(sandbox),
+                    approval_mode:Some(approval),include_turns:Some(false),..Default::default()
+                }).await.context("Codex could not fork this thread")
+            }else if req.new_session {
                 client.thread_start_with(&ThreadStartOptions {
                     cwd: Some(req.cwd),
                     model: req.choice.model(),
-                    sandbox: Some(Sandbox::WorkspaceWrite),
-                    approval_mode: ApprovalMode::User,
+                    sandbox: Some(sandbox),
+                    approval_mode: approval,
                     ..Default::default()
-                }).await.context("Codex could not start a handoff")
+                }).await.context("Codex could not start a session")
             } else {
                 client.thread_resume_with(&req.id, &ThreadResumeOptions {
                     cwd: Some(req.cwd),
                     model: req.choice.model(),
-                    sandbox: Some(Sandbox::WorkspaceWrite),
-                    approval_mode: Some(ApprovalMode::User),
+                    sandbox: Some(sandbox),
+                    approval_mode: Some(approval),
                     include_turns: Some(false),
                     ..Default::default()
                 }).await.context("Codex could not resume this session")
@@ -249,7 +329,14 @@ async fn codex(req: Request, ui: &Channel) -> Result<()> {
             connected = connect => connected?,
         };
         ensure!(!thread.id.is_empty() && (req.new_session || thread.id == req.id), "Codex returned a different thread");
+        ensure!(req.fork.as_ref()!=Some(&thread.id),"Codex returned the parent instead of a fork");
         let _ = identity.set(thread.id.clone());
+        if req.compact {
+            return compact_codex(&thread,ui).await;
+        }
+        if req.new_session { (ui.emit)(Update::Bound(thread.id.clone())); }
+        let input = codex_input(&thread, ui, &req.prompt, &req.draft, req.transfer, &req.ledger).await?;
+        let Some(input) = input else { return Ok(()); };
         let options = TurnOptions {
             model: req.choice.model(),
             service_tier: req.choice.tier.clone(),
@@ -259,7 +346,7 @@ async fn codex(req: Request, ui: &Channel) -> Result<()> {
         };
         // An approval may reach the UI before the task receives the turn ID.
         // Keep the start response long enough to interrupt that exact turn.
-        let start = thread.turn_with(req.prompt, &options);
+        let start = thread.turn_with(input, &options);
         tokio::pin!(start);
         let turn = tokio::select! {
             turn = &mut start => turn?,
@@ -268,7 +355,7 @@ async fn codex(req: Request, ui: &Channel) -> Result<()> {
                 _ => return Ok(()),
             }
         };
-        (ui.emit)(Update::Bound(thread.id.clone()));
+        if !req.new_session {(ui.emit)(Update::Bound(thread.id.clone()));}
         ui.working("Working");
         let mut events = turn.stream()?;
         loop {
@@ -277,9 +364,19 @@ async fn codex(req: Request, ui: &Channel) -> Result<()> {
                     let _ = timeout(INTERRUPT_WAIT, turn.interrupt()).await;
                     return Ok(());
                 }
+                Some(text)=req.steering.recv()=>{
+                    let result=timeout(Duration::from_secs(10),turn.steer(text)).await
+                        .context("Steering timed out").and_then(|r|r.map(|_|()).map_err(Into::into));
+                    (ui.emit)(Update::Steered(result.map_err(|e|e.to_string())));
+                    continue;
+                }
                 event = events.next() => event.context("Codex disconnected before completing the turn")??,
             };
             match event.payload {
+                NotificationPayload::ThreadTokenUsageUpdated(u) => (ui.emit)(Update::Usage(ContextUsage {
+                    used: u.token_usage.last.total_tokens,
+                    limit: u.token_usage.model_context_window,
+                })),
                 NotificationPayload::AgentMessageDelta(delta) => (ui.emit)(Update::Delta(delta.delta)),
                 NotificationPayload::ItemStarted(item) => {
                     if let ThreadItem::Other(raw) = item.item {
@@ -322,17 +419,89 @@ async fn codex(req: Request, ui: &Channel) -> Result<()> {
     result
 }
 
-async fn claude(req: Request, ui: &Channel) -> Result<()> {
-    let approvals = ui.clone();
-    let mut env = HashMap::from([("PATH".into(), req.path.to_string_lossy().into_owned())]);
-    // On macOS, even an explicit ~/.claude selects a separate Claude Code login.
-    // Leave the default profile's environment exactly as the app inherited it.
-    if dirs::home_dir().is_none_or(|home| req.home != home.join(".claude")) {
-        env.insert(
-            "CLAUDE_CONFIG_DIR".into(),
-            req.home.to_string_lossy().into_owned(),
-        );
+async fn codex_input(
+    thread: &codex_sdk_rs::AsyncThread,
+    ui: &Channel,
+    prompt: &str,
+    draft: &Draft,
+    transfer: bool,
+    ledger: &agent_history_lib::Settings,
+) -> Result<Option<Vec<codex_sdk_rs::InputItem>>> {
+    use codex_sdk_rs::InputItem;
+    let mut text = prompt;
+    if transfer {
+        if let Some(injection) = crate::handoff::Injection::from(text, &thread.id) {
+            injection.record(ledger, true)?;
+            let messages = [codex_sdk_rs::HistoryMessage::User(injection.context.into())];
+            let delivered = tokio::select! {
+                _=ui.stopped()=>return Ok(None),
+                result=timeout(Duration::from_secs(45),thread.inject_history(&messages))=>result.context("Timed out delivering context. Check the destination before retrying.")?,
+            };
+            match delivered{
+                    Ok(())=>{injection.record(ledger,false)?;text=injection.prompt;}
+                    Err(codex_sdk_rs::Error::JsonRpc(e)) if e.code== -32601=>injection.unsupported(ledger)?,
+                    Err(error)=>return Err(error).context("Unable to confirm context delivery. Review the destination before using /recover."),
+                }
+        }
     }
+    let mut input = vec![InputItem::text(text)];
+    for path in &draft.files {
+        if path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "png" | "jpeg" | "jpg" | "webp" | "gif"
+                )
+            })
+        {
+            input.push(InputItem::local_image(path.display().to_string()));
+        }
+    }
+    for (name, path) in &draft.skills {
+        input.push(InputItem::skill(name, path.display().to_string()));
+    }
+
+    Ok(Some(input))
+}
+
+async fn compact_codex(thread: &codex_sdk_rs::AsyncThread, ui: &Channel) -> Result<()> {
+    ui.working("Compacting context…");
+    let turn = tokio::select! {
+        _=ui.stopped()=>return Ok(()),
+        result=thread.compact_turn()=>result?,
+    };
+    let result = tokio::select! {
+        _=ui.stopped()=>{
+            let _=timeout(INTERRUPT_WAIT,turn.interrupt()).await;
+            return Ok(());
+        }
+        result=timeout(Duration::from_secs(300),turn.run())=>result.context("Timed out waiting for compaction")??,
+    };
+    ensure!(
+        result.status == TurnStatus::Completed,
+        "Codex compaction failed: {:?}",
+        result.status
+    );
+    (ui.emit)(Update::Compacted);
+
+    Ok(())
+}
+
+fn claude_usage(value: &serde_json::Value) -> Option<ContextUsage> {
+    let used = value["input_tokens"].as_u64()?
+        + value["cache_creation_input_tokens"].as_u64().unwrap_or(0)
+        + value["cache_read_input_tokens"].as_u64().unwrap_or(0);
+    (used > 0).then_some(ContextUsage {
+        used,
+        limit: value["context_window"].as_u64(),
+    })
+}
+
+async fn claude(mut req: Request, ui: &Channel) -> Result<()> {
+    let approvals = ui.clone();
+    let env = claude_env(&req.home, &req.path);
     let mut extra_args = HashMap::new();
     if req.new_session {
         extra_args.insert("session-id".into(), Some(req.id.clone()));
@@ -340,14 +509,28 @@ async fn claude(req: Request, ui: &Channel) -> Result<()> {
     if let Some(effort) = req.choice.effort {
         extra_args.insert("effort".into(), Some(effort));
     }
+    let read_only = req.mode == Mode::ReadOnly;
+    let permission_mode = match req.mode {
+        Mode::ReadOnly => Some(PermissionMode::Plan),
+        Mode::Supervised => Some(PermissionMode::Default),
+        Mode::Edits => Some(PermissionMode::AcceptEdits),
+        Mode::Auto => {
+            extra_args.insert("permission-mode".into(), Some("auto".into()));
+            None
+        }
+        Mode::Full => Some(PermissionMode::BypassPermissions),
+    };
     let options = ClaudeAgentOptions {
         cli_path: Some(req.binary),
         cwd: Some(req.cwd.into()),
-        resume: (!req.new_session).then(|| req.id.clone()),
+        fork_session: req.fork.is_some(),
+        resume: req
+            .fork
+            .or_else(|| (!req.new_session).then(|| req.id.clone())),
         model: (!req.choice.id.slug.is_empty()).then_some(req.choice.id.slug),
         extra_args,
         include_partial_messages: true,
-        permission_mode: Some(PermissionMode::Default),
+        permission_mode,
         system_prompt: Some(SystemPromptConfig::Preset(SystemPromptPreset {
             preset_type: "preset".into(),
             preset: "claude_code".into(),
@@ -364,6 +547,9 @@ async fn claude(req: Request, ui: &Channel) -> Result<()> {
     .with_can_use_tool(move |tool, input, _| {
         let approvals = approvals.clone();
         async move {
+            if read_only && tool == "ExitPlanMode" {
+                return PermissionResult::deny_with_message("Read only selected in Meta Harness");
+            }
             if approvals
                 .ask(
                     Prompt::Once,
@@ -386,58 +572,263 @@ async fn claude(req: Request, ui: &Channel) -> Result<()> {
             let _ = timeout(INTERRUPT_WAIT, client.interrupt()).await;
             Ok(())
         }
-        result = async {
-            client.connect().await.context("Could not start Claude Code")?;
-            client.query(&req.prompt).await?;
-            ui.working("Working");
-            let mut bound = false;
-            let mut messages = client.receive_messages();
-            while let Some(message) = messages.next().await {
-                match message? {
-                    ClaudeMessage::System(system) if system.subtype == "init" => {
-                        if let Some(id) = system.data["session_id"].as_str() {
-                            ensure!(id == req.id, "Claude Code returned a different session");
-                            (ui.emit)(Update::Bound(req.id.clone()));
-                            bound = true;
-                        }
-                    }
-                    ClaudeMessage::StreamEvent(part) if part.parent_tool_use_id.is_none() => {
-                        ensure!(part.session_id == req.id, "Claude Code stream belongs to a different session");
-                        if let Some(text) = part.event["delta"]["text"].as_str() {
-                            (ui.emit)(Update::Delta(text.into()));
-                        }
-                    }
-                    ClaudeMessage::Assistant(message) if message.parent_tool_use_id.is_none() => {
-                        let text = message.text();
-                        if !text.is_empty() {
-                            (ui.emit)(Update::Text(text));
-                        }
-                        for tool in message.tool_uses() {
-                            ui.working(&format!("Using {}", tool.name));
-                        }
-                    }
-                    ClaudeMessage::Result(result) => {
-                        if result.is_error {
-                            bail!("{}", result.result.unwrap_or(result.subtype));
-                        }
-                        ensure!(result.session_id == req.id, "Claude Code completed a different session");
-                        if !bound { (ui.emit)(Update::Bound(req.id.clone())); }
-                        if let Some(text) = result.result.filter(|text| !text.is_empty()) {
-                            (ui.emit)(Update::Text(text));
-                        }
-                        return Ok(());
-                    }
-                    _ => {}
-                }
-            }
-            bail!("Claude Code disconnected before completing the turn")
-        } => result,
+        result = claude_turn(&mut client,ui,&req.id,&req.prompt,req.compact,&mut req.steering)=>result,
     };
     let _ = timeout(INTERRUPT_WAIT, client.disconnect()).await;
     result
 }
 
-pub fn list_models(harness: Harness) -> Result<Vec<Model>> {
+async fn claude_turn(
+    client: &mut ClaudeClient,
+    ui: &Channel,
+    id: &str,
+    prompt: &str,
+    compact: bool,
+    steering: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+) -> Result<()> {
+    client
+        .connect()
+        .await
+        .context("Could not start Claude Code")?;
+    client
+        .query(if compact { "/compact" } else { prompt })
+        .await?;
+    ui.working(if compact {
+        "Compacting context…"
+    } else {
+        "Working"
+    });
+    let mut bound = false;
+    let mut measured = false;
+    loop {
+        let message = {
+            let mut messages = client.receive_messages();
+            tokio::select! {
+                msg=messages.next()=>Ok(msg),
+                Some(text)=steering.recv()=>Err(text),
+            }
+        };
+        let message = match message {
+            Ok(Some(msg)) => msg?,
+            Ok(None) => break,
+            Err(text) => {
+                (ui.emit)(Update::Steered(
+                    client.query(&text).await.map_err(|e| e.to_string()),
+                ));
+                continue;
+            }
+        };
+        match message {
+            ClaudeMessage::System(system) if system.subtype == "init" => {
+                if let Some(reported_id) = system.data["session_id"].as_str() {
+                    ensure!(
+                        reported_id == id,
+                        "Claude Code returned a different session"
+                    );
+                    if !compact {
+                        (ui.emit)(Update::Bound(id.to_owned()));
+                    }
+                    bound = true;
+                }
+            }
+            ClaudeMessage::StreamEvent(part) if part.parent_tool_use_id.is_none() => {
+                ensure!(
+                    part.session_id == id,
+                    "Claude Code stream belongs to a different session"
+                );
+                if let Some(usage) = claude_usage(&part.event["message"]["usage"]) {
+                    measured = true;
+                    (ui.emit)(Update::Usage(usage));
+                }
+                if let Some(text) = part.event["delta"]["text"].as_str() {
+                    (ui.emit)(Update::Delta(text.into()));
+                }
+            }
+            ClaudeMessage::Assistant(message) if message.parent_tool_use_id.is_none() => {
+                let text = message.text();
+                if !text.is_empty() {
+                    (ui.emit)(Update::Text(text));
+                }
+                for tool in message.tool_uses() {
+                    ui.working(&format!("Using {}", tool.name));
+                }
+            }
+            ClaudeMessage::Result(result) => {
+                if result.is_error {
+                    bail!("{}", result.result.unwrap_or(result.subtype));
+                }
+                ensure!(
+                    result.session_id == id,
+                    "Claude Code completed a different session"
+                );
+                if compact {
+                    (ui.emit)(Update::Compacted);
+                    return Ok(());
+                }
+                if let Some(usage) = result
+                    .usage
+                    .as_ref()
+                    .filter(|_| !measured)
+                    .and_then(claude_usage)
+                {
+                    (ui.emit)(Update::Usage(usage));
+                }
+                if !bound {
+                    (ui.emit)(Update::Bound(id.to_owned()));
+                }
+                if let Some(text) = result.result.filter(|text| !text.is_empty()) {
+                    (ui.emit)(Update::Text(text));
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
+    bail!("Claude Code disconnected before completing the turn")
+}
+
+fn claude_env(home: &std::path::Path, path: &std::ffi::OsStr) -> HashMap<String, String> {
+    let mut env = HashMap::from([("PATH".into(), path.to_string_lossy().into_owned())]);
+    if let Some((var, dir)) = crate::providers::env_home(Harness::Claude, home) {
+        env.insert(var.into(), dir.display().to_string());
+    }
+    env
+}
+
+pub fn health(h: Harness, home: PathBuf) -> Result<crate::providers::Health> {
+    let (binary, path) = executable(h)?;
+    let dir = tempfile::tempdir()?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            timeout(
+                Duration::from_secs(30),
+                check_account(h, home, binary, path, dir.path()),
+            )
+            .await
+            .context("Account check timed out")?
+        })
+}
+
+async fn check_account(
+    h: Harness,
+    home: PathBuf,
+    binary: PathBuf,
+    path: OsString,
+    dir: &std::path::Path,
+) -> Result<crate::providers::Health> {
+    use crate::providers::{claude_account, limits, Health};
+    use claude_agents_sdk::_internal::{SubprocessTransport, Transport};
+    use serde_json::{json, Value};
+
+    if h == Harness::Codex {
+        let config = CodexConfig {
+            codex_bin: Some(binary),
+            cwd: Some(dir.into()),
+            env: [("PATH".into(), path), ("CODEX_HOME".into(), home.into())].into(),
+            ..Default::default()
+        }
+        .with_async_approval_handler(|_| async { Ok(codex_sdk_rs::ApprovalResponse::Decline) });
+        let client = AsyncCodex::new(config);
+        let result = async {
+            let info = client.account().await?;
+            let version = client
+                .metadata()?
+                .server_info
+                .and_then(|m| m.version)
+                .unwrap_or_default();
+            let ready = info.account.is_some() || !info.requires_openai_auth;
+            let account = match info.account {
+                Some(codex_sdk_rs::Account::Chatgpt {
+                    email, plan_type, ..
+                }) => format!(
+                    "{} · {}",
+                    email.as_deref().unwrap_or("ChatGPT"),
+                    plan_type.as_str()
+                ),
+                Some(codex_sdk_rs::Account::ApiKey) => "API key".into(),
+                _ if ready => "Configured service".into(),
+                _ => "Sign in required".into(),
+            };
+            let quota = if ready {
+                timeout(Duration::from_secs(8), client.rate_limits())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+            } else {
+                None
+            };
+            Ok(Health {
+                ready,
+                account,
+                version,
+                limits: limits(&serde_json::json!(quota)),
+                note: if ready && quota.is_none() {
+                    "The CLI did not return rate limits. Check your login if requests fail.".into()
+                } else {
+                    String::new()
+                },
+            })
+        }
+        .await;
+        let _ = timeout(INTERRUPT_WAIT, client.close()).await;
+
+        return result;
+    }
+    let options = ClaudeAgentOptions {
+        cli_path: Some(binary),
+        cwd: Some(dir.into()),
+        env: claude_env(&home, &path),
+        setting_sources: Some(vec![SettingSource::User]),
+        extra_args: [("no-session-persistence".into(), None)].into(),
+        ..Default::default()
+    };
+    let mut transport = SubprocessTransport::new(&options)?;
+    transport.connect().await?;
+    let result = async {
+        let mut rx = transport
+            .take_stdout_rx()
+            .context("No Claude response channel")?;
+        let mut info = Value::Null;
+        let mut usage = Value::Null;
+        for (id, request) in [
+            ("init", json!({"subtype":"initialize"})),
+            (
+                "limits",
+                json!({"subtype":"get_usage","skipBehaviors":true}),
+            ),
+        ] {
+            transport
+                .write(
+                    &json!({"type":"control_request","request_id":id,"request":request})
+                        .to_string(),
+                )
+                .await?;
+            let response = timeout(Duration::from_secs(10), async {
+                while let Some(Ok(msg)) = rx.recv().await {
+                    if msg["response"]["request_id"] == id {
+                        return msg["response"]["response"].clone();
+                    }
+                }
+                Value::Null
+            })
+            .await
+            .unwrap_or_default();
+            if id == "init" {
+                info = response;
+            } else {
+                usage = response;
+            }
+        }
+        claude_account(&info, &usage)
+    }
+    .await;
+    let _ = timeout(INTERRUPT_WAIT, transport.close()).await;
+    result
+}
+
+pub fn list_models(harness: Harness, home: PathBuf) -> Result<Vec<Model>> {
     let (binary, path) = executable(harness)?;
     let dir = tempfile::tempdir()?;
     tokio::runtime::Builder::new_current_thread()
@@ -450,7 +841,7 @@ pub fn list_models(harness: Harness) -> Result<Vec<Model>> {
                         let config = CodexConfig {
                             codex_bin: Some(binary),
                             cwd: Some(dir.path().into()),
-                            env: [("PATH".into(), path)].into(),
+                            env: [("PATH".into(), path), ("CODEX_HOME".into(), home.into())].into(),
                             client_name: "meta_harness".into(),
                             ..Default::default()
                         }
@@ -495,7 +886,7 @@ pub fn list_models(harness: Harness) -> Result<Vec<Model>> {
                             cli_path: Some(binary),
                             cwd: Some(dir.path().into()),
                             setting_sources: Some(vec![SettingSource::User]),
-                            env: [("PATH".into(), path.to_string_lossy().into_owned())].into(),
+                            env: claude_env(&home, &path),
                             extra_args: [("no-session-persistence".into(), None)].into(),
                             ..Default::default()
                         }));
@@ -571,6 +962,7 @@ mod tests {
             dir,
             Request {
                 new_session: false,
+                fork: None,
                 choice: Choice::default_for(harness),
                 id: "session-1".into(),
                 cwd: root.display().to_string(),
@@ -578,8 +970,239 @@ mod tests {
                 path: "/usr/bin:/bin".into(),
                 binary,
                 prompt: PROMPT.into(),
+                draft: Draft::default(),
+                mode: Mode::Supervised,
+                transfer: false,
+                compact: false,
+                ledger: agent_history_lib::Settings::at(root.join("ledger.json")),
+                steering: tokio::sync::mpsc::unbounded_channel().1,
             },
         )
+    }
+
+    fn calls(dir: &tempfile::TempDir) -> Vec<Value> {
+        fs::read_to_string(dir.path().join("requests"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn decline(update: Update) {
+        if let Update::Approval(a) = update {
+            a.answer.send(Reply::Decline).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn injection_falls_back_only_for_a_missing_method() {
+        use agent_history_lib::{Part, Role, Transcript, Turn};
+        let transcript = Transcript {
+            turns: vec![Turn {
+                key: "one".into(),
+                role: Role::User,
+                model: None,
+                timestamp_ms: None,
+                parts: vec![Part::Text {
+                    key: "start".into(),
+                    text: "prior question".into(),
+                }],
+            }],
+            usage: None,
+        };
+        let source = crate::catalog::SessionKey {
+            harness: Harness::Claude,
+            id: "peer".into(),
+        };
+        let seed = crate::handoff::excerpt(&source, &transcript, None);
+        for case in ["success", "old-cli", "disconnect"] {
+            let (dir, mut req) = fixture(Harness::Codex);
+            let store = req.ledger.clone();
+            fs::write(dir.path().join(case), "").unwrap();
+            req.transfer = true;
+            req.prompt = format!("{seed}{PROMPT}");
+            req.draft.files.push(dir.path().join("screenshot.png"));
+            req.draft
+                .skills
+                .push(("check".into(), dir.path().join("SKILL.md")));
+            req.mode = Mode::Edits;
+            let (channel, _stop) = Channel::new(decline);
+            let result = timeout(Duration::from_secs(8), codex(req, &channel))
+                .await
+                .unwrap();
+            let requests = calls(&dir);
+            let inject = requests
+                .iter()
+                .find(|r| r["method"] == "thread/inject_items")
+                .unwrap();
+            assert!(inject["params"]["items"][0]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("prior question"));
+            let send = requests.iter().find(|r| r["method"] == "turn/start");
+            if case == "disconnect" {
+                assert!(result.is_err() && send.is_none());
+                assert_eq!(
+                    store.section("deliveries").values().next().unwrap()["pending"],
+                    true
+                );
+                continue;
+            }
+            result.unwrap();
+            let input = &send.unwrap()["params"]["input"];
+            assert_eq!(input[1]["type"], "localImage");
+            assert_eq!(input[2]["type"], "skill");
+            if case == "old-cli" {
+                assert_eq!(input[0]["text"], format!("{seed}{PROMPT}"));
+                assert!(store.section("deliveries").is_empty());
+            } else {
+                assert_eq!(input[0]["text"], PROMPT);
+                assert_eq!(
+                    store.section("deliveries").values().next().unwrap()["pending"],
+                    false
+                );
+            }
+            let edit = requests.iter().find(|r| r["id"] == "edit").unwrap();
+            assert_eq!(edit["result"]["decision"], "accept");
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_rejects_an_unexpected_native_id_before_binding() {
+        let (_dir, mut req) = fixture(Harness::Claude);
+        req.id = "expected".into();
+        let (channel, _stop) = Channel::new(|update| assert!(!matches!(update, Update::Bound(_))));
+        let error = timeout(Duration::from_secs(8), claude(req, &channel))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(error.to_string().contains("different session"));
+    }
+
+    #[tokio::test]
+    async fn both_clis_accept_steering_on_the_original_session() {
+        for h in [Harness::Codex, Harness::Claude] {
+            let (dir, mut req) = fixture(h);
+            fs::write(dir.path().join("steer"), "").unwrap();
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            req.steering = rx;
+            req.mode = Mode::ReadOnly;
+            let (events, updates) = mpsc::channel();
+            let (channel, _stop) = Channel::new(move |u| {
+                events.send(u).unwrap();
+            });
+            tx.send("redirect".into()).unwrap();
+            timeout(Duration::from_secs(6), async {
+                if h == Harness::Codex {
+                    codex(req, &channel).await
+                } else {
+                    claude(req, &channel).await
+                }
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            let updates: Vec<_> = updates.try_iter().collect();
+            assert!(updates.iter().any(|u| matches!(u, Update::Steered(Ok(())))));
+            let requests = calls(&dir);
+            if h == Harness::Codex {
+                let steer = requests
+                    .iter()
+                    .find(|v| v["method"] == "turn/steer")
+                    .unwrap();
+                assert_eq!(steer["params"]["expectedTurnId"], "turn-1");
+                assert_eq!(steer["params"]["threadId"], "session-1");
+                let resume = requests
+                    .iter()
+                    .find(|v| v["method"] == "thread/resume")
+                    .unwrap();
+                assert_eq!(resume["params"]["sandbox"], "read-only");
+                assert_eq!(resume["params"]["approvalPolicy"], "never");
+            } else {
+                assert!(fs::read_to_string(dir.path().join("args"))
+                    .unwrap()
+                    .contains("plan"));
+                assert!(updates
+                    .iter()
+                    .any(|u| matches!(u, Update::Usage(ContextUsage { used: 610, .. }))));
+                assert_eq!(requests.iter().filter(|r| r["type"] == "user").count(), 2);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_native_fork_keeps_its_own_id_and_targets_the_original_parent() {
+        for h in [Harness::Codex, Harness::Claude] {
+            let (dir, mut req) = fixture(h);
+            req.fork = Some("parent".into());
+            req.new_session = true;
+            let (channel, _stop) = Channel::new(decline);
+            timeout(Duration::from_secs(8), async {
+                if h == Harness::Codex {
+                    codex(req, &channel).await
+                } else {
+                    claude(req, &channel).await
+                }
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            if h == Harness::Codex {
+                let requests = calls(&dir);
+                assert!(requests
+                    .iter()
+                    .any(|r| r["method"] == "thread/fork" && r["params"]["threadId"] == "parent"));
+                assert!(
+                    requests
+                        .iter()
+                        .any(|r| r["method"] == "turn/start"
+                            && r["params"]["threadId"] == "session-1")
+                );
+            } else {
+                let args = fs::read_to_string(dir.path().join("args")).unwrap();
+                assert!(args.contains("--resume\nparent\n"));
+                assert!(args.contains("--fork-session\n"));
+                assert!(args.contains("--session-id\nsession-1\n"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn compaction_uses_the_selected_session_and_waits_for_completion() {
+        for h in [Harness::Codex, Harness::Claude] {
+            let (dir, mut req) = fixture(h);
+            req.compact = true;
+            let (tx, rx) = mpsc::channel();
+            let (channel, _stop) = Channel::new(move |u| {
+                if matches!(u, Update::Compacted) {
+                    tx.send(()).unwrap();
+                }
+                decline(u);
+            });
+            timeout(Duration::from_secs(6), async {
+                if h == Harness::Codex {
+                    codex(req, &channel).await
+                } else {
+                    claude(req, &channel).await
+                }
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(rx.try_recv().is_ok());
+            let requests = calls(&dir);
+            if h == Harness::Codex {
+                assert!(requests
+                    .iter()
+                    .any(|r| r["method"] == "thread/compact/start"
+                        && r["params"]["threadId"] == "session-1"));
+                assert!(!requests.iter().any(|r| r["method"] == "turn/start"));
+            } else {
+                assert!(requests
+                    .iter()
+                    .any(|r| r["message"]["content"] == "/compact"));
+            }
+        }
     }
 
     async fn exercise(

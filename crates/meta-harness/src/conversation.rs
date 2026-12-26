@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::thread;
 
-use agent_history_lib::{Part, Role, SessionOperation, SessionScope, Transcript};
+use agent_history_lib::{Harness, Part, Role, SessionOperation, SessionScope, Transcript};
 use rune::TextEdit;
 use tokio::sync::watch;
 
@@ -16,13 +16,19 @@ pub struct Composer {
     pub draft: TextEdit,
     pub status: String,
     pub approvals: VecDeque<Approval>,
-    changes: HashMap<String, String>,
+    pub(crate) changes: HashMap<String, String>,
     pub answer_input: TextEdit,
     pub error: Option<String>,
     pub preview: Option<Preview>,
     pub cancel: Option<watch::Sender<bool>>,
-    generation: u64,
-    pending: Option<(SessionKey, crate::models::Choice)>,
+    pub record: crate::workspace::Record,
+    pub paused: bool,
+    pub suggestions: Vec<crate::compose::Suggestion>,
+    pub request: u64,
+    pub highlight: usize,
+    pub steer: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    pub(crate) generation: u64,
+    pub(crate) pending: Option<(SessionKey, crate::models::Choice)>,
 }
 
 pub struct Preview {
@@ -61,12 +67,6 @@ impl Preview {
 }
 
 impl Composer {
-    pub fn with_choice(choice: Option<crate::models::Choice>) -> Self {
-        Self {
-            choice,
-            ..Self::default()
-        }
-    }
     pub fn detail(&self, approval: &Approval) -> String {
         let runner::Prompt::FileChange(id) = &approval.prompt else {
             return approval.detail.clone();
@@ -85,6 +85,13 @@ impl Composer {
 
     pub fn running(&self) -> bool {
         self.cancel.is_some()
+    }
+
+    pub fn reset_edit(&mut self) {
+        self.draft = TextEdit::new(&self.record.draft.text);
+        self.draft.focused = true;
+        self.request += 1;
+        self.suggestions.clear();
     }
 
     pub fn stop(&mut self) {
@@ -117,20 +124,92 @@ impl App {
     }
 
     pub fn send_prompt(&mut self, key: &SessionKey) {
-        if self.scope != SessionScope::Live
-            || !self.supports(key, SessionOperation::Continue)
-            || self.running(key)
-            || self.snoozes.until(key).is_some()
+        if self
+            .open
+            .as_ref()
+            .is_none_or(|o| o.key != *key || o.transcript.is_none())
+            || !self.can_send(key)
         {
             return;
         }
-        let Some(open) = self.open.as_ref().filter(|open| &open.key == key) else {
+        self.save_draft(key);
+        if self.command(key) {
+            return;
+        }
+        let Some(c) = self.composers.get_mut(key) else {
             return;
         };
-        let Some(transcript) = &open.transcript else {
+        if c.record.draft.empty() {
+            return;
+        }
+        if c.running() || !c.record.queue.is_empty() {
+            c.record
+                .queue
+                .push_back(std::mem::take(&mut c.record.draft));
+            c.reset_edit();
+            self.save_draft(key);
+            self.drain_queues();
+        } else {
+            self.dispatch(key, false, false);
+        }
+    }
+
+    fn can_send(&self, key: &SessionKey) -> bool {
+        self.scope == SessionScope::Live
+            && self.supports(key, SessionOperation::Continue)
+            && self.snoozes.until(key).is_none()
+    }
+
+    pub fn drain_queues(&mut self) {
+        let ready: Vec<_> = self
+            .composers
+            .iter()
+            .filter(|(_, c)| {
+                !c.paused
+                    && !c.running()
+                    && !c.record.queue.is_empty()
+                    && c.record.start.as_ref().is_none_or(|s| s.bound.is_none())
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in ready {
+            self.dispatch(&key, true, false);
+        }
+    }
+
+    pub fn compact(&mut self, key: &SessionKey) {
+        if self.running(key) || self.work.local(key) {
+            self.toast("Compact an idle session after its first turn", None, true);
+            return;
+        }
+        self.panel = None;
+        self.dispatch(key, false, true);
+    }
+
+    fn dispatch(&mut self, key: &SessionKey, queued: bool, compact: bool) {
+        if !self.can_send(key) || self.running(key) {
+            return;
+        }
+        let Some(entry) = self.catalog.get(key) else {
             return;
         };
         let choice = self.choice(key);
+        let local = self.work.local(key);
+        if self.composers.get(key).is_some_and(|c| {
+            c.record.linking.as_ref().is_some_and(|target| {
+                target.harness == Harness::Codex && target.harness == choice.id.harness
+            })
+        }) {
+            self.workers.refresh_catalog(self.scope);
+            self.toast(
+                "Check the previous handoff",
+                Some("Waiting for the Codex session. Use /recover if it never appeared.".into()),
+                true,
+            );
+            return;
+        }
+        let mut source = entry.meta.clone();
+        let mut target = (!local && choice.id.harness == key.harness).then(|| source.clone());
         if self.pairs.is_peer(key) && choice.id.harness != key.harness {
             self.toast(
                 "Linked session unavailable",
@@ -139,19 +218,12 @@ impl App {
             );
             return;
         }
-        let mut source = open.meta.clone();
-        let mut target = (choice.id.harness == key.harness).then(|| source.clone());
         if let Some(pair) = self.pairs.pair(key) {
             let Some(peer) = self.catalog.get(&pair.peer) else {
-                self.toast(
-                    "Linked session unavailable",
-                    Some(
-                        "Refresh the session list or restore the missing session before sending."
-                            .into(),
-                    ),
-                    true,
-                );
-                self.workers.refresh_catalog(self.scope);
+                if !queued {
+                    self.toast("Linked session unavailable",Some("Refresh the session list or restore the missing session before sending.".into()),true);
+                    self.workers.refresh_catalog(self.scope);
+                }
                 return;
             };
             if pair.active == pair.peer.harness {
@@ -161,66 +233,166 @@ impl App {
                 target = Some(peer.meta.clone());
             }
         }
-        let switching = source.harness != choice.id.harness;
-        let composer = self.composers.entry(key.clone()).or_default();
-        let prompt = composer.draft.text.clone();
-        if prompt.trim().is_empty() {
+        if compact && target.is_none() {
+            self.toast("This provider has no context yet", None, true);
             return;
         }
-        composer.draft = TextEdit::default();
-        composer.error = None;
-        composer.pending = None;
-        composer.generation += 1;
-        composer.preview = Some(Preview::new(transcript, prompt.clone()));
-        let generation = composer.generation;
-        let key = key.clone();
+        let Some(c) = self.composers.get_mut(key) else {
+            return;
+        };
+        let start = c.record.start.clone();
+        if let Some(parent) = start
+            .as_ref()
+            .and_then(|s| s.fork.as_ref())
+            .filter(|p| p.harness == choice.id.harness)
+        {
+            if self
+                .catalog
+                .get(parent)
+                .is_none_or(|e| e.meta.path != source.path)
+            {
+                self.toast(
+                    "Cannot fork this session",
+                    Some("Its parent is unavailable or has moved.".into()),
+                    true,
+                );
+                return;
+            }
+        }
+        if start.as_ref().is_some_and(|s| s.bound.is_some()) {
+            self.workers.refresh_catalog(self.scope);
+            self.toast(
+                "Waiting for the new native session",
+                Some("Refresh the session list before sending again.".into()),
+                true,
+            );
+            return;
+        }
+        if !c.record.allows(c.record.mode) {
+            c.record.mode = crate::workspace::Mode::ReadOnly;
+        }
+        let draft = if compact {
+            Default::default()
+        } else if queued {
+            let Some(next) = c.record.queue.pop_front() else {
+                return;
+            };
+            next
+        } else {
+            c.paused = false;
+            let draft = std::mem::take(&mut c.record.draft);
+            c.reset_edit();
+            draft
+        };
+        let (sender, steering) = tokio::sync::mpsc::unbounded_channel();
+        c.steer = (!compact).then_some(sender);
+        c.record.active = (!compact).then(|| draft.clone());
+        c.error = None;
+        c.pending = None;
+        c.choice = Some(choice.clone());
+        c.generation += 1;
+        if !compact {
+            let transcript = self
+                .open
+                .as_ref()
+                .filter(|o| o.key == *key)
+                .and_then(|o| o.transcript.as_deref());
+            c.preview = Some(Preview::new(
+                transcript.unwrap_or(&Transcript::default()),
+                draft.display(),
+            ));
+        }
+        let generation = c.generation;
+        let id = key.clone();
         let outbox = self.workers.outbox();
         let emit = move |update| {
             outbox.send(Message::Turn {
-                key: key.clone(),
+                key: id.clone(),
                 generation,
                 update,
             });
         };
         let (channel, stop) = Channel::new(emit.clone());
-        composer.cancel = Some(stop);
-        composer.status = if switching {
+        c.cancel = Some(stop);
+        c.status = if compact {
+            "Compacting…"
+        } else if local {
+            "Starting…"
+        } else if source.harness != choice.id.harness {
             "Preparing handoff…"
         } else {
             "Resuming…"
         }
         .into();
+        let usage = c.record.usage.get(&choice.id.harness).cloned();
+        let spec = runner::RunSpec {
+            source,
+            target,
+            choice,
+            draft,
+            mode: c.record.mode,
+            start,
+            usage,
+            steering,
+            compact,
+        };
+        self.save_draft(key);
         let history = self.workers.history.clone();
         let demo = self.demo.is_some();
         thread::spawn(move || {
             let result = if demo {
-                emit(Update::Text(
-                    "Demo only. No agent was contacted and no project files were changed.".into(),
-                ));
+                if compact {
+                    emit(Update::Compacted);
+                } else {
+                    emit(Update::Text(
+                        "Demo only. No agent was contacted and no project files were changed."
+                            .into(),
+                    ));
+                }
                 Ok(())
             } else {
-                runner::run(&history, source, target, choice, prompt, channel)
-                    .map_err(|error| format!("{error:#}"))
+                runner::run(&history, spec, channel).map_err(|error| format!("{error:#}"))
             };
             emit(Update::Finished(result));
         });
     }
 
     pub fn link_recorded_sessions(&mut self) {
+        if self.scope != SessionScope::Live
+            || !self.work.records.values().any(|r| r.linking.is_some())
+        {
+            return;
+        }
         let ready: Vec<_> = self
-            .composers
-            .iter()
-            .filter_map(|(key, c)| {
-                let (target, _) = c.pending.as_ref()?;
-                (self.pairs.pair(key).is_none()
+            .catalog
+            .entries()
+            .filter_map(|entry| {
+                let key = entry.key();
+                let target = self.work.records.get(&key.row_key())?.linking.as_ref()?;
+                (self.pairs.pair(&key).is_none()
                     && target.harness != key.harness
                     && self.catalog.get(target).is_some())
-                .then(|| key.clone())
+                .then(|| (key, target.clone()))
             })
             .collect();
-        for key in ready {
-            self.accept_session(&key);
+        if ready.is_empty() {
+            return;
         }
+        for (root, target) in ready {
+            if let Err(error) = self.pairs.link(&self.settings, &root, target, root.harness) {
+                self.toast("Couldn't save handoff", Some(error.to_string()), true);
+                continue;
+            }
+            if let Some(c) = self.composers.get_mut(&root) {
+                c.record.linking = None;
+                self.save_draft(&root);
+            } else if let Some(mut record) = self.work.records.get(&root.row_key()).cloned() {
+                record.linking = None;
+                self.work.set(&root, Some(record));
+            }
+        }
+        self.rebuild_items();
+        self.follow_pair();
     }
 
     fn accept_session(&mut self, key: &SessionKey) {
@@ -228,6 +400,9 @@ impl App {
         else {
             return;
         };
+        if let Some(c) = self.composers.get_mut(key) {
+            c.record.linking = None;
+        }
         if self.pairs.active(key) != native.harness {
             if let Err(error) = self.pairs.activate(&self.settings, key, native) {
                 self.toast("Couldn't save handoff", Some(error.to_string()), true);
@@ -270,14 +445,50 @@ impl App {
                 let Some(choice) = composer.choice.clone() else {
                     return true;
                 };
-                composer.pending = Some((
-                    SessionKey {
+                if let Some(start) = &mut composer.record.start {
+                    start.bound = Some(SessionKey {
                         harness: choice.id.harness,
                         id,
-                    },
-                    choice,
-                ));
+                    });
+                    self.save_draft(&key);
+                    return true;
+                }
+                let native = SessionKey {
+                    harness: choice.id.harness,
+                    id,
+                };
+                if native.harness != key.harness && self.pairs.pair(&key).is_none() {
+                    composer.record.linking = Some(native.clone());
+                }
+                composer.pending = Some((native, choice));
+                self.save_draft(&key);
                 self.link_recorded_sessions();
+            }
+            Update::Usage(usage) => {
+                if let Some(choice) = &composer.choice {
+                    composer.record.usage.insert(choice.id.harness, usage);
+                }
+                self.save_draft(&key);
+            }
+            Update::Compacted => {
+                if let Some(choice) = &composer.choice {
+                    composer.record.usage.remove(&choice.id.harness);
+                }
+                self.toast("Context compacted", None, false);
+            }
+            Update::Steered(result) => {
+                if let Some(draft) = composer.record.steering.take() {
+                    if let Err(e) = result {
+                        composer.paused = true;
+                        composer.record.queue.push_front(draft);
+                        composer.error = Some(format!(
+                            "Review the queued instruction. Steering failed. {e}"
+                        ));
+                    } else {
+                        composer.status = "Instruction sent".into();
+                    }
+                }
+                self.save_draft(&key);
             }
             Update::Working(status) => composer.status = status,
             Update::Delta(delta) => {
@@ -328,17 +539,50 @@ impl App {
                 composer.changes.clear();
                 composer.answer_input = TextEdit::default();
                 composer.status = if stopped { "Stopped" } else { "" }.into();
+                composer.steer = None;
+                if let Some(pending) = composer.record.steering.take() {
+                    composer.paused = true;
+                    composer.record.queue.push_front(pending);
+                    composer.error = Some(
+                        "Steering unconfirmed. Check the transcript before sending again.".into(),
+                    );
+                }
+                let active = composer.record.active.take();
+                if stopped || result.is_err() {
+                    composer.paused = true;
+                    if let Some(draft) = active {
+                        if composer.record.queue.is_empty()
+                            && composer.record.draft.empty()
+                            && composer.draft.text.is_empty()
+                        {
+                            composer.record.draft = draft;
+                            composer.reset_edit();
+                        } else {
+                            composer.record.queue.push_front(draft);
+                        }
+                        composer.preview = None;
+                    }
+                }
+                if composer
+                    .record
+                    .linking
+                    .as_ref()
+                    .is_some_and(|id| id.harness == Harness::Claude)
+                    && self.pairs.pair(&key).is_none()
+                    && result.is_err()
+                {
+                    composer.record.linking = None;
+                }
                 if result.is_ok() && !stopped {
                     self.accept_session(&key);
                 } else if let Some(error) = result.err().filter(|_| !stopped) {
-                    if let Some(preview) = composer.preview.take() {
-                        composer.draft = TextEdit::new(preview.prompt);
-                    }
                     composer.error = Some(error.clone());
                     self.set_snooze(&key, None);
                     self.toast("Couldn't continue session", Some(error), true);
                 }
+                self.save_draft(&key);
                 self.check_blocker(&key);
+                self.drain_queues();
                 self.workers.refresh_catalog(self.scope);
             }
         }

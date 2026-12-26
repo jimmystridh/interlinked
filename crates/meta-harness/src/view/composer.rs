@@ -6,7 +6,12 @@ use crate::catalog::SessionKey;
 use crate::runner::{Approval, Prompt, Reply};
 use crate::state::{App, OpenSession};
 
-use super::{glyphs, harness_mark, transcript::COLUMN_WIDTH};
+use super::{
+    glyphs, harness_mark,
+    panels::{action, meter},
+    transcript::COLUMN_WIDTH,
+};
+use crate::workspace::Panel;
 
 fn centered(content: El) -> El {
     row()
@@ -72,7 +77,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
     }
     let choice = s.choice(key);
     let harness = choice.id.harness;
-    let switching = harness != s.pairs.active(key);
+    let switching = !s.work.local(key) && harness != s.pairs.active(key);
     let mut body = col()
         .w_full()
         .gap(8.0)
@@ -102,23 +107,161 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 ),
         );
     }
+    if !c.running()
+        && (c.record.start.as_ref().is_some_and(|s| s.bound.is_some())
+            || c.record.linking.is_some()
+            || c.error.as_ref().is_some_and(|e| e.contains("/recover")))
+    {
+        let id = key.clone();
+        body = body.child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(
+                    text(
+                        "Check the destination before retrying. It may have received this message.",
+                    )
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .wrap_anywhere()
+                    .shrink(),
+                )
+                .child(action(k, "Enable retry", move |s| s.recover_delivery(&id))),
+        );
+    }
     if let Some(request) = c.approvals.front() {
         body = body.child(approval(key, request, c, k));
-    } else if !c.running() {
+    } else {
+        if let Some(relation) = &c.record.relation {
+            let parent = relation.parent.clone();
+            body = body.child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .justify_between()
+                    .child(
+                        action(
+                            k,
+                            format!("← {} · {}", relation.kind.label(), relation.name),
+                            move |s| s.select(parent.clone()),
+                        )
+                        .shrink(),
+                    )
+                    .child(action(k, "Quote reply in parent", App::add_back)),
+            );
+        }
+        let mut items = col().w_full().max_h(82.).scroll(ScrollSpec::default());
+        let attached = &c.record.draft;
+        for (i, (label, skill)) in attached
+            .files
+            .iter()
+            .map(|p| (p.display().to_string(), false))
+            .chain(
+                attached
+                    .skills
+                    .iter()
+                    .map(|(name, _)| (format!("Skill · {name}"), true)),
+            )
+            .enumerate()
+        {
+            let index = if skill { i - attached.files.len() } else { i };
+            let remove = key.clone();
+            items = items.child(
+                row()
+                    .key(format!("attached/{i}"))
+                    .w_full()
+                    .center_y()
+                    .child(
+                        text(label)
+                            .font(k.ty.small)
+                            .color(k.c.text_muted)
+                            .grow(1.)
+                            .truncate(),
+                    )
+                    .child(action(k, "Remove", move |s| {
+                        if let Some(c) = s.composers.get_mut(&remove) {
+                            if skill && index < c.record.draft.skills.len() {
+                                c.record.draft.skills.remove(index);
+                            } else if !skill && index < c.record.draft.files.len() {
+                                c.record.draft.files.remove(index);
+                            }
+                        }
+                        s.save_draft(&remove);
+                    })),
+            );
+        }
+        if !attached.files.is_empty() || !attached.skills.is_empty() {
+            body = body.child(items);
+        }
+        if !c.suggestions.is_empty() && c.draft.focused {
+            let mut list = col().w_full().gap(1.);
+            for (i, item) in c.suggestions.iter().enumerate() {
+                let id = key.clone();
+                let mut option = action(k, item.label(), move |s| s.pick_suggestion(&id, i))
+                    .key(format!("suggestion/{i}"))
+                    .w_full();
+                if c.highlight == i {
+                    option = option.fill(k.c.surface_hover);
+                }
+                list = list.child(option);
+            }
+            body = body.child(list);
+        }
+        let paste = key.clone();
+        let change = key.clone();
         let edit = key.clone();
         let send = key.clone();
         let escape = key.clone();
         body = body.child(
             TextArea::new(&c.draft)
                 .label("Message")
-                .placeholder(format!("Continue with {}…", harness.label()))
+                .placeholder(if c.running() {
+                    "Queue a follow-up or steer this turn…".to_owned()
+                } else {
+                    format!(
+                        "Message {}…   @ files   $ skills   / commands",
+                        harness.label()
+                    )
+                })
                 .plain()
                 .width(None)
                 .auto_grow(2, 6)
                 .wrap_anywhere()
                 .on_edit_opt(move |s: &mut App| s.composers.get_mut(&edit).map(|c| &mut c.draft))
-                .on_submit(move |s: &mut App, _| s.send_prompt(&send))
+                .on_change(move |s: &mut App, _| s.draft_changed(&change))
+                .on_input_paste(move |s: &mut App, data, _| s.paste_attachment(&paste, data))
+                .on_submit(move |s: &mut App, _| {
+                    if let Some(c) = s.composers.get(&send).filter(|c| !c.suggestions.is_empty()) {
+                        s.pick_suggestion(&send, c.highlight);
+                    } else {
+                        s.send_prompt(&send);
+                    }
+                })
                 .on_key(move |s: &mut App, event, _| {
+                    if event.key == Key::Enter && event.mods.cmd {
+                        s.steer(&escape);
+                        return true;
+                    }
+                    if let Some(c) = s
+                        .composers
+                        .get_mut(&escape)
+                        .filter(|c| !c.suggestions.is_empty())
+                    {
+                        let n = c.suggestions.len();
+                        let selected = c.highlight;
+                        match event.key {
+                            Key::Escape => {
+                                c.suggestions.clear();
+                                c.request += 1;
+                            }
+                            Key::Down => c.highlight = (selected + 1) % n,
+                            Key::Up => c.highlight = (selected + n - 1) % n,
+                            Key::Tab | Key::Enter => s.pick_suggestion(&escape, selected),
+                            _ => return false,
+                        }
+                        return true;
+                    }
                     if event.key != Key::Escape {
                         return false;
                     }
@@ -132,27 +275,59 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         );
     }
     let target = key.clone();
-    let action = if c.running() {
-        Button::new("Stop")
-            .variant(ButtonVariant::Outline)
-            .on_press(move |s: &mut App| {
-                if let Some(c) = s.composers.get_mut(&target) {
-                    c.stop();
-                }
+    let empty = c.draft.text.trim().is_empty()
+        && c.record.draft.files.is_empty()
+        && c.record.draft.skills.is_empty();
+    let mut actions = row().center_y().gap(6.);
+    if c.running() {
+        let steer = key.clone();
+        if c.steer.is_some() && c.approvals.is_empty() {
+            actions = actions.child(
+                Button::new("Steer")
+                    .variant(ButtonVariant::Ghost)
+                    .disabled(empty || c.record.steering.is_some())
+                    .on_press(move |s: &mut App| s.steer(&steer))
+                    .build(k)
+                    .key("steer-turn")
+                    .help("Send to the running turn · ⌘↩"),
+            );
+        }
+        actions = actions.child(
+            Button::new("Stop")
+                .variant(ButtonVariant::Outline)
+                .on_press(move |s: &mut App| {
+                    if let Some(c) = s.composers.get_mut(&target) {
+                        c.stop();
+                    }
+                })
+                .build(k)
+                .key("stop-turn"),
+        );
+    }
+    if c.approvals.is_empty() {
+        let target = key.clone();
+        actions = actions.child(
+            Button::new(if c.running() || !c.record.queue.is_empty() {
+                "Queue"
+            } else {
+                "Send"
             })
-            .build(k)
-            .key("stop-turn")
-    } else {
-        Button::new("Send")
             .icon(&glyphs::SEND)
             .variant(ButtonVariant::Submit)
-            .disabled(c.draft.text.trim().is_empty() || open.transcript.is_none())
+            .disabled(
+                empty
+                    || open.transcript.is_none()
+                    || c.record.start.as_ref().is_some_and(|s| s.bound.is_some()) && !c.running(),
+            )
             .on_press(move |s: &mut App| s.send_prompt(&target))
             .build(k)
-            .key("send-turn")
-    };
+            .key("send-turn"),
+        );
+    }
     let hint = if !c.status.is_empty() {
         c.status.clone()
+    } else if c.paused && !c.record.queue.is_empty() {
+        "Queue paused".into()
     } else if s.demo.is_some() {
         "Demo · offline".into()
     } else if switching {
@@ -209,6 +384,60 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 rune::icon(&rune_theme_opencode::icons::CHEVRON_DOWN, 12.).color(k.c.icon_muted),
             );
     }
+    if c.approvals.is_empty() {
+        let id = key.clone();
+        let mut bar = row().center_y().w_full().gap(2.);
+        if s.demo.is_none() {
+            bar = bar.child(
+                row()
+                    .h(26.)
+                    .px(8.)
+                    .radius(k.radius.md)
+                    .center_y()
+                    .role("button")
+                    .label("Attach files or folders")
+                    .help("Attach files or folders")
+                    .cursor(rune::Cursor::Pointer)
+                    .hover_fill(k.c.surface_hover)
+                    .on_press(move |s: &mut App, tx: &mut Tx| s.choose_files(id.clone(), tx))
+                    .child(rune::icon(&rune_theme_opencode::icons::PLUS, 14.).color(k.c.text_muted))
+                    .key("attach"),
+            );
+        }
+        let count = c.record.queue.len() + c.record.stashes.len();
+        bar = bar
+            .child(
+                action(k, c.record.mode.label(), |s| {
+                    s.panel = Some(Panel::Permissions(false))
+                })
+                .key("mode")
+                .help("Session permissions"),
+            )
+            .child(
+                action(k, meter(s, key), |s| s.panel = Some(Panel::Context))
+                    .key("context")
+                    .help("Context usage and compaction"),
+            )
+            .child(
+                action(
+                    k,
+                    if count > 0 {
+                        format!("Queue · {count}")
+                    } else {
+                        "Queue".into()
+                    },
+                    |s| s.panel = Some(Panel::Queue),
+                )
+                .key("queue")
+                .help("Queued messages and saved drafts"),
+            )
+            .child(
+                action(k, "Related", |s| s.panel = Some(Panel::Related))
+                    .key("related")
+                    .help("Side chats, forks and delegation"),
+            );
+        body = body.child(bar);
+    }
     let controls = row()
         .w_full()
         .center_y()
@@ -222,7 +451,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 .child(model)
                 .child(text(hint).font(k.ty.small).color(k.c.text_faint).truncate()),
         )
-        .child(action);
+        .child(actions);
     centered(body.child(controls).key("composer")).pb(8.0)
 }
 

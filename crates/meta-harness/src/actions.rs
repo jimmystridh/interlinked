@@ -2,8 +2,8 @@
 //! the Session's Harness supports the operation.
 
 use agent_history_lib::{
-    copy_session, export_html, open_in_claude_desktop, Destination, ResumeCommand,
-    SessionOperation, SessionScope, TransferRoots,
+    copy_session, export_html, open_in_claude_desktop, Destination, SessionOperation, SessionScope,
+    TransferRoots,
 };
 use rune::{PopupAnchor, PopupItem, PopupMenu, TextEdit, Tx};
 
@@ -29,6 +29,27 @@ pub fn open_session_menu(s: &mut App, key: &SessionKey, anchor: PopupAnchor, tx:
 /// agent is still running, the ones that change it are greyed out under a
 /// line saying why.
 fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
+    if s.work.local(key) {
+        let waiting = s
+            .work
+            .records
+            .get(&key.row_key())
+            .and_then(|r| r.start.as_ref()?.bound.as_ref())
+            .is_some();
+        return Some(
+            PopupMenu::new().item(
+                PopupItem::new(
+                    "discard",
+                    if waiting {
+                        "Remove local draft only"
+                    } else {
+                        "Discard unsent session"
+                    },
+                )
+                .enabled(!s.running(key)),
+            ),
+        );
+    }
     let meta = s.catalog.get(key)?.meta.clone();
     let supports = |operation| s.supports(key, operation);
     let blocker = s.blocker(key);
@@ -182,6 +203,12 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
     let Some(entry) = s.catalog.get(key) else {
         return;
     };
+    if s.work.local(key) {
+        if action == "discard" {
+            s.discard_local(key);
+        }
+        return;
+    }
     let pair = s.pairs.pair(key).cloned();
     if pair.is_some() && matches!(action, "duplicate" | "repath") {
         return;
@@ -207,7 +234,7 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
                 s.set_snooze(key, Some(ms));
             }
         }
-        "copy-resume" => match ResumeCommand::for_session(&meta, &s.settings) {
+        "copy-resume" => match s.terminal_command(&meta) {
             Ok(resume) => {
                 tx.copy(resume.shell_line());
                 s.toast("Resume command copied", Some(resume.shell_line()), false);
@@ -363,7 +390,7 @@ pub fn resume_in(s: &mut App, key: &SessionKey, terminal: Terminal) {
         s.toast("Linked session unavailable", None, true);
         return;
     };
-    let resume = match ResumeCommand::for_session(&entry.meta, &s.settings) {
+    let resume = match s.terminal_command(&entry.meta) {
         Ok(resume) => resume,
         Err(error) => {
             s.toast("Can't resume this session", Some(error.to_string()), true);

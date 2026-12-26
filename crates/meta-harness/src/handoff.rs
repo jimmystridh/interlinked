@@ -1,5 +1,5 @@
 //! The original row owns the two native sessions. The peer's recorded user
-//! messages are the delivery receipts, so a failed send cannot advance a cursor.
+//! messages and acknowledged injections are the delivery receipts.
 use std::collections::HashMap;
 
 use agent_history_lib::{
@@ -90,6 +90,17 @@ impl Pairs {
         root: &SessionKey,
         target: SessionKey,
     ) -> Result<()> {
+        let active = target.harness;
+        self.link(settings, root, target, active)
+    }
+
+    pub fn link(
+        &mut self,
+        settings: &Settings,
+        root: &SessionKey,
+        target: SessionKey,
+        active: Harness,
+    ) -> Result<()> {
         if root == &target && self.pair(root).is_none() {
             return Ok(());
         }
@@ -101,7 +112,7 @@ impl Pairs {
         let pair = Pair {
             root: root.clone(),
             peer: peer.clone(),
-            active: target.harness,
+            active,
         };
         let value = serde_json::to_value(&pair)?;
         self.insert(pair.clone());
@@ -144,7 +155,8 @@ struct History {
 }
 
 fn unpack(text: &str) -> Option<(History, &str)> {
-    let (json, prompt) = text.strip_prefix(PREFIX)?.split_once(MESSAGE)?;
+    let rest = text.strip_prefix(PREFIX)?;
+    let (json, prompt) = rest.split_once(MESSAGE).unwrap_or((rest.trim(), ""));
     Some((serde_json::from_str(json).ok()?, prompt))
 }
 
@@ -197,17 +209,50 @@ fn cursor(turn: &Turn) -> &str {
     turn.parts.last().map_or(&turn.key, Part::key)
 }
 
+#[cfg(test)]
 fn pack(
     source: SessionKey,
     transcript: &Transcript,
     target: &Transcript,
     prompt: String,
 ) -> String {
+    pack_history(source, transcript, target, prompt, None, BUDGET)
+}
+
+pub fn excerpt(source: &SessionKey, transcript: &Transcript, until: Option<usize>) -> String {
+    let end = until.map_or(transcript.turns.len(), |i| {
+        i.saturating_add(1).min(transcript.turns.len())
+    });
+    let selected = Transcript {
+        turns: transcript.turns[..end].to_vec(),
+        ..Default::default()
+    };
+    pack_history(
+        source.clone(),
+        &selected,
+        &Transcript::default(),
+        String::new(),
+        None,
+        BUDGET,
+    )
+}
+
+fn pack_history(
+    source: SessionKey,
+    transcript: &Transcript,
+    target: &Transcript,
+    prompt: String,
+    acknowledged: Option<String>,
+    budget: usize,
+) -> String {
     let Some(last) = transcript.turns.last() else {
         return prompt;
     };
-    let start = receipt(target, &source)
-        .and_then(|through| transcript.turns.iter().rposition(|t| cursor(t) == through))
+    let start = [receipt(target, &source), acknowledged]
+        .into_iter()
+        .flatten()
+        .filter_map(|through| transcript.turns.iter().rposition(|t| cursor(t) == through))
+        .max()
         .map_or(0, |i| i + 1);
     let turns = &transcript.turns[start..];
     if turns.is_empty() {
@@ -220,7 +265,7 @@ fn pack(
         messages: Vec::new(),
     };
     let overhead = PREFIX.len() + MESSAGE.len() + serde_json::to_string(&history).unwrap().len();
-    let mut remaining = BUDGET.saturating_sub(overhead);
+    let mut remaining = budget.saturating_sub(overhead);
     let first = turns
         .iter()
         .position(|t| t.role == Role::User && quote(t).is_some());
@@ -262,18 +307,107 @@ fn pack(
     format!("{PREFIX}{json}{MESSAGE}{prompt}")
 }
 
+#[derive(Serialize, Deserialize)]
+struct Delivery {
+    through: String,
+    pending: bool,
+}
+
+fn delivery_key(target: &SessionKey, source: &SessionKey) -> String {
+    format!("{}/from/{}", target.row_key(), source.row_key())
+}
+
+pub fn ledger(history: &AgentHistory) -> Settings {
+    Settings::at(history.data_dir().join("workspace/handoffs.json"))
+}
+
+pub fn retry(store: &Settings, target: &SessionKey, source: &SessionKey) -> Result<()> {
+    store.update_section("deliveries", |rows| {
+        let key = delivery_key(target, source);
+        if rows.get(&key).is_some_and(|v| v["pending"] == true) {
+            rows.remove(&key);
+        }
+    })?;
+    Ok(())
+}
+
+pub struct Injection<'a> {
+    pub context: &'a str,
+    pub prompt: &'a str,
+    key: String,
+    through: String,
+}
+
+impl<'a> Injection<'a> {
+    pub fn from(text: &'a str, id: &str) -> Option<Self> {
+        let (history, prompt) = unpack(text)?;
+        let (context, _) = text.split_once(MESSAGE)?;
+        let target = SessionKey {
+            harness: Harness::Codex,
+            id: id.into(),
+        };
+        Some(Self {
+            context,
+            prompt,
+            key: delivery_key(&target, &history.source),
+            through: history.through,
+        })
+    }
+
+    pub fn record(&self, store: &Settings, pending: bool) -> Result<()> {
+        store.update_section("deliveries", |rows| {
+            rows.insert(
+                self.key.clone(),
+                serde_json::json!(Delivery {
+                    through: self.through.clone(),
+                    pending
+                }),
+            );
+        })?;
+        Ok(())
+    }
+    pub fn unsupported(&self, store: &Settings) -> Result<()> {
+        store.update_section("deliveries", |rows| {
+            rows.remove(&self.key);
+        })?;
+        Ok(())
+    }
+}
+
 pub fn prepare(
     history: &AgentHistory,
     source: &ConversationMeta,
     target: Option<&ConversationMeta>,
     prompt: String,
+    usage: Option<&crate::workspace::ContextUsage>,
 ) -> Result<String> {
     let from = history.get_transcript_for(&source.locator())?;
     let to = target
         .map(|m| history.get_transcript_for(&m.locator()))
         .transpose()?
         .unwrap_or_default();
-    Ok(pack(SessionKey::of(source), &from, &to, prompt))
+    let source = SessionKey::of(source);
+    let mut through = None;
+    if let Some(target) = target {
+        let key = delivery_key(&SessionKey::of(target), &source);
+        if let Some(value) = ledger(history).section("deliveries").get(&key) {
+            let delivery: Delivery = serde_json::from_value(value.clone())?;
+            ensure!(!delivery.pending || receipt(&to,&source).as_ref()==Some(&delivery.through),
+                "Codex disconnected during context delivery. Review the destination, then use /recover to permit a retry if needed.");
+            through = Some(delivery.through);
+        }
+    }
+    let budget = usage
+        .and_then(|u| Some(u.limit?.saturating_sub(u.used).saturating_sub(2048)))
+        .map_or(BUDGET, |available| {
+            BUDGET.min(
+                (available as usize)
+                    .saturating_mul(4)
+                    .saturating_sub(prompt.len()),
+            )
+        });
+    ensure!(budget>=1024,"Too little room for a handoff. Select the destination model and compact its context first.");
+    Ok(pack_history(source, &from, &to, prompt, through, budget))
 }
 
 pub fn read(
@@ -284,8 +418,26 @@ pub fn read(
     let own = history.get_transcript_for(&root.locator())?;
     match peer {
         Some((pair, locator)) => Ok(merge(pair, &own, &history.get_transcript_for(locator)?)),
-        None => Ok(own),
+        None => Ok(clean(own)),
     }
+}
+
+pub fn clean(mut transcript: Transcript) -> Transcript {
+    for turn in &mut transcript.turns {
+        if turn.role == Role::User {
+            turn.parts.retain_mut(|p| {
+                if let Part::Text { text, .. } = p {
+                    if let Some((_, prompt)) = unpack(text) {
+                        *text = prompt.to_owned();
+                        return !text.is_empty();
+                    }
+                }
+                true
+            });
+        }
+    }
+    transcript.turns.retain(|t| !t.parts.is_empty());
+    transcript
 }
 
 pub fn merge(pair: &Pair, root: &Transcript, peer: &Transcript) -> Transcript {
@@ -331,13 +483,6 @@ pub fn merge(pair: &Pair, root: &Transcript, peer: &Transcript) -> Transcript {
         let mut turn = turn.clone();
         turn.key = format!("{badge}/{}", turn.key);
         for part in &mut turn.parts {
-            if turn.role == Role::User {
-                if let Part::Text { text, .. } = part {
-                    if let Some((_, prompt)) = unpack(text) {
-                        *text = prompt.to_owned();
-                    }
-                }
-            }
             let id = match part {
                 Part::Text { key, .. } | Part::Thinking { key, .. } | Part::Notice { key, .. } => {
                     key
@@ -348,14 +493,14 @@ pub fn merge(pair: &Pair, root: &Transcript, peer: &Transcript) -> Transcript {
         }
         turns.push(turn);
     }
-    Transcript {
+    clean(Transcript {
         turns,
         usage: if pair.active == pair.root.harness {
             root.usage
         } else {
             peer.usage
         },
-    }
+    })
 }
 
 #[cfg(test)]

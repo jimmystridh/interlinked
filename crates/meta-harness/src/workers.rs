@@ -39,6 +39,21 @@ const SEMANTIC_INTERVAL: Duration = Duration::from_secs(120);
 const SEARCH_HITS: usize = 50;
 
 pub enum Message {
+    Health {
+        harness: agent_history_lib::Harness,
+        result: Result<crate::providers::Health, String>,
+    },
+    AccountStatus(String),
+    Attached {
+        key: SessionKey,
+        file: std::path::PathBuf,
+    },
+    Suggestions {
+        key: SessionKey,
+        request: u64,
+        rows: Vec<crate::compose::Suggestion>,
+    },
+    StorageError(String),
     Models {
         harness: agent_history_lib::Harness,
         result: Result<Vec<crate::models::Model>, String>,
@@ -206,7 +221,7 @@ fn combined(
 ) -> Arc<Transcript> {
     Arc::new(match peer {
         Some((pair, stream)) => crate::handoff::merge(pair, root.transcript(), stream.transcript()),
-        None => root.transcript().clone(),
+        None => crate::handoff::clean(root.transcript().clone()),
     })
 }
 
@@ -258,6 +273,10 @@ impl Workers {
 
     pub fn set_waker(&self, waker: Waker) {
         let _ = self.waker.set(waker);
+    }
+
+    pub fn waker(&self) -> Option<Waker> {
+        self.waker.get().cloned()
     }
 
     pub fn outbox(&self) -> Outbox {

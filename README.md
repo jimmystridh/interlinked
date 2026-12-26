@@ -4,9 +4,8 @@
 
 <h1 align="center">Meta Harness</h1>
 
-Pick an existing Codex or Claude Code session on your Mac and send the next
-message from the same window. The agent resumes that session in its recorded
-working directory. You can switch projects while it works, see tool calls,
+Start a Codex or Claude Code session on your Mac or pick an existing one
+and send the next message in its recorded working directory. You can switch projects while it works, see tool calls,
 review requests and stop a turn. Change models or hand the conversation to
 the other agent without leaving the session.
 
@@ -38,6 +37,23 @@ For a development bundle, use `crates/meta-harness/bundle.sh --debug`.
 It writes to `target/debug/bundle/`. The development profile omits debug
 symbols and incremental artifacts to keep Rune builds smaller.
 
+## Start a session
+
+Press **⌘N** or click **+** beside Search. Choose a working folder and agent.
+The new row is a local draft until you send the first message. To use a
+particular model for new sessions in this project, select it in the composer,
+then open the picker again and choose **Manage**. This saves the model,
+agent, effort and service tier together. **Reset** returns to the last used
+model. **Manage** also lets you reorder, rename, hide and restore models.
+
+Open **Settings → Accounts and usage** or press **⇧⌘P** to check each CLI,
+its current account and any usage limits and reset times it reports.
+**Sign in** and **Update CLI** open your terminal. Finish there and click
+**Refresh**. A profile can select a different Codex home, Claude configuration
+folder or both. Unselected folders keep the usual login. Finish or stop
+running turns before switching. Forgetting a profile removes its entry from
+the list and leaves its local data and CLI login intact.
+
 ## Continue a session
 
 1. Select a row or use **⌘K** to find a session by title, project, message or ID.
@@ -45,7 +61,7 @@ symbols and incremental artifacts to keep Rune builds smaller.
    inserts a line break. **Return** or **Send** submits the prompt.
 3. Review any tool requests, then **Allow once** or **Decline**. **Stop**
    interrupts the running turn. You can switch to another session and come
-   back. Drafts stay in memory while the app is open.
+   back. Drafts and queued messages are saved locally.
 
 Codex can also ask questions or request permissions for the turn or session.
 File approvals include the proposed diff when Codex supplies one.
@@ -56,7 +72,9 @@ address yourself before confirming. Withdrawn requests disappear automatically.
 
 Each session runs one turn at a time. If Codex holds a writer lock, close that
 session in the other app before continuing. When sending fails, check the
-error and transcript before retrying. Your prompt is restored to the editor.
+error and transcript before retrying. If the editor is occupied or more
+messages are queued, the interrupted prompt goes to the front of the paused
+queue. Otherwise it returns to the editor.
 The footer shows the working directory. Move a session whose directory no
 longer exists before sending.
 
@@ -65,6 +83,41 @@ ordinary Claude Code sessions listed in the Claude desktop app. Cowork,
 Droid, OpenCode and Antigravity keep their existing browsing and supported
 actions. **R** still opens a supported session in a terminal. **T** copies
 a conversation to a different harness with a new ID.
+
+## Work from the composer
+
+| Action | How it works |
+| --- | --- |
+| Queue a follow-up | Press **Return** during a turn. Queued messages run in order after success using the model and permissions selected when they run. Open **Queue** to pause, resume, edit or remove messages. Restarting, stopping or encountering an error pauses delivery. |
+| Steer a turn | **Steer** or **⌘Return** sends text to the running CLI. Codex targets the active turn ID. Claude receives another message on the live stream and controls when to process it. Queue attachments for a later turn. |
+| Save a draft | **⌘S** stashes the draft, including attachments. Restore it from **Queue**. Restoring over another draft stashes that draft first. |
+| Attach files | Use the composer **+**, paste files or an image, or type **@** to search the project. Files and folders are referenced by local path. Codex also receives supported images as image inputs. Claude reads them via its tools. Access depends on provider permissions. |
+| Mention context | **@** also suggests the project, local session transcripts and models. **$** finds skills in project and account skill folders. Codex receives native skill inputs. Claude receives the skill name and file path. |
+| Run a command | Type **/** and a prefix, then use **↑**, **↓** and **Tab** to complete it. Try `/model`, `/usage`, `/queue`, `/stash` or `/permissions`. |
+| Manage context | Open **Context** for the selected agent's last reported usage or an estimate based on visible text. **Compact context** or `/compact` asks the selected CLI to summarize the session, which can consume usage. |
+
+**⇧⌘A** opens permissions. **Supervised** is the default. **Read only** uses
+Codex's read-only sandbox or Claude's Plan mode. **Accept edits** allows
+ordinary file edits. **Auto** requests the provider's automatic approval
+mode. **Full access** requires confirmation and can run commands and modify
+files without asking. These settings persist for the session, including
+across provider changes. Your CLI may restrict the available modes.
+
+### Side chats, forks and delegation
+
+Open **Related** to start a separate draft in the same folder. You can also
+type `/side question`, `/fork prompt` or `/delegate task`. Review the draft
+and send it to start work. No separate worktree is created.
+
+- Side chats start in **Read only**. Delegates can run in parallel and have
+  a permission limit based on their parent's mode when created.
+- **Fork** uses the CLI's native fork for the latest history of a single
+  provider. **Fork here** uses quoted history through the chosen reply.
+  Linked sessions, provider changes, side chats and delegates also use bounded
+  excerpts.
+- Open a related session to review requests or stop it. **Quote reply in
+  parent** adds its answer to the parent's draft for review. The parent
+  can stop all its running delegates together.
 
 ## Switch models or agents
 
@@ -93,9 +146,15 @@ The receiving agent gets a bounded excerpt of earlier messages and brief
 tool summaries, including commands or paths. It can contain sensitive text.
 Later handoffs include changes since the last recorded handoff. Large
 histories prioritize the initial request and recent turns. Reasoning blocks,
-raw tool results and attachment data are excluded. Both CLIs record the
-excerpt in the user message. The merged desktop view shows the original
-prompt and marks where the agent changed.
+raw tool results and attachment bytes are excluded. Codex receives the
+excerpt through native history injection. Claude and older Codex servers
+that explicitly lack injection receive it as quoted text preceding the
+prompt. The merged view shows the original prompt and marks agent changes.
+
+If context delivery is uncertain, check the destination before retrying.
+**Enable retry** or `/recover` releases the pending delivery without sending
+a message. If the new session never appeared, another send can create a
+different session. Check for an existing copy first.
 
 The original row keeps its title, star, labels and snooze. Archive, Restore
 and Undo move both sessions. Export includes both histories. Terminal resume,
@@ -124,10 +183,10 @@ session before continuing it.
 
 - [codex-sdk-rs](https://github.com/jimmystridh/codex-sdk-rs) starts the local
   Codex app server on stdio, resumes the selected thread and starts a turn
-  with workspace-write sandboxing and on-request approvals.
+  with workspace-write sandboxing and on-request approvals by default.
 - [claude-agents-sdk](https://github.com/jimmystridh/claude-agents-sdk)
   starts Claude Code with the selected session ID, the Claude Code system
-  prompt, normal permission mode and user, project and local settings.
+  prompt, the selected permission mode and user, project and local settings.
 - Both agents use the local CLI's authentication. Sending a message can
   transmit session context to that agent's service, incur usage and change
   files. Review the project before running its agent. The app forwards
@@ -144,6 +203,10 @@ session before continuing it.
   and linked session IDs live in
   `~/.config/meta-harness/config.json`. Stars, labels, search indexes, exports
   and backups live under `~/.local/share/meta-harness/`. Both respect XDG paths.
+  The `workspace/` data folder holds plain-text drafts, queues, related
+  session links, handoff receipts and pasted PNGs. Treat it as sensitive.
+  Pasted images are retained locally. Additional profiles use separate
+  `profiles/<id>/` directories under the settings and data roots.
 
 ## Development
 

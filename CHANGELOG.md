@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Meta Harness
 
+- Start sessions with ⌘N, set project defaults and organize model names, visibility and order.
+- Check provider accounts and usage, sign in through the CLI and switch between profiles.
+- Keep drafts across restarts, queue follow-ups, steer active turns and attach files, images or skills.
+- Choose permissions and compact context. Track native Codex injections and recover interrupted handoffs.
+- Start side chats, fork at a reply or delegate tasks and bring answers back to the parent draft.
+
 - Switch between Codex and Claude Code in one desktop session. Reuse each
   native session on return and hand over the work since the previous switch.
 - Choose models with ⇧⌘M. Search both CLIs, favorite models, add custom IDs

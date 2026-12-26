@@ -186,6 +186,9 @@ pub enum IndexStatus {
 }
 
 pub struct App {
+    pub providers: crate::providers::Providers,
+    pub work: crate::workspace::Workspace,
+    pub panel: Option<crate::workspace::Panel>,
     pub models: crate::models::Models,
     pub pairs: crate::handoff::Pairs,
     pub composers: HashMap<SessionKey, crate::conversation::Composer>,
@@ -242,7 +245,7 @@ pub struct App {
     /// Turned on from this window: say so once it's ready.
     pub semantic_announce: bool,
     /// Session to select once a refreshed list contains it.
-    pending_select: Option<SessionKey>,
+    pub(crate) pending_select: Option<SessionKey>,
 }
 
 impl App {
@@ -256,6 +259,8 @@ impl App {
             Some(dir) => Settings::at(dir.path().join("config.json")),
             None => Settings::discover(),
         };
+        let mut roots = roots;
+        let (providers, settings) = crate::providers::Providers::load(settings, &mut roots);
         let section = settings.section(SETTINGS_SECTION);
         let text = |name: &str| {
             section
@@ -303,7 +308,12 @@ impl App {
             .get("labels_open")
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        let workers = Workers::start(history, &roots, scope, background, semantic_search.clone());
+        let work = crate::workspace::Workspace::load(&roots.data_dir, workers.outbox());
         Self {
+            providers,
+            work,
+            panel: None,
             pairs: crate::handoff::Pairs::load(&settings),
             models: crate::models::Models::load(&settings, demo.is_some()),
             composers: HashMap::new(),
@@ -311,7 +321,7 @@ impl App {
                 &settings,
                 fixed_now_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
             ),
-            workers: Workers::start(history, &roots, scope, background, semantic_search.clone()),
+            workers,
             roots,
             settings,
             demo,
@@ -374,6 +384,10 @@ impl App {
             &mut catalog::PreviewCache::default(),
             self.scope,
         );
+        if self.scope == SessionScope::Live {
+            self.promote(&entries);
+            self.work.include(&mut entries);
+        }
         self.pairs.sync_activity(&mut entries);
         self.catalog.merge(entries);
         self.rebuild_items();
@@ -384,6 +398,9 @@ impl App {
     }
 
     pub fn read_selected_now(&mut self) {
+        if self.selected.as_ref().is_some_and(|k| self.work.local(k)) {
+            return;
+        }
         let history = self.workers.history.clone();
         if let Some(open) = &mut self.open {
             match crate::handoff::read(&history, &open.meta, open.peer.as_ref()) {
@@ -429,6 +446,27 @@ impl App {
 
     fn apply(&mut self, message: Message) -> bool {
         match message {
+            Message::Health { harness, result } => {
+                self.providers.loading.remove(&harness);
+                self.providers.checks.insert(harness, result);
+                true
+            }
+            Message::AccountStatus(message) => {
+                self.providers.error = Some(message);
+                true
+            }
+            Message::StorageError(error) => {
+                self.toast("Couldn't save drafts", Some(error), true);
+                true
+            }
+            Message::Attached { key, file } => {
+                self.attach_files(&key, vec![file]);
+                true
+            }
+            Message::Suggestions { key, request, rows } => {
+                self.receive_suggestions(key, request, rows);
+                true
+            }
             Message::Models { harness, result } => {
                 self.received_models(harness, result);
                 true
@@ -452,6 +490,10 @@ impl App {
                 let stars_changed = self.set_labels(labels) | stars_changed;
                 let first_load = !self.catalog.is_loaded();
                 let selected_at = self.selected_position();
+                if self.scope == SessionScope::Live {
+                    self.promote(&entries);
+                    self.work.include(&mut entries);
+                }
                 self.pairs.sync_activity(&mut entries);
                 let changed = self.catalog.merge(entries);
                 self.link_recorded_sessions();
@@ -485,6 +527,7 @@ impl App {
                         self.select(first);
                     }
                 }
+                self.drain_queues();
                 changed || first_load
             }
             Message::Transcript {
@@ -764,6 +807,7 @@ impl App {
             return;
         }
         self.models.picker = None;
+        self.panel = None;
         let Some(entry) = self.catalog.get(&key) else {
             return;
         };
@@ -775,22 +819,34 @@ impl App {
         {
             previous.draft.focused = false;
         }
-        if self.history().supports(&meta, SessionOperation::Continue) {
+        if self.supports(&key, SessionOperation::Continue) {
             self.composers.entry(key.clone()).or_insert_with(|| {
                 let choice = self.models.saved(&key, self.pairs.active(&key));
-                crate::conversation::Composer::with_choice(choice)
+                let record = self
+                    .work
+                    .records
+                    .get(&key.row_key())
+                    .cloned()
+                    .unwrap_or_default();
+                crate::conversation::Composer::restore(record, choice)
             });
         }
         self.check_blocker(&key);
         let peer = self.paired_locator(&key);
-        let generation = self.workers.open(meta.locator(), peer.clone());
+        let local = self.work.local(&key);
+        let generation = if local {
+            self.workers.close();
+            0
+        } else {
+            self.workers.open(meta.locator(), peer.clone())
+        };
         self.find = None;
         self.open = Some(OpenSession {
             peer,
             key: key.clone(),
             meta,
             generation,
-            transcript: None,
+            transcript: local.then(|| Arc::new(Transcript::default())),
             blocks: Vec::new(),
             error: None,
             toggled: HashSet::new(),
@@ -1146,6 +1202,9 @@ impl App {
     }
 
     pub(crate) fn check_blocker(&mut self, key: &SessionKey) {
+        if self.work.local(key) {
+            return;
+        }
         let keys = std::iter::once(key).chain(self.pairs.pair(key).map(|p| &p.peer));
         for native in keys {
             if let Some(entry) = self.catalog.get(native) {
@@ -1278,6 +1337,9 @@ impl App {
     }
 
     pub fn supports(&self, key: &SessionKey, operation: SessionOperation) -> bool {
+        if self.work.local(key) {
+            return operation == SessionOperation::Continue;
+        }
         if self.pairs.pair(key).is_some()
             && matches!(
                 operation,

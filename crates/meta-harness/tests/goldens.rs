@@ -129,6 +129,14 @@ mod scenes_match_their_goldens {
     scene!(codex, "codex");
     scene!(follow_up, "follow-up");
     scene!(streaming, "streaming");
+    scene!(new_session, "new-session");
+    scene!(permissions, "permissions");
+    scene!(related, "related");
+    scene!(manage, "manage");
+    scene!(queue, "queue");
+    scene!(accounts, "accounts");
+    scene!(context, "context");
+    scene!(commands, "commands");
     scene!(models, "models");
     scene!(handoff, "handoff");
     scene!(approval, "approval");
