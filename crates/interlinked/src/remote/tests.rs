@@ -347,6 +347,11 @@ fn launching_uses_a_catalog_folder_and_does_not_change_desktop_selection() {
         .composers
         .values()
         .any(|c| c.record.remote_id.as_deref() == Some("phone") && c.running()));
+    app.remote.commands = Default::default();
+    assert_eq!(
+        bridge::execute(&mut app, &cmd, true, [4; 32]).unwrap(),
+        "phone"
+    );
     assert!(bridge::execute(&mut app, &cmd, true, [5; 32]).is_err());
 }
 

@@ -8,7 +8,8 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use crate::catalog::SessionKey;
 use crate::models::{Choice, Model};
 use crate::runner::{Prompt, Reply};
-use crate::workspace::Mode;
+use crate::workspace::{ContextUsage, Mode};
+use uuid::Uuid;
 
 pub const VERSION: u32 = 1;
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
@@ -31,12 +32,62 @@ pub struct Message {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Target {
-    New { cwd: String },
-    Resume { key: SessionKey, cwd: String },
+    Branch {
+        cwd: String,
+        seed: Option<String>,
+        fork: Option<SessionKey>,
+    },
+    Switch {
+        cwd: String,
+        source: SessionKey,
+        destination: Option<SessionKey>,
+    },
+    New {
+        cwd: String,
+    },
+    Resume {
+        key: SessionKey,
+        cwd: String,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Job {
+    pub target: Target,
+    pub choice: Choice,
+    pub mode: Mode,
+    pub text: String,
+    pub files: Vec<Attachment>,
+    pub compact: bool,
+    pub usage: Option<ContextUsage>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Attachment {
+    pub name: String,
+    pub base64: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
+    Start {
+        id: Uuid,
+        job: Box<Job>,
+    },
+    Follow {
+        id: Uuid,
+    },
+    Archive {
+        key: SessionKey,
+        cwd: String,
+        peer: Option<SessionKey>,
+        archive: bool,
+    },
+    ReadArchive {
+        key: SessionKey,
+        cwd: String,
+        before: Option<usize>,
+    },
     List,
     Presence {
         watching: Vec<(SessionKey, String)>,
@@ -57,6 +108,7 @@ pub enum Request {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Control {
+    Steer(String),
     Stop,
     Answer { id: u64, reply: Reply },
 }
@@ -100,6 +152,10 @@ pub enum Event {
     Catalog {
         #[serde(default)]
         presence: bool,
+        #[serde(default)]
+        jobs: bool,
+        #[serde(default)]
+        archived: Vec<Session>,
         os: String,
         home: String,
         available: Vec<Harness>,
@@ -112,6 +168,12 @@ pub enum Event {
         busy: Option<Busy>,
     },
     Models(Vec<Model>),
+    Archived,
+    Heartbeat,
+    Replay,
+    Usage(ContextUsage),
+    Steered(Result<(), String>),
+    Compacted,
     Bound(String),
     Status(String),
     Delta(String),

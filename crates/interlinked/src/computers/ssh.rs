@@ -29,23 +29,22 @@ pub fn validate(destination: &str) -> Result<()> {
     Ok(())
 }
 
+pub const OPTIONS: &[&str] = &[
+    "-oBatchMode=yes",
+    "-oStrictHostKeyChecking=yes",
+    "-oClearAllForwardings=yes",
+    "-oForwardAgent=no",
+    "-oForwardX11=no",
+    "-oConnectTimeout=12",
+    "-oServerAliveInterval=15",
+    "-oServerAliveCountMax=3",
+];
 fn command(destination: &str) -> Result<Command> {
     validate(destination)?;
     let mut cmd = Command::new("/usr/bin/ssh");
-    cmd.args([
-        "-T",
-        "-oBatchMode=yes",
-        "-oStrictHostKeyChecking=yes",
-        "-oClearAllForwardings=yes",
-        "-oForwardAgent=no",
-        "-oForwardX11=no",
-        "-oConnectTimeout=12",
-        "-oServerAliveInterval=15",
-        "-oServerAliveCountMax=3",
-        "--",
-        destination,
-        "interlinked-host --stdio",
-    ]);
+    cmd.arg("-T")
+        .args(OPTIONS)
+        .args(["--", destination, "interlinked-host --stdio"]);
     Ok(cmd)
 }
 
@@ -63,10 +62,22 @@ async fn frame(reader: &mut BufReader<ChildStdout>) -> Result<Event> {
 }
 
 async fn exchange(
-    mut cmd: Command,
+    cmd: Command,
     request: Request,
     turn: Option<(&Route, &Channel)>,
 ) -> Result<Option<Event>> {
+    let (_, mut closed) = tokio::sync::mpsc::unbounded_channel();
+    transfer(cmd, request, turn.map(|(r, c)| (Some(r), c)), &mut closed).await
+}
+
+async fn transfer(
+    mut cmd: Command,
+    request: Request,
+    turn: Option<(Option<&Route>, &Channel)>,
+    steering: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+) -> Result<Option<Event>> {
+    let durable = matches!(request, Request::Start { .. } | Request::Follow { .. });
+    let following = matches!(request, Request::Follow { .. });
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -85,7 +96,7 @@ async fn exchange(
     });
     let stop = async {
         if let Some((_, ui)) = turn {
-            ui.stopped().await
+            ui.stop_requested().await
         } else {
             std::future::pending().await
         }
@@ -93,7 +104,7 @@ async fn exchange(
     tokio::pin!(stop);
     let hello = tokio::select! {
         biased;
-        _ = &mut stop => bail!("Stopped before sending the prompt"),
+        _ = &mut stop, if !following => bail!("Stopped before sending the prompt"),
         hello = timeout(SETUP, frame(&mut output)) => hello.context("SSH handshake timed out")?,
     };
     match hello {
@@ -113,9 +124,10 @@ async fn exchange(
     let request = protocol::encode(&request)?;
     tokio::select! {
         biased;
-        _ = &mut stop => bail!("Stopped before sending the prompt"),
+        _ = &mut stop, if !following => bail!("Stopped before sending the prompt"),
         sent = input.write_all(&request) => sent?,
     }
+    let mut steer_open = durable;
     let mut pending = HashMap::new();
     let mut answers = JoinSet::new();
     let mut result = None;
@@ -130,11 +142,17 @@ async fn exchange(
             tokio::select! {
                 biased;
                 _ = &mut limit, if stopping => bail!("Stopped waiting for remote cancellation"),
-                _ = &mut stop, if !stopping => {
+                explicit = &mut stop, if !stopping => {
+                    if durable && !explicit {
+                        return Ok(Some(Event::Done(Ok(()))));
+                    }
                     limit.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(8));
                     stopping = true;
                     answers.abort_all();
                     input.write_all(&protocol::encode(&Control::Stop)?).await?;
+                }
+                text=steering.recv(),if steer_open && !stopping=>{
+                    if let Some(text)=text {input.write_all(&protocol::encode(&Control::Steer(text))?).await?;}else{steer_open=false;}
                 }
                 ready=answers.join_next(),if !answers.is_empty()=>{
                     if let Some(Ok((id,reply)))=ready{
@@ -148,12 +166,16 @@ async fn exchange(
         };
         match event {
             Event::Done(outcome) => {
+                if durable {
+                    return Ok(Some(Event::Done(outcome)));
+                }
                 outcome.map_err(anyhow::Error::msg)?;
                 return Ok(result);
             }
             data @ (Event::Presence { .. }
             | Event::Catalog { .. }
             | Event::Transcript { .. }
+            | Event::Archived
             | Event::Models(_))
                 if turn.is_none() =>
             {
@@ -163,12 +185,22 @@ async fn exchange(
             event => {
                 let (route, ui) = turn.context("Unexpected turn event")?;
                 match event {
+                    Event::Replay => ui.send(Update::Replaying),
+                    Event::Heartbeat => {}
+                    Event::Usage(u) => ui.send(Update::Usage(u)),
+                    Event::Steered(result) => ui.send(Update::Steered(result)),
+                    Event::Compacted => ui.send(Update::Compacted),
                     Event::Bound(id) => {
                         ensure!(
-                            !id.is_empty() && route.native.as_ref().is_none_or(|key| key.id == id),
+                            !id.is_empty()
+                                && route
+                                    .and_then(|r| r.native.as_ref())
+                                    .is_none_or(|key| key.id == id),
                             "Unexpected native session ID"
                         );
-                        ui.send(Update::Bound(route.host.scope(&id)));
+                        ui.send(Update::Bound(
+                            route.map(|r| r.host.scope(&id)).unwrap_or(id),
+                        ));
                     }
                     Event::Status(s) => ui.send(Update::Working(s)),
                     Event::Delta(text) => ui.send(Update::Delta(text)),
@@ -222,6 +254,58 @@ pub fn fetch(dest: &str, request: Request) -> Result<Event> {
         })
 }
 
+pub fn monitor(
+    route: Option<&Route>,
+    id: uuid::Uuid,
+    initial: Option<Request>,
+    ui: &Channel,
+    mut steering: tokio::sync::mpsc::UnboundedReceiver<String>,
+) -> Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let mut initial = initial;
+            let mut backoff = 1;
+            let mut cancelling = false;
+            loop {
+                let cmd = if let Some(route) = route {
+                    command(&route.host.destination)?
+                } else {
+                    let mut cmd = Command::new(std::env::current_exe()?);
+                    cmd.arg("--follow-turn");
+                    cmd
+                };
+                let request = initial.take().unwrap_or(Request::Follow { id });
+                let connected = tokio::time::Instant::now();
+                match transfer(cmd, request, Some((route, ui)), &mut steering).await {
+                    Ok(Some(Event::Done(outcome))) => return outcome.map_err(anyhow::Error::msg),
+                    Ok(_) => bail!("Incomplete turn response"),
+                    Err(error) if cancelling => {
+                        return Err(error.context(
+                            "Could not confirm cancellation. Check the session on the host.",
+                        ))
+                    }
+                    Err(error) if route.is_none() => return Err(error),
+                    Err(_) => {
+                        if connected.elapsed() > Duration::from_secs(30) {
+                            backoff = 1;
+                        }
+                        ui.send(Update::Working("Reconnecting to the same turn…".into()));
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_secs(backoff)) => (),
+                            explicit = ui.stop_requested() => {
+                                if !explicit { return Ok(()); }
+                                cancelling = true;
+                            }
+                        }
+                        backoff = (backoff * 2).min(30);
+                    }
+                }
+            }
+        })
+}
+
 pub fn run(route: &Route, request: Request, channel: &Channel) -> Result<()> {
     let cmd = command(&route.host.destination)?;
     tokio::runtime::Builder::new_current_thread()
@@ -251,6 +335,9 @@ mod tests {
             },
             cwd,
             native: None,
+            jobs: true,
+            archived: false,
+            pair: None,
             cache: Default::default(),
         }
     }

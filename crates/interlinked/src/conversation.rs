@@ -127,7 +127,23 @@ impl Composer {
 impl App {
     pub fn can_link(&self, key: &SessionKey, h: Harness) -> bool {
         if self.is_ssh(key) {
-            return key.harness == h;
+            let Some(name) = self
+                .catalog
+                .get(key)
+                .and_then(|e| e.meta.path.as_deref())
+                .and_then(crate::computers::split)
+                .map(|p| p.0)
+            else {
+                return false;
+            };
+            if !self.computers.hosts.get(name).is_some_and(|c| {
+                c.connected
+                    && c.host.enabled
+                    && c.providers.contains(&h)
+                    && (c.jobs || key.harness == h)
+            }) {
+                return false;
+            }
         }
         self.pairs
             .pair(key)
@@ -200,10 +216,6 @@ impl App {
     }
 
     pub fn compact(&mut self, key: &SessionKey) {
-        if self.is_ssh(key) {
-            self.toast("Compact on the remote computer", None, true);
-            return;
-        }
         if self.running(key) || self.work.local(key) {
             self.toast("Compact an idle session after its first turn", None, true);
             return;
@@ -236,6 +248,20 @@ impl App {
         }
         if !self.can_link(key, choice.id.harness) {
             self.toast("Use a side chat for a third harness", None, true);
+            return;
+        }
+        if entry
+            .meta
+            .path
+            .as_deref()
+            .and_then(crate::computers::split)
+            .is_some_and(|(name, _)| !self.computers.hosts.get(name).is_some_and(|c| c.online()))
+        {
+            self.toast(
+                "Computer offline",
+                Some("Your draft is saved. Try again when the computer reconnects.".into()),
+                true,
+            );
             return;
         }
         let local = self.work.local(key);
@@ -352,14 +378,21 @@ impl App {
             c.reset_edit();
             draft
         };
+        let ticket = (self.demo.is_none()
+            && route.as_ref().map_or(self.service.background, |r| r.jobs))
+        .then(uuid::Uuid::new_v4);
+        c.record.job = ticket;
         let (sender, steering) = tokio::sync::mpsc::unbounded_channel();
-        c.steer = (route.is_none() && !compact && choice.id.harness != Harness::Antigravity)
+        c.steer = ((route.is_none() || ticket.is_some())
+            && !compact
+            && choice.id.harness != Harness::Antigravity)
             .then_some(sender);
         if !c.goal_turn {
             if let Some(goal) = &mut c.record.goal {
                 goal.finish("", true);
             }
         }
+        c.record.job_goal = c.goal_turn;
         c.record.active = (!compact && !c.goal_turn).then(|| draft.clone());
         c.error = None;
         c.pending = None;
@@ -414,7 +447,16 @@ impl App {
         self.save_draft(key);
         let history = self.workers.history.clone();
         let demo = self.demo.is_some();
+        let checkpoint = ticket.map(|_| self.work.checkpoint());
         thread::spawn(move || {
+            if let Some(checkpoint) = checkpoint {
+                if !matches!(checkpoint.recv(), Ok(Ok(()))) {
+                    emit(Update::Finished(Err(
+                        "Couldn't save turn. Nothing was sent.".into(),
+                    )));
+                    return;
+                }
+            }
             let result = if demo {
                 if compact {
                     emit(Update::Compacted);
@@ -427,7 +469,9 @@ impl App {
                 Ok(())
             } else {
                 if let Some(route) = route {
-                    route.run(spec, channel)
+                    route.run(spec, channel, ticket)
+                } else if let Some(id) = ticket {
+                    crate::background::launch(&history, id, spec, channel)
                 } else {
                     runner::run(&history, spec, channel)
                 }
@@ -435,6 +479,66 @@ impl App {
             };
             emit(Update::Finished(result));
         });
+    }
+
+    pub fn rejoin_turns(&mut self) {
+        if self.demo.is_some() || self.scope != SessionScope::Live {
+            return;
+        }
+        let pending: Vec<_> = self
+            .catalog
+            .entries()
+            .filter_map(|entry| {
+                let key = entry.key();
+                let id = self.work.records.get(&key.row_key())?.job?;
+                (!self.running(&key)).then_some((key, id))
+            })
+            .collect();
+        for (key, id) in pending {
+            let Ok(mut route) = self.session_route(&key) else {
+                continue;
+            };
+            if let Some(r) = &mut route {
+                r.native = None;
+            }
+            self.ensure_composer(&key);
+            let Some(c) = self.composers.get_mut(&key) else {
+                continue;
+            };
+            let Some(choice) = &c.choice else { continue };
+            let (sender, steering) = tokio::sync::mpsc::unbounded_channel();
+            c.steer = (choice.id.harness != Harness::Antigravity).then_some(sender);
+            c.generation += 1;
+            c.status = "Reconnecting…".into();
+            c.preview = Some(Preview::new(
+                &Transcript::default(),
+                c.record
+                    .active
+                    .as_ref()
+                    .map_or_else(String::new, |d| d.display()),
+            ));
+            let generation = c.generation;
+            let out = self.workers.outbox();
+            let emit = move |update| {
+                out.send(Message::Turn {
+                    key: key.clone(),
+                    generation,
+                    update,
+                })
+            };
+            let (channel, cancel) = Channel::new({
+                let emit = emit.clone();
+                move |e| {
+                    emit(e);
+                }
+            });
+            c.cancel = Some(cancel);
+            thread::spawn(move || {
+                let result =
+                    crate::computers::ssh::monitor(route.as_ref(), id, None, &channel, steering);
+                emit(Update::Finished(result.map_err(|e| format!("{e:#}"))));
+            });
+        }
     }
 
     pub fn link_recorded_sessions(&mut self) {
@@ -521,6 +625,15 @@ impl App {
             return false;
         }
         match update {
+            Update::Replaying => {
+                if let Some(p) = &mut composer.preview {
+                    p.reply.clear();
+                    p.final_text = false;
+                }
+                composer.approvals.clear();
+                composer.changes.clear();
+                composer.status = "Following turn…".into();
+            }
             Update::Bound(id) => {
                 let Some(choice) = composer.choice.clone() else {
                     return true;
@@ -615,6 +728,8 @@ impl App {
                 }
             }
             Update::Finished(result) => {
+                composer.record.job = None;
+                composer.record.job_goal = false;
                 composer.cancel = None;
                 composer.approvals.clear();
                 composer.changes.clear();

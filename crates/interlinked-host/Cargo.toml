@@ -22,3 +22,7 @@ toml_edit = "0.25"
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 tempfile = "3.12"
+base64 = "0.22"
+
+[dev-dependencies]
+agent-history-lib = { path = "../agent-history-lib", features = ["fixtures"] }

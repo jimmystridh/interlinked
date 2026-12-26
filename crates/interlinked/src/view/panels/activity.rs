@@ -22,10 +22,10 @@ pub fn overview(s: &App, k: &'static Kit) -> El {
         )
         .child(card(k)
             .child(line().justify_between()
-                .child(title(k,"Keep working when the window closes"))
-                .child(action(k,if s.service.background {"Turn off"} else {"Turn on"}, App::toggle_background)))
+                .child(title(k,"Background service"))
+                .child(action(k,if s.service.configuring {"Updating…"}else if s.service.background {"Turn off"} else {"Turn on"}, App::toggle_background)))
             .child(line().justify_between().child(title(k,"Mac notifications")).child(action(k,if s.service.requesting {"Waiting…"} else if s.service.alerts {"Disable alerts"} else {"Enable alerts"}, App::toggle_alerts)))
-            .child(note(k,"Turns, queues, goals and T3 Remote stay active while your Mac is awake. Reopen from the Dock. Quit with ⌘Q to stop.")));
+            .child(note(k,"Keep turns and T3 Remote available after quitting. Runs at login while this Mac is awake.")));
     let mut external = s
         .live
         .owners

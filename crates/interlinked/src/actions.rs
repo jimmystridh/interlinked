@@ -232,6 +232,10 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
         s.toast("Wait for the current turn to finish", None, true);
         return;
     }
+    if s.is_ssh(key) && matches!(action, "archive" | "unarchive") {
+        s.move_remote(key.clone(), title, action == "archive", true);
+        return;
+    }
     match action {
         "wake" => s.set_snooze(key, None),
         _ if action.starts_with("snooze:") => {
@@ -512,6 +516,10 @@ pub fn undo(s: &mut App, toast: Option<u64>) {
     };
     if s.running(&undo.key) {
         s.toast("Wait for the current turn to finish", None, true);
+        return;
+    }
+    if undo.key.id.starts_with("ssh-") {
+        s.move_remote(undo.key, undo.title, undo.from == SessionScope::Live, false);
         return;
     }
     let pair = s.pairs.pair(&undo.key).cloned();

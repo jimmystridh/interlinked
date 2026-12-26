@@ -168,9 +168,15 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         .build(k)
         .key("model-search")
         .grow(1.);
-    let remote = p
-        .host
-        .and_then(|id| s.models.remote.get(&(id, p.key.harness)));
+    let remote = p.host.and_then(|id| {
+        s.models.remote.get(&(
+            id,
+            match p.tab {
+                Tab::Provider(h) => h,
+                _ => p.selected.harness,
+            },
+        ))
+    });
     let loading = if p.host.is_some() {
         remote.is_some_and(|m| m.loading)
     } else {

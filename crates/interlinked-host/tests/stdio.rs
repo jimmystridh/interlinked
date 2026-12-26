@@ -26,7 +26,14 @@ fn sample(root: &Path) -> SessionKey {
     }
 }
 
-fn invoke(root: &Path, request: Request) -> Vec<Event> {
+fn start(
+    root: &Path,
+    request: Request,
+) -> (
+    std::process::Child,
+    BufReader<std::process::ChildStdout>,
+    std::process::ChildStdin,
+) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_interlinked-host"))
         .current_dir(root)
         .arg("--stdio")
@@ -49,6 +56,11 @@ fn invoke(root: &Path, request: Request) -> Vec<Event> {
         }
     ));
     protocol::write(&mut stdin, &request).unwrap();
+    (child, stdout, stdin)
+}
+
+fn invoke(root: &Path, request: Request) -> Vec<Event> {
+    let (mut child, mut stdout, mut stdin) = start(root, request);
     let mut events = vec![];
     loop {
         let event: Event = protocol::read(&mut stdout).unwrap();
@@ -252,4 +264,147 @@ fn an_open_codex_rollout_is_readable_but_refuses_a_second_writer_even_without_sq
         read().first(),
         Some(Event::Transcript { busy: None, .. })
     ));
+}
+
+#[cfg(unix)]
+#[test]
+fn reconnecting_after_approval_never_restarts_the_turn() {
+    use interlinked_host::protocol::{Attachment, Job};
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let key = sample(root);
+    fs::write(root.join("fixture"), include_str!("fixtures/codex.sh")).unwrap();
+    fs::set_permissions(root.join("fixture"), fs::Permissions::from_mode(0o700)).unwrap();
+    let id = uuid::Uuid::new_v4();
+    let request = || Request::Start {
+        id,
+        job: Box::new(Job {
+            target: Target::Resume {
+                key: key.clone(),
+                cwd: root.display().to_string(),
+            },
+            choice: Choice::default_for(Harness::Codex),
+            mode: Mode::Supervised,
+            text: "exactly once".into(),
+            files: vec![Attachment {
+                name: "notes.txt".into(),
+                base64: "aGk=".into(),
+            }],
+            usage: None,
+            compact: false,
+        }),
+    };
+    let (mut observer, mut output, input) = start(root, request());
+    loop {
+        match protocol::read(&mut output).unwrap() {
+            Event::Approval { .. } => break,
+            Event::Done(result) => panic!("worker ended before approval: {result:?}"),
+            _ => {}
+        }
+    }
+    observer.kill().unwrap();
+    observer.wait().unwrap();
+    drop((input, output));
+    let events = invoke(root, Request::Follow { id });
+    assert!(
+        matches!(events.last(), Some(Event::Done(Ok(())))),
+        "{events:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::Approval { .. }))
+            .count(),
+        2
+    );
+    let replay = invoke(root, Request::Follow { id });
+    assert!(!replay.iter().any(|e| matches!(e, Event::Approval { .. })));
+    assert!(
+        matches!(&invoke(root,request())[..],[Event::Done(Err(e))] if e.contains("already submitted"))
+    );
+    let requests = fs::read_to_string(root.join("requests")).unwrap();
+    assert_eq!(requests.matches("\"method\":\"turn/start\"").count(), 1);
+    assert!(requests.contains("notes.txt"));
+    assert!(requests.contains("thread/resume"));
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_shell_treats_the_entire_directory_as_data() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("a space; $(exit 7) '");
+    fs::create_dir(&dir).unwrap();
+    let script = temp.path().join("shell");
+    fs::write(&script, "#!/bin/sh\npwd -P\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_interlinked-host"))
+        .env("SHELL", script)
+        .arg("--shell")
+        .arg(URL_SAFE_NO_PAD.encode(dir.to_str().unwrap()))
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap().trim(),
+        dir.canonicalize().unwrap().to_str().unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_archive_can_be_read_and_restored_in_the_same_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    agent_history_lib::fixtures::build_fixture_home(root, 1_767_225_600_000).unwrap();
+    let list = invoke(root, Request::List);
+    let Event::Catalog { sessions, .. } = &list[0] else {
+        panic!("{list:?}")
+    };
+    for harness in [Harness::Codex, Harness::Claude] {
+        let session = sessions.iter().find(|s| s.key.harness == harness).unwrap();
+        let key = session.key.clone();
+        let cwd = session.cwd.clone();
+        let change = |archive| {
+            invoke(
+                root,
+                Request::Archive {
+                    key: key.clone(),
+                    cwd: cwd.clone(),
+                    peer: None,
+                    archive,
+                },
+            )
+        };
+        let moved = change(true);
+        assert!(
+            matches!(&moved[..], [Event::Archived, Event::Done(Ok(()))]),
+            "{moved:?}"
+        );
+        assert!(
+            matches!(invoke(root,Request::List).first(),Some(Event::Catalog{jobs:true,archived,sessions,..}) if !sessions.iter().any(|s|s.key==key) && archived.iter().any(|s|s.key==key))
+        );
+        assert!(matches!(
+            invoke(
+                root,
+                Request::ReadArchive {
+                    key: key.clone(),
+                    cwd: cwd.clone(),
+                    before: None
+                }
+            )
+            .first(),
+            Some(Event::Transcript { .. })
+        ));
+        let restored = change(false);
+        assert!(
+            matches!(&restored[..], [Event::Archived, Event::Done(Ok(()))]),
+            "{restored:?}"
+        );
+        assert!(
+            matches!(invoke(root,Request::List).first(),Some(Event::Catalog{sessions,archived,..}) if !archived.iter().any(|s|s.key==key) && sessions.iter().any(|s|s.key==key))
+        );
+    }
 }

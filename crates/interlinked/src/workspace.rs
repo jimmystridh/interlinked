@@ -8,7 +8,7 @@ use crate::workers::{Message, Outbox};
 use agent_history_lib::{
     ConversationMeta, Harness, Project, Role, SessionKind, SessionScope, Settings,
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 pub use interlinked_host::workspace::{ContextUsage, Draft, Mode, Start};
 use rune::TextEdit;
 use serde::{Deserialize, Serialize};
@@ -49,6 +49,8 @@ pub struct Record {
     pub goal: Option<crate::goal::Goal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_id: Option<String>,
+    #[serde(skip_serializing_if = "VecDeque::is_empty")]
+    pub phone_sends: VecDeque<([u8; 32], [u8; 32], String)>,
     pub draft: Draft,
     pub queue: VecDeque<Draft>,
     pub stashes: Vec<Draft>,
@@ -59,6 +61,8 @@ pub struct Record {
     pub usage: HashMap<Harness, ContextUsage>,
     pub linking: Option<SessionKey>,
     pub active: Option<Draft>,
+    pub job: Option<uuid::Uuid>,
+    pub job_goal: bool,
     pub steering: Option<Draft>,
 }
 impl Record {
@@ -205,13 +209,13 @@ impl Workspace {
     }
 
     pub fn flush(&self) -> Result<()> {
+        self.checkpoint().recv()?.map_err(anyhow::Error::msg)
+    }
+
+    pub fn checkpoint(&self) -> mpsc::Receiver<Result<(), String>> {
         let (tx, rx) = mpsc::channel();
-        self.tx
-            .as_ref()
-            .context("Storage closed")?
-            .send(Write::Flush(tx))
-            .map_err(|_| anyhow::anyhow!("Draft storage unavailable"))?;
-        rx.recv()?.map_err(anyhow::Error::msg)
+        let _ = self.tx.as_ref().unwrap().send(Write::Flush(tx));
+        rx
     }
 
     pub(crate) fn set(&mut self, key: &SessionKey, value: Option<Record>) {
@@ -376,10 +380,6 @@ impl App {
     }
 
     pub fn branch(&mut self, kind: Kind, until: Option<usize>, prompt: String) {
-        if self.selected.as_ref().is_some_and(|k| self.is_ssh(k)) {
-            self.toast("Start a new session on this computer instead", None, true);
-            return;
-        }
         let Some(open) = &self.open else {
             return;
         };
@@ -491,7 +491,10 @@ impl App {
             let Some(native) = &start.bound else {
                 continue;
             };
-            if !self.running(&start.key) && entries.iter().any(|e| e.key() == *native) {
+            if r.job.is_none()
+                && !self.running(&start.key)
+                && entries.iter().any(|e| e.key() == *native)
+            {
                 ready.push((start.key.clone(), native.clone(), r.clone()));
             }
         }
@@ -612,6 +615,15 @@ impl App {
 
 impl Composer {
     pub fn restore(mut record: Record, choice: Option<Choice>) -> Self {
+        if record.job.is_some() {
+            return Self {
+                choice: record.choice.clone().or(choice),
+                draft: TextEdit::new(&record.draft.text),
+                goal_turn: record.job_goal,
+                record,
+                ..Default::default()
+            };
+        }
         if let Some(goal) = &mut record.goal {
             goal.finish("", true);
         }

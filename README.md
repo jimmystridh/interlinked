@@ -224,24 +224,39 @@ connections in this profile and reconnects at launch.
 - To allow the paired phone to read and run sessions on that computer,
   including responding to approvals, select **Share with T3**. Sharing is
   off by default. Tap the checked option to revoke it. **Disconnect** also
-  removes the computer from the sidebar and stops automatic reconnection.
-- Keep the Mac awake, Interlinked running and the live session list selected
-  for phone access. **Activity → Keep working when the window closes** lets
-  you close the Mac window. On the phone, use the existing Interlinked
-  environment. New phone sessions use an existing project on the selected
-  computer.
-- Use **Refresh** to pick up new sessions created directly on the other computer. A dropped
-  connection can leave the outcome of a turn uncertain. Review the
-  transcript before resending. Interlinked never retries a prompt on its own.
+  stops automatic reconnection. **Forget** removes the saved destination.
+- Select **This Mac**, **Windows** or **Linux** above the session list to
+  filter by computer. Each row shows connection status and active sessions.
+  **All computers** clears the filter. Open transcripts refresh every few
+  seconds. The session list refreshes about once a minute and after a turn.
+- **Terminal** opens an SSH shell in the selected session's working directory
+  using the integrated Ghostty terminal. Windows uses PowerShell. A shell
+  ends when its connection closes.
+- You can attach up to 16 files totaling 8 MiB per turn, paste images, start
+  a side chat, fork, compact, archive or restore. Attachments are copied to
+  a private turn folder on the host and removed on completion. Use skills
+  installed on the host. The model picker shows the host's available agents.
+  Switching providers keeps both native sessions together on that computer.
+- Paired phones use the existing Interlinked environment. The Mac must be
+  awake, signed in and connected to Tailscale. Turn on **Activity → Background
+  service** for access after quitting Interlinked. If the desktop is open,
+  keep its live session list selected.
+
+Interlinked reconnects automatically after sleep or a network interruption.
+A running turn has one ID and one worker on its computer. Reconnecting
+follows that worker and recovers pending approvals without resending the
+prompt. A reboot of the computer running the agent can interrupt the turn.
+Review the transcript before retrying in that case. The helper keeps a
+private event log in the profile's `turns` directory for recovery. Completed
+logs over a day old are removed when another worker starts. On Windows,
+the helper uses the local Windows process provider through PowerShell so
+the worker can outlive an OpenSSH connection.
 
 Remote transcripts show recent messages and tool summaries. Earlier pages
 stay on the host after roughly 1,200 turns or 8 MB, and long messages can
-be truncated. Drafts and queues are stored in the Mac profile. Give the
-agent paths on the host. File attachments, local skills, integrated terminals,
-side chats, forks, compaction, archiving and switching agents within one
-session are unavailable for remote sessions. Choose another agent in a new
-session. The mobile model list combines providers from the Mac and shared
-computers. Choose the provider default if a model is unavailable on a host.
+be truncated. Drafts and queues are stored in the Mac profile. The mobile
+model list combines providers from the Mac and shared computers. Choose
+the provider default if a model is unavailable on a host.
 
 ## Connect the T3 Code iPhone app over Tailscale
 
@@ -274,8 +289,7 @@ profile for 30 days. Reopening the profile reconnects it while Tailscale is up.
 Pairing starts a direct listener on the Mac's Tailscale IPv4 address, TCP
 port 3774. Your tailnet must allow the phone to reach that port. The QR uses
 HTTP over Tailscale. No public URL, separate T3 server or T3 Connect account
-is required. If the Mac was offline at launch, connect Tailscale and use
-**Retry**. The demo has no listener.
+is required. Paired profiles retry automatically when Tailscale returns. The demo has no listener.
 
 The phone shows text and tool summaries. Use the Mac for attachments, changing
 permissions, secret answers, queuing while busy, archive and restore. T3 terminal,
@@ -284,10 +298,13 @@ Git, browser, push notifications and T3 Connect relay features are unavailable.
 ## Activity, goals and usage
 
 **Activity** lists sessions with work in progress, pending approvals, queued
-messages and goals. Open a session there or stop its turn. Turn on **Keep
-working when the window closes** to keep running turns, queues, goals and T3
-Remote available on an awake Mac. Click the Dock icon to return. **⌘Q** ends
-the service. It runs inside the app and does not start at login.
+messages and goals. Open a session there or stop its turn. Turn on **Background service** to install
+the per-user launch agent `dev.interlinked.background`. Closing the window
+keeps Interlinked running. After **⌘Q**, the service takes over the active
+profile and the phone listener. At login it starts automatically. Opening
+the app returns control to the desktop. The phone may briefly reconnect
+during handoff. **Turn off** removes the launch agent. For local sessions,
+enable the service before sending a prompt you want to survive quitting.
 
 - Use **/goal** followed by an objective. Review the budget of 1, 3, 5 or 10
   turns, then choose **Start goal**. The session keeps its model and permissions.

@@ -239,7 +239,7 @@ impl Desktop {
                 let peer = app.paired_locator(&key);
                 let history = app.workers.history.clone();
                 let local = app.work.local(&key);
-                let route = app.computers.route(&info.entry, local)?;
+                let route = app.session_route(&key)?;
                 let preview = app.composers.get(&key).and_then(|c| c.preview.clone());
                 let open = app
                     .open
@@ -513,6 +513,22 @@ pub(super) fn execute(app: &mut App, cmd: &Value, launch: bool, hash: [u8; 32]) 
     } else {
         field(cmd, "type")?
     };
+    let sending =
+        kind == "message.dispatch" || (kind == "thread.create" && !cmd["initialMessage"].is_null());
+    let command_key = digest(command);
+    if sending {
+        if let Some((_, previous, id)) = app
+            .work
+            .records
+            .values()
+            .flat_map(|r| &r.phone_sends)
+            .find(|(k, _, _)| k == &command_key)
+        {
+            ensure!(hash == *previous, "Command ID already used");
+            lookup(app, id)?;
+            return Ok(id.clone());
+        }
+    }
     let id = if launch && cmd["threadId"].is_null() {
         Uuid::new_v4().to_string()
     } else {
@@ -530,12 +546,32 @@ pub(super) fn execute(app: &mut App, cmd: &Value, launch: bool, hash: [u8; 32]) 
     app.ensure_composer(&key);
     ensure!(app.composers.contains_key(&key), "Session unavailable");
     match kind {
-        "thread.create" => {
-            if let Some(message) = first {
-                send(app, &key, message)?;
+        "thread.create" | "message.dispatch" if sending => {
+            // Save the receipt in the same checkpoint that precedes the first submission.
+            let receipts = &mut app.composers.get_mut(&key).unwrap().record.phone_sends;
+            receipts.push_back((command_key, hash, id.clone()));
+            if receipts.len() > 32 {
+                receipts.pop_front();
+            }
+            if let Err(e) = send(
+                app,
+                &key,
+                if kind == "thread.create" {
+                    first.unwrap()
+                } else {
+                    cmd
+                },
+            ) {
+                app.composers
+                    .get_mut(&key)
+                    .unwrap()
+                    .record
+                    .phone_sends
+                    .pop_back();
+                return Err(e);
             }
         }
-        "message.dispatch" => send(app, &key, cmd)?,
+        "thread.create" => {}
         "run.interrupt" | "thread.stop" => {
             ensure!(
                 app.running(&key) && (kind == "thread.stop" || cmd["runId"] == run_id(app, &key)),
@@ -548,7 +584,7 @@ pub(super) fn execute(app: &mut App, cmd: &Value, launch: bool, hash: [u8; 32]) 
             let next = choice(app, &cmd["modelSelection"], Some(&app.choice(&key)))?;
             ensure!(
                 app.can_link(&key, next.id.harness),
-                "Choose a model from the current provider."
+                "Choose an installed provider for this session."
             );
             app.composers.get_mut(&key).unwrap().choice = Some(next);
             app.save_draft(&key);

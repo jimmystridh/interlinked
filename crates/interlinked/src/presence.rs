@@ -151,6 +151,7 @@ impl App {
         }
         if clock >= self.live.next_check {
             self.live.next_check = clock + 2.;
+            self.poll_computers();
             if self.live.begin_sample(None) {
                 let mut keys = self.live.watching.clone();
                 for open in self.open.iter().chain(self.split.other.iter()) {
@@ -199,11 +200,22 @@ impl App {
         }
         if clock >= self.live.next_remote {
             self.live.next_remote = clock + 10.;
+            if self.remote.paired && !self.remote.started() {
+                self.start_remote(false);
+            }
+            if self
+                .computers
+                .hosts
+                .values()
+                .any(|c| c.online() && c.host.shared)
+            {
+                self.remote.notify(true);
+            }
             for c in self
                 .computers
                 .hosts
                 .values()
-                .filter(|c| c.host.enabled && c.connected && c.presence)
+                .filter(|c| c.online() && c.presence && !c.loading)
             {
                 if !self.live.begin_sample(Some(c.host.id)) {
                     continue;
@@ -236,6 +248,16 @@ impl App {
         let finished = self.live.pending.remove(&sample.source).unwrap_or_default();
         let Some((owners, checks)) = sample.data else {
             // A dropped SSH connection never means that a writer has released a Session.
+            if let Some(id) = sample.source {
+                if let Some(c) = self
+                    .computers
+                    .hosts
+                    .values_mut()
+                    .find(|c| c.host.id == id && c.online())
+                {
+                    c.retry_at = Some(std::time::Instant::now());
+                }
+            }
             return false;
         };
         if let Some(id) = sample.source {

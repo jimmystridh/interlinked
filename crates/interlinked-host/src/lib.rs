@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod handoff;
+pub mod jobs;
 pub mod mcp;
 pub mod models;
 pub mod protocol;

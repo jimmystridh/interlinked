@@ -28,6 +28,7 @@ use tokio::time::timeout;
 use tokio_stream::StreamExt;
 
 pub enum Update {
+    Replaying,
     Bound(String),
     Steered(Result<(), String>),
     Usage(ContextUsage),
@@ -67,7 +68,12 @@ impl Channel {
     }
 
     pub async fn stopped(&self) {
-        let _ = self.stop.clone().wait_for(|stop| *stop).await;
+        self.stop_requested().await;
+    }
+
+    /// A closed observer detaches from a durable turn. Only an explicit Stop cancels it.
+    pub async fn stop_requested(&self) -> bool {
+        self.stop.clone().wait_for(|stop| *stop).await.is_ok()
     }
 
     fn working(&self, text: &str) {

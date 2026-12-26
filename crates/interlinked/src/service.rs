@@ -9,6 +9,7 @@ const SECTION: &str = "service";
 #[derive(Default)]
 pub struct Service {
     pub background: bool,
+    pub configuring: bool,
     pub alerts: bool,
     pub requesting: bool,
     pub profile: u64,
@@ -20,6 +21,7 @@ impl Service {
         Self {
             profile: crate::native::id(),
             requesting: false,
+            configuring: false,
             alerts: values
                 .get("alerts")
                 .and_then(|v| v.as_bool())
@@ -34,7 +36,29 @@ impl Service {
 
 impl App {
     pub fn toggle_background(&mut self) {
+        if self.service.configuring {
+            return;
+        }
         let enabled = !self.service.background;
+        if self.demo.is_none() {
+            self.service.configuring = true;
+            let out = self.workers.outbox();
+            let settings = self.settings.clone();
+            std::thread::spawn(move || {
+                let result = crate::background::configure(enabled).and_then(|_| {
+                    settings
+                        .update_section(SECTION, |v| {
+                            v.insert("background".into(), json!(enabled));
+                        })
+                        .map_err(Into::into)
+                });
+                out.send(crate::workers::Message::Background(
+                    enabled,
+                    result.map_err(|e| format!("{e:#}")),
+                ));
+            });
+            return;
+        }
         if let Err(e) = self.settings.update_section(SECTION, |v| {
             v.insert("background".into(), json!(enabled));
         }) {

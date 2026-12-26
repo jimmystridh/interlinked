@@ -4,6 +4,7 @@
 //! clock, which is what the golden snapshots render.
 
 mod actions;
+mod background;
 mod blocks;
 mod catalog;
 mod compose;
@@ -188,6 +189,28 @@ fn show_icon_when_unbundled() {
 }
 
 fn main() {
+    if let Some(result) = background::command() {
+        if let Err(e) = result {
+            eprintln!("{e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let _desktop = if !is_headless_tooling()
+        && !std::env::args().any(|a| a == "--demo")
+        && std::env::var_os("INTERLINKED_DEMO").is_none()
+        && std::env::var_os("META_HARNESS_DEMO").is_none()
+    {
+        match background::foreground() {
+            Ok(lock) => Some(lock),
+            Err(e) => {
+                eprintln!("{e:#}");
+                return;
+            }
+        }
+    } else {
+        None
+    };
     show_icon_when_unbundled();
     let chrome = Chrome {
         full_size_content: true,

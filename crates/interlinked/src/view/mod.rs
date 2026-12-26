@@ -176,11 +176,7 @@ fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
         .child(badge)
         .child(split::toggle(s, k));
     #[cfg(target_os = "macos")]
-    let tools = if s.is_ssh(&entry.key()) {
-        tools
-    } else {
-        tools.child(terminal::toggle(k))
-    };
+    let tools = tools.child(terminal::toggle(k));
     Toolbar::new()
         .leading(title)
         .trailing(tools.children(snooze).child(menu))

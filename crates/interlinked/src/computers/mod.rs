@@ -7,6 +7,7 @@ pub use tailnet::Peer;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use agent_history_lib::{
     Blocker, ConversationMeta, Harness, Part, Project, Role, SessionKind, Settings, Transcript,
@@ -62,13 +63,16 @@ pub fn project_folder(cwd: &str) -> &str {
 }
 
 type Snapshot = (Arc<Transcript>, Option<Blocker>);
-type Cache = Arc<Mutex<Option<Snapshot>>>;
+type Cache = Arc<Mutex<Option<(Option<Instant>, Snapshot)>>>;
 
 #[derive(Clone)]
 pub struct Route {
-    host: Host,
+    pub(crate) host: Host,
     pub(crate) cwd: String,
     pub(crate) native: Option<SessionKey>,
+    pub jobs: bool,
+    pub archived: bool,
+    pub pair: Option<(crate::handoff::Pair, Box<Route>)>,
     cache: Cache,
 }
 
@@ -78,9 +82,27 @@ impl Route {
     }
 
     pub fn snapshot(&self) -> Result<Snapshot> {
+        let own = self.single()?;
+        if let Some((pair, peer)) = &self.pair {
+            let other = peer.single()?;
+            return Ok((
+                Arc::new(crate::handoff::merge(pair, &own.0, &other.0)),
+                if pair.active == pair.peer.harness {
+                    other.1
+                } else {
+                    own.1
+                },
+            ));
+        }
+        Ok(own)
+    }
+
+    fn single(&self) -> Result<Snapshot> {
         let mut cache = self.cache.lock().unwrap();
-        if let Some(t) = cache.as_ref() {
-            return Ok(t.clone());
+        if let Some((expires, t)) = cache.as_ref() {
+            if expires.is_none_or(|deadline| Instant::now() < deadline) {
+                return Ok(t.clone());
+            }
         }
         let key = self.native.clone().context("Waiting for the first turn")?;
         let mut t = Transcript::default();
@@ -94,10 +116,18 @@ impl Route {
                 busy,
             } = ssh::fetch(
                 &self.host.destination,
-                Request::Read {
-                    key: key.clone(),
-                    cwd: self.cwd.clone(),
-                    before,
+                if self.archived {
+                    Request::ReadArchive {
+                        key: key.clone(),
+                        cwd: self.cwd.clone(),
+                        before,
+                    }
+                } else {
+                    Request::Read {
+                        key: key.clone(),
+                        cwd: self.cwd.clone(),
+                        before,
+                    }
                 },
             )?
             else {
@@ -138,39 +168,140 @@ impl Route {
             before = older;
         }
         let t = (Arc::new(t), blocker);
-        *cache = Some(t.clone());
+        *cache = Some((Some(Instant::now() + Duration::from_secs(4)), t.clone()));
         Ok(t)
     }
 
-    pub fn run(&self, spec: RunSpec, channel: Channel) -> Result<()> {
-        ensure!(
-            spec.draft.files.is_empty() && spec.draft.skills.is_empty(),
-            "Use paths on the remote computer"
-        );
-        let target = match &self.native {
-            Some(key) => Target::Resume {
-                key: key.clone(),
-                cwd: self.cwd.clone(),
-            },
-            None => {
-                ensure!(
-                    spec.start
-                        .is_some_and(|s| s.bound.is_none() && s.fork.is_none()),
-                    "Cannot replace a missing remote session"
-                );
-                Target::New {
-                    cwd: self.cwd.clone(),
-                }
-            }
-        };
-        let request = Request::Turn {
-            target,
-            choice: spec.choice,
-            mode: spec.mode,
-            text: spec.draft.text,
-        };
-        ssh::run(self, request, &channel)
+    pub fn native_key(&self, key: &SessionKey) -> Result<SessionKey> {
+        let id = key
+            .id
+            .strip_prefix(&self.host.scope(""))
+            .context("Session belongs to a different computer")?;
+        Ok(SessionKey {
+            harness: key.harness,
+            id: id.into(),
+        })
     }
+
+    pub fn run(mut self, spec: RunSpec, channel: Channel, ticket: Option<Uuid>) -> Result<()> {
+        ensure!(
+            spec.draft.skills.is_empty(),
+            "Use skills installed on the remote computer"
+        );
+        let cwd = self.cwd.clone();
+        let same_folder =
+            |m: &ConversationMeta| m.path.as_deref() == Some(self.host.location(&cwd).as_str());
+        ensure!(
+            same_folder(&spec.source) && spec.target.as_ref().is_none_or(same_folder),
+            "Session moved to another project"
+        );
+        let source = self.native_key(&SessionKey::of(&spec.source))?;
+        let destination = spec
+            .target
+            .as_ref()
+            .map(|m| self.native_key(&SessionKey::of(m)))
+            .transpose()?;
+        let target = if let Some(start) = spec.start {
+            ensure!(
+                self.native.is_none() && start.bound.is_none(),
+                "Cannot replace a missing session"
+            );
+            let fork = start
+                .fork
+                .filter(|key| key.harness == spec.choice.id.harness)
+                .as_ref()
+                .map(|key| self.native_key(key))
+                .transpose()?;
+            if fork.is_some() || start.seed.is_some() {
+                Target::Branch {
+                    cwd,
+                    seed: start.seed,
+                    fork,
+                }
+            } else {
+                Target::New { cwd }
+            }
+        } else if source.harness != spec.choice.id.harness {
+            Target::Switch {
+                cwd,
+                source,
+                destination: destination.clone(),
+            }
+        } else {
+            ensure!(
+                destination.as_ref() == Some(&source),
+                "Cannot replace a missing session"
+            );
+            Target::Resume { key: source, cwd }
+        };
+        self.native = destination;
+        if let Some(id) = ticket {
+            let files = pack(&spec.draft.files)?;
+            let request = Request::Start {
+                id,
+                job: Box::new(interlinked_host::protocol::Job {
+                    target,
+                    choice: spec.choice,
+                    mode: spec.mode,
+                    text: spec.draft.text,
+                    files,
+                    usage: spec.usage,
+                    compact: spec.compact,
+                }),
+            };
+            interlinked_host::protocol::encode(&request)?;
+            ssh::monitor(Some(&self), id, Some(request), &channel, spec.steering)
+        } else {
+            ensure!(
+                !spec.compact
+                    && spec.draft.files.is_empty()
+                    && matches!(target, Target::New { .. } | Target::Resume { .. }),
+                "Update interlinked-host for this action"
+            );
+            ssh::run(
+                &self,
+                Request::Turn {
+                    target,
+                    choice: spec.choice,
+                    mode: spec.mode,
+                    text: spec.draft.text,
+                },
+                &channel,
+            )
+        }
+    }
+}
+
+fn pack(paths: &[std::path::PathBuf]) -> Result<Vec<interlinked_host::protocol::Attachment>> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::io::Read;
+    ensure!(paths.len() <= 16, "Attach up to 16 files");
+    let mut left = 8 * 1024 * 1024;
+    paths
+        .iter()
+        .map(|p| {
+            ensure!(
+                p.is_absolute() && p.is_file(),
+                "Attach individual files, not folders"
+            );
+            let name = p
+                .file_name()
+                .and_then(|f| f.to_str())
+                .context("Invalid filename")?
+                .to_owned();
+            let mut bytes = Vec::new();
+            std::fs::File::open(p)?
+                .take(left + 1)
+                .read_to_end(&mut bytes)?;
+            left = left
+                .checked_sub(bytes.len() as u64)
+                .context("Attachments exceed 8 MiB")?;
+            Ok(interlinked_host::protocol::Attachment {
+                name,
+                base64: STANDARD.encode(bytes),
+            })
+        })
+        .collect()
 }
 
 pub struct Computer {
@@ -180,6 +311,9 @@ pub struct Computer {
     pub providers: Vec<Harness>,
     pub connected: bool,
     pub presence: bool,
+    pub jobs: bool,
+    pub retry_at: Option<Instant>,
+    pub failures: u32,
     pub loading: bool,
     refresh_again: bool,
     pub error: Option<String>,
@@ -207,15 +341,24 @@ impl Computer {
             caches: HashMap::new(),
             connected: false,
             presence: false,
+            jobs: false,
+            retry_at: None,
+            failures: 0,
             loading: false,
             refresh_again: false,
             error: None,
         }
     }
 
-    fn apply(&mut self, data: Event) -> Result<()> {
+    pub fn online(&self) -> bool {
+        self.host.enabled && self.connected && self.failures == 0
+    }
+
+    fn apply(&mut self, data: Event) -> Result<bool> {
         let Event::Catalog {
             presence,
+            jobs,
+            archived,
             os,
             home,
             available,
@@ -224,13 +367,22 @@ impl Computer {
         else {
             bail!("Expected a session list");
         };
+        let capabilities_changed = !self.online()
+            || self.jobs != jobs
+            || self.presence != presence
+            || self.providers != available;
         self.presence = presence;
+        self.jobs = jobs;
         self.os = os;
         self.home = home;
         self.providers = available;
         let mut entries = vec![];
-        self.caches.clear();
-        for session in sessions {
+        let mut old = std::mem::take(&mut self.caches);
+        for (session, archived) in sessions
+            .into_iter()
+            .map(|s| (s, false))
+            .chain(archived.into_iter().map(|s| (s, true)))
+        {
             let path = self.host.location(&session.cwd);
             let meta = ConversationMeta {
                 id: self.host.scope(&session.key.id),
@@ -244,10 +396,11 @@ impl Computer {
                 git_branch: None,
                 model: None,
                 kind: SessionKind::File,
-                archived: false,
+                archived,
             };
             let key = SessionKey::of(&meta);
-            self.caches.insert(key, Cache::default());
+            let cache = old.remove(&key).unwrap_or_default();
+            self.caches.insert(key, cache);
             entries.push(Entry {
                 meta,
                 project: Project::Directory(path.into()),
@@ -256,9 +409,22 @@ impl Computer {
                 created_ms: session.updated,
             });
         }
+        let changed = capabilities_changed
+            || self.entries.len() != entries.len()
+            || self.entries.iter().zip(&entries).any(|(a, b)| {
+                a.meta.id != b.meta.id
+                    || a.meta.harness != b.meta.harness
+                    || a.meta.archived != b.meta.archived
+                    || a.meta.path != b.meta.path
+                    || a.title != b.title
+                    || a.activity_ms != b.activity_ms
+            });
         self.entries = entries;
         self.connected = true;
-        Ok(())
+        self.error = None;
+        self.failures = 0;
+        self.retry_at = Some(Instant::now() + Duration::from_secs(60));
+        Ok(changed)
     }
 
     pub(crate) fn invalidate(&mut self, key: &SessionKey) {
@@ -268,13 +434,14 @@ impl Computer {
     }
 
     pub fn count(&self) -> usize {
-        self.entries.len()
+        self.entries.iter().filter(|e| !e.meta.archived).count()
     }
 }
 
 #[derive(Default)]
 pub struct Computers {
     pub peers: Option<Vec<Peer>>,
+    pub filter: Option<Uuid>,
     pub discovering: bool,
     pub hosts: BTreeMap<String, Computer>,
     pub address: TextEdit,
@@ -297,9 +464,22 @@ impl Computers {
         state
     }
 
-    pub fn include(&self, entries: &mut Vec<Entry>) {
+    pub fn include(&self, entries: &mut Vec<Entry>, archived: bool) {
         for c in self.hosts.values().filter(|c| c.connected) {
-            entries.extend(c.entries.iter().cloned());
+            entries.extend(
+                c.entries
+                    .iter()
+                    .filter(|e| e.meta.archived == archived)
+                    .cloned(),
+            );
+        }
+    }
+
+    pub fn matches_filter(&self, key: &SessionKey) -> bool {
+        match self.filter {
+            None => true,
+            Some(id) if id.is_nil() => !key.id.starts_with("ssh-"),
+            Some(id) => key.id.starts_with(&format!("ssh-{}-", id.simple())),
         }
     }
 
@@ -331,7 +511,7 @@ impl Computers {
             .is_some_and(|c| {
                 c.host.enabled
                     && c.connected
-                    && (!phone || c.host.shared)
+                    && (!phone || (c.host.shared && c.online()))
                     && entry.meta.id.starts_with(&c.host.scope(""))
             })
     }
@@ -367,6 +547,9 @@ impl Computers {
         };
         Ok(Some(Route {
             host: c.host.clone(),
+            jobs: c.jobs,
+            archived: entry.meta.archived,
+            pair: None,
             cwd: cwd.into(),
             native,
             cache,
@@ -380,6 +563,134 @@ impl App {
             .get(key)
             .and_then(|e| e.meta.path.as_deref())
             .is_some_and(|p| p.starts_with(SCHEME))
+    }
+
+    pub fn session_route(&self, key: &SessionKey) -> Result<Option<Route>> {
+        let entry = self.catalog.get(key).context("Missing session")?;
+        let Some(mut route) = self.computers.route(entry, self.work.local(key))? else {
+            return Ok(None);
+        };
+        if let Some(pair) = self.pairs.pair(key) {
+            if let Some(other) = self.catalog.get(&pair.peer) {
+                let peer = self
+                    .computers
+                    .route(other, false)?
+                    .context("Missing remote peer")?;
+                ensure!(
+                    peer.host.id == route.host.id && peer.cwd == route.cwd,
+                    "Linked session moved"
+                );
+                route.pair = Some((pair.clone(), Box::new(peer)));
+            }
+        }
+        Ok(Some(route))
+    }
+
+    pub fn move_remote(&mut self, key: SessionKey, title: String, archive: bool, undoable: bool) {
+        use crate::workers::ActionOutcome;
+        use agent_history_lib::SessionScope;
+
+        let Some(c) = self
+            .computers
+            .hosts
+            .values()
+            .find(|c| c.online() && c.jobs && key.id.starts_with(&c.host.scope("")))
+        else {
+            self.toast(
+                "Reconnect the computer or update interlinked-host",
+                None,
+                true,
+            );
+            return;
+        };
+        let Some(entry) = c.entries.iter().find(|e| e.key() == key) else {
+            return;
+        };
+        let Ok(Some(route)) = self.computers.route(entry, false) else {
+            return;
+        };
+        let Ok(peer) = self
+            .pairs
+            .pair(&key)
+            .map(|p| route.native_key(&p.peer))
+            .transpose()
+        else {
+            self.toast("Linked session belongs to another computer", None, true);
+            return;
+        };
+        if self.demo.is_some() || self.running(&key) {
+            return;
+        }
+        let name = route.host.destination;
+        let id = route.host.id;
+        let out = self.workers.outbox();
+        thread::spawn(move || {
+            let request = Request::Archive {
+                key: route.native.unwrap(),
+                cwd: route.cwd,
+                peer,
+                archive,
+            };
+            let result = ssh::fetch(&name, request).and_then(|event| {
+                ensure!(
+                    matches!(event, Event::Archived),
+                    "Unexpected archive response"
+                );
+                Ok(())
+            });
+            let failed = result.is_err();
+            let message = match (archive, failed) {
+                (true, false) => format!("Archived “{title}”"),
+                (false, false) => format!("Restored “{title}”"),
+                (true, true) => "Couldn’t archive session".into(),
+                (false, true) => "Couldn’t restore session".into(),
+            };
+            let outcome = ActionOutcome {
+                message,
+                failed,
+                detail: result.err().map(|e| format!("{e:#}")),
+                refresh: false,
+                select: None,
+                undo: (undoable && !failed).then_some(crate::state::Undo {
+                    key,
+                    title,
+                    from: if archive {
+                        SessionScope::Archive
+                    } else {
+                        SessionScope::Live
+                    },
+                }),
+            };
+            out.send(Message::RemoteMove { name, id, outcome });
+        });
+    }
+
+    pub fn filter_computer(&mut self, filter: Option<Uuid>) {
+        self.computers.filter = filter;
+        self.rebuild_items();
+        if self
+            .selected
+            .as_ref()
+            .is_none_or(|key| !self.computers.matches_filter(key))
+        {
+            if let Some(first) = self.first_visible() {
+                self.select(first);
+            }
+        }
+    }
+
+    pub fn poll_computers(&mut self) {
+        let now = Instant::now();
+        let due: Vec<_> = self
+            .computers
+            .hosts
+            .iter()
+            .filter(|(_, c)| c.host.enabled && !c.loading && c.retry_at.is_some_and(|t| t <= now))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for dest in due {
+            self.refresh_computer(&dest);
+        }
     }
 
     pub fn show_computers(&mut self) {
@@ -457,7 +768,7 @@ impl App {
             return;
         }
         c.loading = true;
-        c.error = None;
+        c.retry_at = None;
         c.host.enabled = true;
         let name = dest.to_string();
         let id = c.host.id;
@@ -479,48 +790,35 @@ impl App {
         };
         c.loading = false;
         let refresh_again = std::mem::take(&mut c.refresh_again);
-        if let Err(e) = result.and_then(|data| c.apply(data).map_err(|e| e.to_string())) {
-            c.error = Some(e.clone());
-            if refresh_again {
-                self.refresh_computer(&name);
+        let first = !c.connected;
+        let changed = match result.and_then(|data| c.apply(data).map_err(|e| e.to_string())) {
+            Ok(changed) => changed,
+            Err(e) => {
+                c.error = Some(e.clone());
+                let delay = (3 << c.failures.min(5)).min(60);
+                c.retry_at = Some(Instant::now() + Duration::from_secs(delay));
+                c.failures = c.failures.saturating_add(1);
+                if c.failures == 1 {
+                    self.remote.notify(false);
+                    self.toast(
+                        "Remote computer unavailable",
+                        Some(format!("{name} · {e}")),
+                        true,
+                    );
+                }
                 return;
             }
-            self.toast(
-                "Remote computer unavailable",
-                Some(format!("{name} · {e}")),
-                true,
-            );
-            return;
+        };
+        if first {
+            self.save_computer(&name);
         }
-        self.save_computer(&name);
         if refresh_again {
             self.refresh_computer(&name);
         }
-        self.load_shared_models();
-        self.workers.refresh_catalog(self.scope);
-        self.remote.notify(false);
-        for companion in [false, true] {
-            let slot = if companion {
-                &mut self.split.other
-            } else {
-                &mut self.open
-            };
-            if let Some(open) = slot {
-                if open
-                    .meta
-                    .path
-                    .as_deref()
-                    .and_then(split)
-                    .is_some_and(|(n, _)| n == name)
-                    && !self.work.local(&open.key)
-                {
-                    if let Some(entry) = self.catalog.get(&open.key) {
-                        if let Ok(Some(route)) = self.computers.route(entry, false) {
-                            open.generation = self.workers.open_ssh(companion, route);
-                        }
-                    }
-                }
-            }
+        if changed {
+            self.load_shared_models();
+            self.workers.refresh_catalog(self.scope);
+            self.remote.notify(false);
         }
     }
 
@@ -599,6 +897,9 @@ impl App {
             return;
         }
         if let Some(c) = self.computers.hosts.get(name) {
+            if self.computers.filter == Some(c.host.id) {
+                self.computers.filter = None;
+            }
             self.live.disconnect(c.host.id);
             self.models.remote.retain(|(id, _), _| *id != c.host.id);
         }
@@ -675,6 +976,8 @@ pub fn demo(s: &mut App) {
         let mut c = Computer::new(host);
         c.apply(Event::Catalog {
             presence: true,
+            jobs: true,
+            archived: vec![],
             os: os.into(),
             home: cwd.into(),
             available: vec![Harness::Codex, Harness::Claude],
@@ -707,7 +1010,7 @@ pub fn demo(s: &mut App) {
                 }],
             });
         }
-        *c.caches[&entry.key()].lock().unwrap() = Some((Arc::new(transcript), None));
+        *c.caches[&entry.key()].lock().unwrap() = Some((None, (Arc::new(transcript), None)));
         s.catalog.insert_local(entry.clone());
         s.computers.hosts.insert(dest.into(), c);
     }
@@ -718,6 +1021,52 @@ pub fn demo(s: &mut App) {
 mod tests {
     use super::*;
     use agent_history_lib::SessionOperation;
+
+    #[test]
+    fn computer_filter_scopes_sessions_search_and_drafts() {
+        let mut s = crate::demo_app(false);
+        demo(&mut s);
+        let id = s.computers.hosts["dev-linux"].host.id;
+        let key = s.computers.hosts["dev-linux"].entries[0].key();
+        s.filter_computer(Some(id));
+        assert_eq!(s.first_visible().as_ref(), Some(&key));
+        assert_eq!(s.selected.as_ref(), Some(&key));
+        s.open_palette();
+        s.palette.as_mut().unwrap().edit.text = "Windows".into();
+        s.update_palette();
+        assert!(s.palette.as_ref().unwrap().hits.is_empty());
+        s.filter_computer(Some(Uuid::nil()));
+        assert!(!s.computers.matches_filter(&key));
+        assert!(!s.first_visible().unwrap().id.starts_with("ssh-"));
+        s.filter_computer(None);
+        assert!(s.computers.matches_filter(&key));
+    }
+
+    #[test]
+    fn retries_keep_cached_sessions_and_never_reenable_a_disconnected_host() {
+        let mut s = crate::demo_app(false);
+        demo(&mut s);
+        let host = s.computers.hosts["dev-linux"].host.clone();
+        let key = s.computers.hosts["dev-linux"].entries[0].key();
+        s.select(key.clone());
+        s.insert_text(&key, "saved");
+        for _ in 0..10 {
+            s.computer_loaded(host.destination.clone(), host.id, Err("offline".into()));
+        }
+        let c = &s.computers.hosts["dev-linux"];
+        assert!(!c.online());
+        assert!(
+            c.retry_at
+                .unwrap()
+                .saturating_duration_since(Instant::now())
+                <= Duration::from_secs(60)
+        );
+        assert!(s.computers.visible(&c.entries[0], false));
+        assert_eq!(s.composers[&key].draft.text, "saved");
+        s.disconnect_computer("dev-linux", false);
+        s.computer_loaded(host.destination.clone(), host.id, Err("late".into()));
+        assert!(!s.computers.hosts["dev-linux"].host.enabled);
+    }
 
     #[test]
     fn search_finds_the_computer_even_when_the_session_title_omits_it() {
@@ -754,8 +1103,8 @@ mod tests {
             assert_eq!(route.cwd, cwd);
             assert_eq!(route.native.unwrap().id, "same-id");
             assert!(s.supports(&key, SessionOperation::Continue));
-            assert!(!s.supports(&key, SessionOperation::Archive));
-            assert!(!s.can_link(&key, Harness::Claude));
+            assert!(s.supports(&key, SessionOperation::Archive));
+            assert!(s.can_link(&key, Harness::Claude));
             s.select(key.clone());
             s.insert_text(&key, name);
             keys.push(key);
@@ -785,7 +1134,7 @@ mod tests {
     }
 
     #[test]
-    fn picker_uses_the_current_computers_models_and_keeps_the_native_provider() {
+    fn picker_uses_the_current_computers_providers_and_models() {
         use crate::models::{Model, ModelId, RemoteModels, Tab};
         let mut s = crate::demo_app(false);
         demo(&mut s);
@@ -810,7 +1159,13 @@ mod tests {
             assert!(rows.iter().all(|m| m.id.harness == key.harness));
             assert!(!rows.iter().any(|m| m.id.slug.starts_with("gpt-")));
             s.models.tab(Tab::Provider(Harness::Claude));
-            assert!(s.models.picker.as_ref().unwrap().tab == Tab::Provider(key.harness));
+            assert!(s.models.picker.as_ref().unwrap().tab == Tab::Provider(Harness::Claude));
+            assert!(s
+                .models
+                .rows()
+                .iter()
+                .all(|m| m.id.harness == Harness::Claude));
+            s.models.tab(Tab::Provider(key.harness));
             s.models.highlight(id.clone());
             s.choose_model(false);
             assert_eq!(s.choice(&key).id, id);

@@ -625,7 +625,7 @@ impl App {
                     PreviousTab | NextTab | CloseTab => self.tabs.len() > 1,
                     NextPane => self.split.other.is_some(),
                     Undo => self.toasts.iter().any(|t| t.undo.is_some()),
-                    Terminal => selection.is_some_and(|k| !self.is_ssh(k)),
+                    Terminal => selection.is_some(),
                     Archive => {
                         supports(SessionOperation::Archive) || supports(SessionOperation::Unarchive)
                     }

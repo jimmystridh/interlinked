@@ -41,13 +41,15 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         }
         body = body.child(choices);
     }
-    body=body.child(note(k,"Computers reconnect at launch. Sharing lets the paired phone read sessions, send prompts and approve actions through this Mac."));
+    body=body.child(note(k,"Computers reconnect automatically. Sharing lets the paired phone read sessions, send prompts and approve actions through this Mac."));
     if let Some(e) = &machines.error {
         body = body.child(note(k, e));
     }
     for (name, c) in &machines.hosts {
-        let status = if c.loading {
+        let status = if c.loading && !c.online() {
             "Connecting…".to_string()
+        } else if c.failures > 0 && c.host.enabled {
+            "Offline · retrying".into()
         } else if c.connected {
             let system = c.system_name();
             let count = c.count();

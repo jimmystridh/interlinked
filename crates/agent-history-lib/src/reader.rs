@@ -15,7 +15,7 @@ use crate::transcript::Transcript;
 
 static HOME_DIR: Lazy<Option<PathBuf>> = Lazy::new(dirs::home_dir);
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ConversationMeta {
     pub id: String,
     pub harness: Harness,

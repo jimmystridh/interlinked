@@ -367,9 +367,10 @@ impl App {
 
     fn open_terminal(&mut self, attachment: Option<SessionKey>) -> Result<()> {
         let open = self.open.as_ref().context("Select a session first")?;
+        let remote = self.session_route(&open.key)?;
         ensure!(
-            !self.is_ssh(&open.key),
-            "The integrated terminal is available for Mac sessions only"
+            remote.is_none() || attachment.is_none(),
+            "Attach is only available on the Mac"
         );
         let meta = attachment
             .as_ref()
@@ -381,7 +382,7 @@ impl App {
             .clone()
             .context("Session has no working directory")?;
         ensure!(
-            std::path::Path::new(&path).is_absolute(),
+            remote.is_some() || std::path::Path::new(&path).is_absolute(),
             "Session needs an absolute working directory"
         );
         self.terminals.sequence += 1;
@@ -398,6 +399,8 @@ impl App {
                 Shell::spawn(self.workers.waker(), move || {
                     attach::command(history, key, cwd)
                 })
+            } else if let Some(route) = remote {
+                Shell::spawn(self.workers.waker(), move || shell::remote(&route))
             } else {
                 Shell::login(tab.cwd.clone(), self.workers.waker())
             });

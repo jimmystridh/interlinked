@@ -278,8 +278,8 @@ impl App {
     }
 
     pub fn attach_files(&mut self, key: &SessionKey, files: Vec<PathBuf>) {
-        if self.is_ssh(key) {
-            self.toast("Use paths on the remote computer", None, true);
+        if self.is_ssh(key) && files.len() > 16 {
+            self.toast("Attach up to 16 files", None, true);
             return;
         }
         let Some(c) = self.composers.get_mut(key) else {
@@ -298,16 +298,23 @@ impl App {
         if self.demo.is_some() {
             return;
         }
+        let remote = self.is_ssh(&key);
         let directory = self
             .catalog
             .get(&key)
             .and_then(|e| e.meta.path.as_ref())
+            .filter(|_| !remote)
             .map(PathBuf::from);
         tx.open_files(
             rune::FileDialogOptions {
-                title: "Attach files or folders".into(),
+                title: if remote {
+                    "Send files to remote computer · 8 MiB total"
+                } else {
+                    "Attach files or folders"
+                }
+                .into(),
                 directory,
-                allow_directories: true,
+                allow_directories: !remote,
                 ..Default::default()
             },
             move |s: &mut App, result, _| match result {
@@ -319,10 +326,6 @@ impl App {
     }
 
     pub fn paste_attachment(&mut self, key: &SessionKey, data: &rune::ClipboardContent) -> bool {
-        if self.is_ssh(key) && (!data.files().is_empty() || data.image().is_some()) {
-            self.toast("Use paths on the remote computer", None, true);
-            return true;
-        }
         if self.demo.is_some() {
             return false;
         }

@@ -478,12 +478,16 @@ pub fn view(s: &App, k: &'static Kit) -> El {
             .child(rune::icon(&icons::CHEVRON_DOWN, 12.).color(k.c.icon_muted));
     }
     let mut controls = row().w_full().center_y().gap(4.).flex_wrap();
-    if c.approvals.is_empty() && s.demo.is_none() && !s.is_ssh(key) {
+    if c.approvals.is_empty() && s.demo.is_none() {
         let id = key.clone();
         controls = controls.child(
             IconButton::new(&icons::PLUS)
                 .variant(IconButtonVariant::GhostMuted)
-                .help("Attach files or folders")
+                .help(if computer.is_some() {
+                    "Send files to remote computer · 8 MiB total"
+                } else {
+                    "Attach files or folders"
+                })
                 .on_press(move |s: &mut App, tx: &mut Tx| s.choose_files(id.clone(), tx))
                 .build(k)
                 .key("attach"),
@@ -514,7 +518,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 .key("mode")
                 .on_press(|s: &mut App| s.panel = Some(Panel::Permissions(false))),
             );
-        if computer.is_none() {
+        {
             let usage = c.record.usage.get(&harness);
             let percent = usage.and_then(|usage| usage.percent());
             let help = usage
@@ -545,11 +549,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 .key("queue")
                 .on_press(|s: &mut App| s.panel = Some(Panel::Queue)),
             )
-            .child(if computer.is_some() {
-                tool(k, &icons::MONITOR, "Manage remote computers", None, false)
-                    .key("computers")
-                    .on_press(App::show_computers)
-            } else {
+            .child({
                 tool(
                     k,
                     &icons::FORK,

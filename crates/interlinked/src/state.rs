@@ -564,6 +564,25 @@ impl App {
                 self.providers.error = Some(message);
                 true
             }
+            Message::Background(enabled, result) => {
+                self.service.configuring = false;
+                match result {
+                    Ok(()) => {
+                        self.service.background = enabled;
+                        self.toast(
+                            if enabled {
+                                "Background service enabled"
+                            } else {
+                                "Background service disabled"
+                            },
+                            None,
+                            false,
+                        );
+                    }
+                    Err(e) => self.toast("Couldn't change background service", Some(e), true),
+                }
+                true
+            }
             Message::StorageError(error) => {
                 self.toast("Couldn't save drafts", Some(error), true);
                 true
@@ -600,13 +619,16 @@ impl App {
                 let first_load = !self.catalog.is_loaded();
                 let selected_at = self.selected_position();
                 if self.scope == SessionScope::Live {
-                    self.computers.include(&mut entries);
+                    self.computers.include(&mut entries, false);
                     self.promote(&entries);
                     self.work.include(&mut entries);
                     entries.retain(|e| self.computers.visible(e, false));
+                } else {
+                    self.computers.include(&mut entries, true);
                 }
                 self.pairs.sync_activity(&mut entries);
                 let changed = self.catalog.merge(entries);
+                self.rejoin_turns();
                 self.link_recorded_sessions();
                 if first_load || !self.sidebar_is_busy() {
                     self.catalog.resort();
@@ -726,6 +748,19 @@ impl App {
             Message::Blocker { key, blocker } => {
                 !self.running(self.pairs.root(&key))
                     && self.blockers.insert(key, blocker) != Some(blocker)
+            }
+            Message::RemoteMove { name, id, outcome } => {
+                if self
+                    .computers
+                    .hosts
+                    .get(&name)
+                    .is_some_and(|c| c.host.id == id && c.host.enabled)
+                {
+                    self.refresh_computer(&name);
+                    self.apply(Message::ActionDone(outcome))
+                } else {
+                    false
+                }
             }
             Message::ActionDone(outcome) => {
                 if let Some(undo) = &outcome.undo {
@@ -848,11 +883,7 @@ impl App {
                     && open.transcript.is_none())
             {
                 let generation = if self.is_ssh(&open.key) {
-                    let Some(route) = self
-                        .catalog
-                        .get(&open.key)
-                        .and_then(|e| self.computers.route(e, false).ok().flatten())
-                    else {
+                    let Ok(Some(route)) = self.session_route(&open.key) else {
                         continue;
                     };
                     self.workers.open_ssh(companion, route)
@@ -921,7 +952,8 @@ impl App {
         let (harness, labels, filter) = (self.filter, &self.labels, &self.label_filter);
         let keep = |entry: &Entry| {
             let key = entry.key();
-            self.row_for(&key) == &key
+            self.computers.matches_filter(&key)
+                && self.row_for(&key) == &key
                 && (self.scope == SessionScope::Archive || self.snoozes.visible(&entry.key()))
                 && harness.is_none_or(|h| self.pairs.active(&entry.key()) == h)
                 && filter.keeps(labels, entry)
@@ -934,7 +966,11 @@ impl App {
             (self.scope == SessionScope::Live).then_some(&self.stars),
         );
         let mut counts = HashMap::new();
-        for entry in self.catalog.entries() {
+        for entry in self
+            .catalog
+            .entries()
+            .filter(|e| self.computers.matches_filter(&e.key()))
+        {
             for label in labels.of(entry.meta.harness, &entry.meta.id) {
                 *counts.entry(label.name.clone()).or_insert(0) += 1;
             }
@@ -1108,11 +1144,7 @@ impl App {
             self.workers.close(false);
             0
         } else if self.is_ssh(&key) {
-            let Some(route) = self
-                .catalog
-                .get(&key)
-                .and_then(|e| self.computers.route(e, false).ok().flatten())
-            else {
+            let Ok(Some(route)) = self.session_route(&key) else {
                 return;
             };
             self.workers.open_ssh(false, route)
@@ -1338,7 +1370,7 @@ impl App {
             .entries()
             .filter(|entry| {
                 let key = entry.key();
-                self.row_for(&key) == &key
+                self.computers.matches_filter(&key) && self.row_for(&key) == &key
             })
             .filter(|entry| {
                 self.filter
@@ -1384,7 +1416,8 @@ impl App {
             .filter_map(|hit| {
                 let native = self.catalog.find_id(hit.harness, &hit.id)?;
                 let entry = self.catalog.get(self.row_for(&native.key()))?;
-                if !parsed.keeps(&self.labels, entry)
+                if !self.computers.matches_filter(&entry.key())
+                    || !parsed.keeps(&self.labels, entry)
                     || self
                         .filter
                         .is_some_and(|h| self.pairs.active(&entry.key()) != h)
@@ -1648,11 +1681,19 @@ impl App {
 
     pub fn supports(&self, key: &SessionKey, operation: SessionOperation) -> bool {
         if self.is_ssh(key) {
-            return operation == SessionOperation::Continue
-                && self
-                    .catalog
-                    .get(key)
-                    .is_some_and(|e| self.computers.route(e, self.work.local(key)).is_ok());
+            let Some(entry) = self.catalog.get(key) else {
+                return false;
+            };
+            let local = self.work.local(key);
+            let Ok(Some(route)) = self.computers.route(entry, local) else {
+                return false;
+            };
+            return match operation {
+                SessionOperation::Continue => !entry.meta.archived,
+                SessionOperation::Archive => route.jobs && !local && !entry.meta.archived,
+                SessionOperation::Unarchive => route.jobs && !local && entry.meta.archived,
+                _ => false,
+            };
         }
         if self.work.local(key) {
             return operation == SessionOperation::Continue;

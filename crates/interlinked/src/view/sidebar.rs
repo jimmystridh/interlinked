@@ -23,6 +23,81 @@ fn height(s: &App) -> f32 {
     }
 }
 
+fn computer_rows(s: &App, k: &'static Kit) -> El {
+    use agent_history_lib::Activity;
+    use uuid::Uuid;
+
+    let mut active = std::collections::HashSet::new();
+    for (key, owner) in &s.live.owners {
+        if matches!(
+            owner.activity,
+            Activity::Working | Activity::Waiting | Activity::Interlinked
+        ) {
+            active.insert(s.pairs.root(key));
+        }
+    }
+    for (key, c) in &s.composers {
+        if c.running() {
+            active.insert(s.pairs.root(key));
+        }
+    }
+    let choice = |name: String, id: Option<Uuid>, detail: String| {
+        SidebarRow::new(name)
+            .detail(detail)
+            .height(26.)
+            .selected(s.computers.filter == id)
+            .on_select(move |s: &mut App, _| s.filter_computer(id))
+            .build(k)
+            .key(format!("computer-{id:?}"))
+    };
+    let detail = |count: usize| format!("Online · {count} active");
+    let mac = active
+        .iter()
+        .filter(|key| !key.id.starts_with("ssh-"))
+        .count();
+    let mut group = col()
+        .w_full()
+        .gap(1.)
+        .child(choice(
+            "All computers".into(),
+            None,
+            format!("{} active", active.len()),
+        ))
+        .child(choice("This Mac".into(), Some(Uuid::nil()), detail(mac)));
+    for (name, c) in &s.computers.hosts {
+        let system = c.system_name();
+        let label = if c.os.is_empty()
+            || s.computers
+                .hosts
+                .values()
+                .filter(|other| other.os == c.os)
+                .count()
+                > 1
+        {
+            name.clone()
+        } else {
+            system.into()
+        };
+        let prefix = c.host.scope("");
+        let state = if c.online() {
+            detail(
+                active
+                    .iter()
+                    .filter(|key| key.id.starts_with(&prefix))
+                    .count(),
+            )
+        } else if c.loading {
+            "Connecting…".into()
+        } else if c.host.enabled {
+            "Offline".into()
+        } else {
+            "Disconnected".into()
+        };
+        group = group.child(choice(label, Some(c.host.id), state).help(name.clone()));
+    }
+    group
+}
+
 pub fn view(s: &App, k: &'static Kit) -> El {
     let items = s.items();
     let archive = s.scope == SessionScope::Archive;
@@ -119,6 +194,9 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 ),
         )
         .header(controls);
+    if !s.computers.hosts.is_empty() {
+        sidebar = sidebar.header(computer_rows(s, k));
+    }
     if let Some(order) = order {
         sidebar = sidebar.header(order);
     }

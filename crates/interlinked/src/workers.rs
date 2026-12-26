@@ -71,6 +71,7 @@ pub enum Message {
         rows: Vec<crate::compose::Suggestion>,
     },
     StorageError(String),
+    Background(bool, Result<(), String>),
     Models {
         harness: agent_history_lib::Harness,
         result: Result<Vec<crate::models::Model>, String>,
@@ -117,6 +118,11 @@ pub enum Message {
         query: String,
         scanned: usize,
         total: usize,
+    },
+    RemoteMove {
+        name: String,
+        id: uuid::Uuid,
+        outcome: ActionOutcome,
     },
     ActionDone(ActionOutcome),
     Blocker {
@@ -555,22 +561,47 @@ impl Workers {
     }
 
     pub fn open_ssh(&self, companion: bool, route: crate::computers::Route) -> u64 {
-        let generation =
-            self.tail_generation[usize::from(companion)].fetch_add(2, Ordering::SeqCst) + 2;
+        let current = self.tail_generation[usize::from(companion)].clone();
+        let generation = current.fetch_add(2, Ordering::SeqCst) + 2;
+        let follow = self.follow && !route.archived;
         let out = self.outbox();
         thread::spawn(move || {
-            out.send(match route.snapshot() {
-                Ok((transcript, remote_blocker)) => Message::Transcript {
-                    remote_blocker,
-                    generation,
-                    transcript,
-                    change: TailChange::Reloaded,
-                },
-                Err(e) => Message::TranscriptFailed {
-                    generation,
-                    error: format!("{e:#}"),
-                },
-            });
+            let mut last = None;
+            let mut failures = 0u32;
+            while current.load(Ordering::SeqCst) == generation {
+                match route.snapshot() {
+                    Ok(snapshot) => {
+                        failures = 0;
+                        if last.as_ref() != Some(&snapshot) {
+                            if !out.send(Message::Transcript {
+                                remote_blocker: snapshot.1,
+                                generation,
+                                transcript: snapshot.0.clone(),
+                                change: TailChange::Reloaded,
+                            }) {
+                                break;
+                            }
+                            last = Some(snapshot);
+                        }
+                    }
+                    Err(e) => {
+                        if last.is_none()
+                            && failures == 0
+                            && !out.send(Message::TranscriptFailed {
+                                generation,
+                                error: format!("{e:#}"),
+                            })
+                        {
+                            break;
+                        }
+                        failures = failures.saturating_add(1);
+                    }
+                }
+                if !follow || Arc::strong_count(&current) == 1 {
+                    break;
+                }
+                thread::sleep(Duration::from_secs((5 << failures.min(3)).min(30)));
+            }
         });
         generation
     }

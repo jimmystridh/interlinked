@@ -48,6 +48,29 @@ fn size((cols, rows): (u16, u16)) -> PtySize {
     }
 }
 
+pub(super) fn remote(route: &crate::computers::Route) -> Result<CommandBuilder> {
+    use crate::computers::ssh;
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let destination = &route.host.destination;
+    ssh::validate(destination)?;
+    ensure!(
+        route.jobs,
+        "Update interlinked-host to use remote terminals"
+    );
+    let mut cmd = CommandBuilder::new("/usr/bin/ssh");
+    cmd.arg("-tt");
+    for flag in ssh::OPTIONS {
+        cmd.arg(*flag);
+    }
+    cmd.arg("--");
+    cmd.arg(destination);
+    cmd.arg(format!(
+        "interlinked-host --shell {}",
+        URL_SAFE_NO_PAD.encode(route.cwd.as_bytes())
+    ));
+    Ok(cmd)
+}
+
 impl Shell {
     pub fn login(cwd: String, wake: Option<Waker>) -> Self {
         Self::spawn(wake, move || {

@@ -56,6 +56,7 @@ pub struct RemoteModels {
 
 pub struct Picker {
     pub host: Option<uuid::Uuid>,
+    pub providers: Vec<Harness>,
     pub key: SessionKey,
     pub edit: TextEdit,
     pub tab: Tab,
@@ -68,7 +69,12 @@ pub struct Picker {
 impl Picker {
     pub fn tabs(&self) -> Vec<Tab> {
         if self.host.is_some() {
-            vec![Tab::Provider(self.key.harness), Tab::Favorites]
+            self.providers
+                .iter()
+                .copied()
+                .map(Tab::Provider)
+                .chain([Tab::Favorites])
+                .collect()
         } else {
             Tab::ALL.to_vec()
         }
@@ -259,13 +265,14 @@ impl Models {
     }
 
     fn for_picker(&self, p: &Picker, search: &str, legacy: bool, all: bool) -> Vec<Model> {
-        self.filtered(
-            p.tab,
-            search,
-            legacy,
-            all,
-            p.host.map(|id| (id, p.key.harness)),
-        )
+        if let Some(id) = p.host {
+            return p
+                .providers
+                .iter()
+                .flat_map(|h| self.filtered(p.tab, search, legacy, all, Some((id, *h))))
+                .collect();
+        }
+        self.filtered(p.tab, search, legacy, all, None)
     }
 
     fn filtered(
@@ -456,8 +463,13 @@ impl App {
             .and_then(crate::computers::split)
             .and_then(|(dest, _)| self.computers.hosts.get(dest))
             .map(|computer| computer.host.id);
+        let providers = PROVIDERS
+            .into_iter()
+            .filter(|h| self.can_link(&key, *h))
+            .collect();
         self.models.picker = Some(Picker {
             host,
+            providers,
             key,
             edit,
             tab: if host.is_some() {
@@ -478,13 +490,15 @@ impl App {
     }
 
     pub fn refresh_picker(&mut self, force: bool) {
-        if let Some((id, harness)) = self
+        if let Some((id, providers)) = self
             .models
             .picker
             .as_ref()
-            .and_then(|p| p.host.map(|id| (id, p.key.harness)))
+            .and_then(|p| p.host.map(|id| (id, p.providers.clone())))
         {
-            self.fetch_computer_models(id, harness, force);
+            for h in providers {
+                self.fetch_computer_models(id, h, force);
+            }
         } else {
             self.refresh_models(force);
         }
@@ -660,14 +674,6 @@ impl App {
         let key = p.key.clone();
         self.models.picker = None;
         if self.selected.as_ref() != Some(&key) || self.running(&key) {
-            return;
-        }
-        if self.is_ssh(&key) && key.harness != choice.id.harness {
-            self.toast(
-                "Use this session’s provider or start a new remote session",
-                None,
-                true,
-            );
             return;
         }
         if !self.can_link(&key, choice.id.harness) {

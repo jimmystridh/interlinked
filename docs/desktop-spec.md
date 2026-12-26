@@ -259,28 +259,35 @@ and the matching interlinked-host executable on the remote PATH. Successful
 connections are saved in the active profile under `ssh_computers`. Disconnect
 disables reconnect at launch. Forget removes the saved destination.
 
-Each operation starts a helper through the system SSH client. The only remote
-command is `interlinked-host --stdio`. A versioned JSON-lines protocol carries
-catalogs, paged Transcripts, models, turns, approvals, answers and cancellation.
-The helper uses the remote user's Harness roots, agent binaries and settings.
-Resume verifies the Harness, native ID and Working directory. A failed
-lookup or interrupted connection never starts a replacement Session.
+The sidebar lists This Mac and the saved computers, using the destination
+to disambiguate computers with the same OS. Each row filters the Session
+list and search and shows connectivity and active Session counts. A failed
+connection preserves loaded Sessions and drafts. Retry backs off to a
+minute. Online catalogs refresh every minute and open remote Transcripts
+poll every five seconds until the pane closes or changes Session.
 
-The desktop scopes keys by computer UUID, including new drafts. Projects
-include the SSH destination and original host path. Choose the computer in
-⌘N and enter an absolute Working directory on it. Selecting a remote Session
-reads recent text and tool summaries. Refresh reloads the catalog and visible
-Transcripts. Turns stream through the same composer and approval UI as local
-Sessions. Turn completion refreshes the host and binds new drafts to their
-native IDs. Model discovery stays on the selected computer and the Session
-keeps its original Harness. There is no file transfer or local terminal for
-remote projects.
+The system SSH client runs `interlinked-host --stdio` for JSON lines and
+`interlinked-host --shell` with an encoded directory for the integrated
+terminal. The helper opens the directory directly. It validates the native
+ID, Harness and Working directory before continuing or moving a Session.
+The Mac scopes keys by computer UUID, including new drafts. A first
+provider switch links the new native Session to the original on that
+computer. Further switches resume the existing IDs. Archive and restore
+move the pair together, rolling back the first move if the second fails.
+
+A new turn reserves a UUID before the helper invokes the Harness. Followers
+read the worker's event log. Reconnecting only follows the saved ID. A lost
+observer leaves approvals pending. A Stop is an explicit control message.
+The Mac stores the ID with the draft before sending and remembers recent
+phone submissions across restarts. Up to 16 individual files totaling
+8 MiB can accompany a turn. Remote branch requests carry the context
+excerpt and, for native forks, the validated parent ID.
 
 Share with T3 is off by default for each computer. The Mac filters the phone's
 projects and threads and checks access again when processing commands. The
 phone uses its existing pairing and can launch new supervised Sessions in a
 shared project. Unsharing removes access through this pairing. The Mac must
-remain awake with the app running. SSH setup and installation are in the
+remain awake with the desktop or background service running. SSH setup and installation are in the
 [README](../README.md#work-on-windows-and-linux-computers).
 
 ### T3 Code over Tailscale
@@ -293,8 +300,8 @@ The QR embeds the host and a one-time credential in a URL fragment. A device
 can exchange it within five minutes for a bearer token. Only the token digest,
 expiration and session and environment IDs persist in the active profile's
 `t3-remote.json`. One paired phone per profile can reconnect for 30 days.
-Forgetting it stops the listener and removes the grant. Closing the app or
-changing profile closes the sockets and invalidates pending requests.
+Forgetting it stops the listener and removes the grant. Changing profiles or handing off to the background service closes the
+sockets. The phone reconnects with its existing grant for that profile.
 
 The server supplies the T3 environment descriptor, OAuth token exchange,
 session state, one-use 30-second WebSocket tickets, HTTP shell and history
@@ -329,8 +336,10 @@ Archive clears the snooze and retains the existing Restore and Undo actions.
 ## Activity
 
 The Activity sidebar entry lists turns, queued work, approvals and goals. A
-profile can keep the event loop running after closing the window. Quitting
-still stops the app. Goals run through the same dispatch and approval paths
+profile can opt into a per-user launch agent for the background service.
+The desktop and service use exclusive locks to hand the active profile and
+phone listener to one another. Local turns launched with the service enabled
+and supported SSH turns have independent workers that survive this handoff. Goals run through the same dispatch and approval paths
 as manual turns. A final continuation marker permits one more turn within
 the user-selected budget. Restarting requires an explicit resume.
 
