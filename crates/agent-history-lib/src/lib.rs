@@ -25,6 +25,7 @@ mod formatting;
 mod head_cache;
 mod injected;
 mod session_lock;
+pub use session_lock::{Activity, LiveSession};
 
 pub mod antigravity;
 pub mod antigravity_write;

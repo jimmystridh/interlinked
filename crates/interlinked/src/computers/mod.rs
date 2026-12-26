@@ -177,6 +177,7 @@ pub struct Computer {
     pub home: String,
     pub providers: Vec<Harness>,
     pub connected: bool,
+    pub presence: bool,
     pub loading: bool,
     refresh_again: bool,
     pub error: Option<String>,
@@ -194,6 +195,7 @@ impl Computer {
             entries: vec![],
             caches: HashMap::new(),
             connected: false,
+            presence: false,
             loading: false,
             refresh_again: false,
             error: None,
@@ -202,6 +204,7 @@ impl Computer {
 
     fn apply(&mut self, data: Event) -> Result<()> {
         let Event::Catalog {
+            presence,
             os,
             home,
             available,
@@ -210,6 +213,7 @@ impl Computer {
         else {
             bail!("Expected a session list");
         };
+        self.presence = presence;
         self.os = os;
         self.home = home;
         self.providers = available;
@@ -642,6 +646,7 @@ pub fn demo(s: &mut App) {
         };
         let mut c = Computer::new(host);
         c.apply(Event::Catalog {
+            presence: true,
             os: os.into(),
             home: cwd.into(),
             available: vec![Harness::Codex, Harness::Claude],

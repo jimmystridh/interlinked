@@ -97,6 +97,15 @@ fn reads_the_selected_native_session_and_rejects_a_moved_or_missing_target() {
     assert!(
         matches!(&events[..],[Event::Transcript{messages,..},Event::Done(Ok(()))] if messages[0].body=="Remote project")
     );
+    let presence = invoke(
+        temp.path(),
+        Request::Presence {
+            watching: vec![(key.clone(), cwd.clone()), (key.clone(), "missing".into())],
+        },
+    );
+    assert!(
+        matches!(&presence[..],[Event::Presence{checked,..},Event::Done(Ok(()))] if checked==&[(key.clone(),None)])
+    );
     for target in [
         Target::Resume {
             key,
@@ -191,6 +200,17 @@ fn an_open_codex_rollout_is_readable_but_refuses_a_second_writer_even_without_sq
     fs::create_dir_all(&dir).unwrap();
     let lock = fs::File::create(dir.join(format!("{}.lock", key.id))).unwrap();
     lock.lock().unwrap();
+    let presence = || {
+        invoke(
+            root,
+            Request::Presence {
+                watching: vec![(key.clone(), cwd.clone())],
+            },
+        )
+    };
+    assert!(
+        matches!(&presence()[..],[Event::Presence{owners,checked},Event::Done(Ok(()))] if owners.iter().any(|o|o.id==key.id && o.activity==agent_history_lib::Activity::Open) && checked==&[(key.clone(),Some(Busy::Open))])
+    );
     let read = || {
         invoke(
             root,
@@ -225,6 +245,9 @@ fn an_open_codex_rollout_is_readable_but_refuses_a_second_writer_even_without_sq
         "{events:?}"
     );
     drop(lock);
+    assert!(
+        matches!(&presence()[..],[Event::Presence{owners,checked},Event::Done(Ok(()))] if owners.is_empty() && checked==&[(key.clone(),None)])
+    );
     assert!(matches!(
         read().first(),
         Some(Event::Transcript { busy: None, .. })

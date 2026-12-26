@@ -63,6 +63,7 @@ fn list(history: &AgentHistory) -> Event {
         .collect();
     sessions.sort_by_key(|s| std::cmp::Reverse(s.updated));
     Event::Catalog {
+        presence: true,
         os: std::env::consts::OS.into(),
         home: dirs::home_dir().unwrap_or_default().display().to_string(),
         available: PROVIDERS
@@ -296,6 +297,17 @@ fn serve() -> Result<()> {
     let history = AgentHistory::with_roots(roots.clone());
     match request {
         Request::List => send(list(&history)),
+        Request::Presence { watching } => {
+            let owners = history.live_sessions();
+            let checked = watching
+                .into_iter()
+                .filter_map(|(key, cwd)| {
+                    let meta = resolve(&history, &key, &cwd).ok()?;
+                    Some((key, history.blocker(&meta).map(Into::into)))
+                })
+                .collect();
+            send(Event::Presence { owners, checked })
+        }
         Request::Read { key, cwd, before } => send(transcript(&history, key, &cwd, before)?),
         Request::Models(h) => {
             ensure!(PROVIDERS.contains(&h), "Unsupported provider");

@@ -38,6 +38,9 @@ pub enum Target {
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
     List,
+    Presence {
+        watching: Vec<(SessionKey, String)>,
+    },
     Read {
         key: SessionKey,
         cwd: String,
@@ -90,7 +93,13 @@ pub enum Event {
     Hello {
         version: u32,
     },
+    Presence {
+        owners: Vec<agent_history_lib::LiveSession>,
+        checked: Vec<(SessionKey, Option<Busy>)>,
+    },
     Catalog {
+        #[serde(default)]
+        presence: bool,
         os: String,
         home: String,
         available: Vec<Harness>,

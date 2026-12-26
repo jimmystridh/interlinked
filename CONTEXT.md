@@ -58,7 +58,7 @@ A Session that is not a Child Session.
 _Avoid_: Root session, main session
 
 **Live Session**:
-A Session its Harness has written to recently enough that it is probably still running.
+A Session with a live writer or activity reported by its Harness. An idle writer may still own the Session. The desktop tracks this separately from the live (unarchived) catalog.
 _Avoid_: Active session, running session, open session
 
 **Working directory**:

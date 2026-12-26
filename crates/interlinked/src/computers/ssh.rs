@@ -151,7 +151,10 @@ async fn exchange(
                 outcome.map_err(anyhow::Error::msg)?;
                 return Ok(result);
             }
-            data @ (Event::Catalog { .. } | Event::Transcript { .. } | Event::Models(_))
+            data @ (Event::Presence { .. }
+            | Event::Catalog { .. }
+            | Event::Transcript { .. }
+            | Event::Models(_))
                 if turn.is_none() =>
             {
                 ensure!(result.is_none(), "Unexpected extra SSH response");

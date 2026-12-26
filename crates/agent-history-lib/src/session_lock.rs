@@ -1,17 +1,38 @@
 //! Native ownership signals and short-lived Interlinked turn locks.
 use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
-use crate::{AgentHistory, ConversationMeta, HistoryError, Result};
+use crate::{AgentHistory, ConversationMeta, Harness, HistoryError, Result};
+
+/// Ownership can outlast a turn. An idle writer still prevents a second resume.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Activity {
+    Open,
+    Idle,
+    Waiting,
+    Working,
+    Interlinked,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveSession {
+    pub harness: Harness,
+    pub id: String,
+    pub activity: Activity,
+    pub background: bool,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ClaudeSession {
     session_id: String,
     pid: u32,
+    kind: Option<String>,
+    status: Option<String>,
     started_at: Option<u64>,
     proc_start: Option<serde_json::Value>,
 }
@@ -51,36 +72,143 @@ impl ClaudeSession {
     }
 }
 
+fn claude_records(projects: &Path) -> impl Iterator<Item = ClaudeSession> {
+    projects
+        .parent()
+        .and_then(|dir| fs::read_dir(dir.join("sessions")).ok())
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            if path.extension()? != "json" {
+                return None;
+            }
+            let pid = path.file_stem()?.to_str()?.parse::<u32>().ok()?;
+            let record: ClaudeSession = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+            (record.pid == pid).then_some(record)
+        })
+}
+
 pub(crate) fn claude_open(projects: &Path, id: &str) -> bool {
-    let Some(home) = projects.parent() else {
-        return false;
-    };
-    let Ok(records) = fs::read_dir(home.join("sessions")) else {
-        return false;
-    };
-    records.flatten().any(|entry| {
-        let path = entry.path();
-        if path.extension().is_none_or(|ext| ext != "json") {
-            return false;
+    claude_records(projects).any(|record| record.session_id == id && record.owner_alive())
+}
+
+fn held_locks(dir: &Path) -> impl Iterator<Item = String> {
+    fs::read_dir(dir).into_iter().flatten().filter_map(|entry| {
+        let path = entry.ok()?.path();
+        if path.extension()? != "lock" || !path.is_file() {
+            return None;
         }
-        let Some(pid) = path
-            .file_stem()
-            .and_then(|v| v.to_str())
-            .and_then(|s| s.parse::<u32>().ok())
-        else {
-            return false;
-        };
-        let Ok(bytes) = fs::read(path) else {
-            return false;
-        };
-        let Ok(record) = serde_json::from_slice::<ClaudeSession>(&bytes) else {
-            return false;
-        };
-        record.pid == pid && record.session_id == id && record.owner_alive()
+        let file = File::open(&path).ok()?;
+        matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock))
+            .then(|| path.file_stem()?.to_str().map(String::from))?
     })
 }
 
+fn codex_activity(path: &Path) -> Option<Activity> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    const WINDOW: u64 = 128 * 1024;
+    file.seek(SeekFrom::Start(len.saturating_sub(WINDOW)))
+        .ok()?;
+    let mut bytes = Vec::new();
+    file.take(WINDOW).read_to_end(&mut bytes).ok()?;
+    for line in bytes.rsplit(|c| *c == b'\n') {
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else {
+            continue;
+        };
+        if value["type"] != "event_msg" {
+            continue;
+        }
+        match value["payload"]["type"].as_str() {
+            Some("task_complete" | "turn_aborted" | "turn_complete") => {
+                return Some(Activity::Idle)
+            }
+            Some(
+                "task_started" | "turn_started" | "user_message" | "exec_command_begin"
+                | "agent_message",
+            ) => return Some(Activity::Working),
+            _ => {}
+        }
+    }
+    None
+}
+
 impl AgentHistory {
+    /// Sample ownership in one pass without opening every historical transcript.
+    /// This is for display. Mutations still check the full Session family.
+    pub fn live_sessions(&self) -> Vec<LiveSession> {
+        let mut live = Vec::new();
+        for record in claude_records(self.claude_projects_dir()).filter(ClaudeSession::owner_alive)
+        {
+            live.push(LiveSession {
+                harness: Harness::Claude,
+                id: record.session_id,
+                activity: match record.status.as_deref() {
+                    Some("idle" | "shell") => Activity::Idle,
+                    Some("busy" | "working") => Activity::Working,
+                    Some("waiting") => Activity::Waiting,
+                    _ => Activity::Open,
+                },
+                background: record.kind.as_deref() == Some("background"),
+            });
+        }
+        let home = self.codex_reader().home();
+        let db = crate::codex_store::open_state_db(home, false).ok();
+        for id in held_locks(&home.root().join("thread-writer-locks")) {
+            let activity = db
+                .as_ref()
+                .and_then(|conn| {
+                    conn.query_row(
+                        "SELECT rollout_path FROM threads WHERE id=?1",
+                        [&id],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .ok()
+                })
+                .and_then(|path| codex_activity(Path::new(&path)))
+                .unwrap_or(Activity::Open);
+            live.push(LiveSession {
+                harness: Harness::Codex,
+                id,
+                activity,
+                background: false,
+            });
+        }
+        for id in self.antigravity_reader().running_ids() {
+            live.push(LiveSession {
+                harness: Harness::Antigravity,
+                id,
+                activity: Activity::Working,
+                background: false,
+            });
+        }
+        for name in held_locks(&self.turn_locks) {
+            let Some((badge, hex)) = name.split_once('-') else {
+                continue;
+            };
+            let Some(&harness) = Harness::all().iter().find(|h| h.badge() == badge) else {
+                continue;
+            };
+            if !hex.is_ascii() || hex.len() % 2 != 0 {
+                continue;
+            }
+            let bytes = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
+                .collect::<std::result::Result<Vec<_>, _>>();
+            if let Some(id) = bytes.ok().and_then(|bytes| String::from_utf8(bytes).ok()) {
+                live.push(LiveSession {
+                    harness,
+                    id,
+                    activity: Activity::Interlinked,
+                    background: false,
+                });
+            }
+        }
+        live
+    }
+
     fn turn_lock_path(&self, meta: &ConversationMeta) -> std::path::PathBuf {
         // IDs also come from imported transcripts. Keep path separators out of lock names.
         let id: String = meta.id.bytes().map(|b| format!("{b:02x}")).collect();
@@ -113,7 +241,7 @@ impl AgentHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Blocker, Harness};
+    use crate::Blocker;
     use serde_json::json;
 
     #[test]
@@ -127,12 +255,43 @@ mod tests {
         let mut record = json!({"pid":pid,"sessionId":"abc","status":"idle","startedAt":chrono::Utc::now().timestamp_millis()});
         fs::write(&path, record.to_string()).unwrap();
         assert!(claude_open(&projects, "abc"));
+        let roots = crate::HistoryRoots::under_home(tmp.path());
+        let history = AgentHistory::with_roots(crate::HistoryRoots {
+            claude_projects: projects.clone(),
+            ..roots
+        });
+        assert_eq!(history.live_sessions()[0].activity, Activity::Idle);
+        record["status"] = json!("busy");
+        record["kind"] = json!("background");
+        fs::write(&path, record.to_string()).unwrap();
+        let owner = history.live_sessions().remove(0);
+        assert!(owner.background);
+        assert_eq!(owner.activity, Activity::Working);
         assert!(!claude_open(&projects, "another"));
         record["startedAt"] = json!(1);
         fs::write(&path, record.to_string()).unwrap();
         assert!(!claude_open(&projects, "abc"));
         fs::write(&path, "{").unwrap();
         assert!(!claude_open(&projects, "abc"));
+    }
+
+    #[test]
+    fn codex_uses_the_last_turn_boundary_even_with_an_incomplete_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("rollout.jsonl");
+        let event = |kind| json!({"type":"event_msg","payload":{"type":kind}});
+        fs::write(
+            &path,
+            format!("{}\n{}\n{{", event("task_complete"), event("task_started")),
+        )
+        .unwrap();
+        assert_eq!(codex_activity(&path), Some(Activity::Working));
+        fs::write(
+            &path,
+            format!("{}\n{}\n", event("task_started"), event("turn_aborted")),
+        )
+        .unwrap();
+        assert_eq!(codex_activity(&path), Some(Activity::Idle));
     }
 
     #[test]
@@ -156,7 +315,15 @@ mod tests {
             ..meta.clone()
         };
         assert!(second.lock_turn(&other).is_ok());
+        assert!(second
+            .live_sessions()
+            .iter()
+            .any(|owner| owner.id == meta.id && owner.activity == Activity::Interlinked));
         drop(guard);
+        assert!(!second
+            .live_sessions()
+            .iter()
+            .any(|owner| owner.id == meta.id));
         assert_eq!(second.blocker(&meta), None);
         assert!(second.lock_turn(&meta).is_ok());
     }
