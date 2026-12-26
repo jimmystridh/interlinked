@@ -261,3 +261,16 @@ Usage groups recorded token counts by provider or project. It attributes
 each session to its last activity date and reports missing measurements.
 The transcript and live preview render local Markdown images, simple
 Mermaid paths and bar charts in fenced visual JSON.
+
+## Mac integrations
+
+Activity contains the opt-in notification switch, Voice and Jira Cloud.
+Alerts identify the session and event. Dictation is an explicit action,
+ends after one minute and inserts into the originating session without
+sending. The microphone stops when the voice panel or window closes.
+The app can also read the latest assistant reply aloud.
+
+Jira Cloud uses the configured Atlassian site, email and a profile-specific
+Keychain credential. Search and insert leave Jira unchanged. A comment or
+status transition needs a separate confirmation showing the target issue.
+Demo mode never accesses Jira, Keychain, notifications or audio hardware.

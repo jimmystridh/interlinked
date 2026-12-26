@@ -194,3 +194,73 @@ void mh_speak(const char *text) {
     [speaker stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
     if (text && *text) [speaker speakUtterance:[AVSpeechUtterance speechUtteranceWithString:@(text)]];
 }
+
+#import <Security/Security.h>
+
+static NSDictionary *jiraItem(NSString *account) {
+    return @{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+             (__bridge id)kSecAttrService: @"dev.meta-harness.desktop.jira",
+             (__bridge id)kSecAttrAccount: account};
+}
+
+void mh_jira_save(uint64_t profile, const char *account) {
+    NSString *name = @(account);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSWindow *window = NSApp.keyWindow;
+        if (!window) {
+            emit(profile, "jiraError", @"Bring the app to the front to set the API token.");
+            return;
+        }
+        NSAlert *prompt = [NSAlert new];
+        prompt.messageText = @"Store Jira Cloud API token";
+        prompt.informativeText = [NSString stringWithFormat:@"Save an unscoped API token for %@ in your Mac’s Keychain. This replaces any previous token for this account in this profile.", name];
+        NSSecureTextField *field = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(0, 0, 320, 26)];
+        prompt.accessoryView = field;
+        [prompt addButtonWithTitle:@"Save token"];
+        [prompt addButtonWithTitle:@"Cancel"];
+        prompt.window.initialFirstResponder = field;
+        [prompt beginSheetModalForWindow:window completionHandler:^(NSModalResponse result) {
+            NSString *token = [field.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            field.stringValue = @"";
+            if (result != NSAlertFirstButtonReturn || !token.length) {
+                emit(profile, "jiraError", @"Token not saved.");
+                return;
+            }
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                NSDictionary *query = jiraItem(name);
+                NSDictionary *value = @{(__bridge id)kSecValueData:[token dataUsingEncoding:NSUTF8StringEncoding]};
+                NSMutableDictionary *item = [query mutableCopy];
+                [item addEntriesFromDictionary:value];
+                OSStatus status = SecItemAdd((__bridge CFDictionaryRef)item, NULL);
+                if (status == errSecDuplicateItem) {
+                    status = SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)value);
+                }
+                if (status == errSecSuccess) emit(profile, "jiraSaved", nil);
+                else emit(profile, "jiraError", @"Keychain could not save the Jira token.");
+            });
+        }];
+    });
+}
+
+char *mh_jira_token(const char *account) {
+    @autoreleasepool {
+        NSMutableDictionary *query = [jiraItem(@(account)) mutableCopy];
+        query[(__bridge id)kSecReturnData] = @YES;
+        CFTypeRef value = NULL;
+        if (SecItemCopyMatching((__bridge CFDictionaryRef)query, &value) != errSecSuccess) return NULL;
+        NSData *data = CFBridgingRelease(value);
+        NSString *token = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        return token.length ? strdup(token.UTF8String) : NULL;
+    }
+}
+
+void mh_jira_release(char *token) {
+    free(token);
+}
+
+bool mh_jira_forget(const char *account) {
+    @autoreleasepool {
+        OSStatus status = SecItemDelete((__bridge CFDictionaryRef)jiraItem(@(account)));
+        return status == errSecSuccess || status == errSecItemNotFound;
+    }
+}

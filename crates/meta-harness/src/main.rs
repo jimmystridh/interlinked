@@ -11,6 +11,7 @@ mod conversation;
 mod dashboard;
 mod goal;
 mod handoff;
+mod jira;
 mod labeling;
 mod links;
 mod mcp;

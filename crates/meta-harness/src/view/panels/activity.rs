@@ -18,6 +18,7 @@ pub fn overview(s: &App, k: &'static Kit) -> El {
             .child(submit(k,"Usage dashboard",App::show_dashboard))
             .child(action(k,"Session goal",|s|s.edit_goal("")))
             .child(action(k,"Voice",App::show_voice))
+            .child(action(k,"Jira Cloud",|s|s.show_jira("")))
         )
         .child(card(k)
             .child(line().justify_between()

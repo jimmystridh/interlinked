@@ -15,6 +15,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("usage", "Usage dashboard"),
     ("goal", "Set or review a session goal"),
     ("voice", "Dictate or read a reply aloud"),
+    ("jira", "Search Jira Cloud issues"),
     ("activity", "Background work"),
     ("accounts", "Accounts and limits"),
     ("context", "Context usage"),
@@ -466,7 +467,11 @@ impl App {
         } else {
             args
         };
-        c.draft = TextEdit::new(if branch || cmd == "goal" { "" } else { &args });
+        c.draft = TextEdit::new(if branch || matches!(cmd, "goal" | "jira") {
+            ""
+        } else {
+            &args
+        });
         c.request += 1;
         c.suggestions.clear();
         self.save_draft(key);
@@ -479,6 +484,7 @@ impl App {
             "permissions" => self.panel = Some(Panel::Permissions(false)),
             "usage" => self.show_dashboard(),
             "goal" => self.edit_goal(&args),
+            "jira" => self.show_jira(&args),
             "voice" => self.show_voice(),
             "activity" => self.panel = Some(Panel::Activity),
             "accounts" => self.show_providers(),

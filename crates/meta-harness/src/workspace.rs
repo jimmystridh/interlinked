@@ -191,6 +191,7 @@ pub enum Panel {
     Goal(crate::goal::Editor),
     Activity,
     Voice,
+    Jira,
     Usage,
     Mcp(Box<crate::mcp::Manager>),
     Remote,

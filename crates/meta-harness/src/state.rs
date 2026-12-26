@@ -206,6 +206,7 @@ pub struct App {
     pub workers: Workers,
     pub roots: HistoryRoots,
     pub settings: Settings,
+    pub jira: crate::jira::Jira,
     pub voice: crate::native::Voice,
     pub service: crate::service::Service,
     pub dashboard: crate::dashboard::Dashboard,
@@ -332,6 +333,7 @@ impl App {
             providers,
             work,
             panel: None,
+            jira: crate::jira::Jira::load(&settings),
             voice: Default::default(),
             service: crate::service::Service::load(&settings),
             dashboard: Default::default(),
@@ -488,6 +490,10 @@ impl App {
 
     fn apply(&mut self, message: Message) -> bool {
         match message {
+            Message::Jira(result) => {
+                self.jira_update(result);
+                true
+            }
             Message::Native(event) => {
                 self.native_event(event);
                 true

@@ -1,4 +1,5 @@
 mod activity;
+mod jira;
 
 use agent_history_lib::{Harness, Part, Role};
 use rune::{col, row, text, El, ScrollSpec, TextEdit, Tx};
@@ -68,6 +69,7 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
     };
     let (heading, contents) = match panel {
         Panel::New { path, harness } => ("New session", new_session(s, k, path, *harness)),
+        Panel::Jira => ("Jira Cloud", jira::view(s, k)),
         Panel::Voice => ("Voice", activity::voice(s, k)),
         Panel::Activity => ("Activity", activity::overview(s, k)),
         Panel::Usage => ("Usage dashboard", activity::usage(s, k)),

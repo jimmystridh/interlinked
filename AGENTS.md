@@ -54,6 +54,7 @@ crates/meta-harness/src/
   visual.rs        Reply charts, diagrams and local image previews
   goal.rs          Session objectives and turn budgets
   service.rs       Window lifetime and background preferences
+  jira.rs          Jira Cloud search, issue context, comments and transitions
   native.rs        Notifications and speech via the native.m macOS bridge
   dashboard.rs     Local token usage across live and archived sessions
   conversation.rs  Drafts, turn routing, pending replies, stop and approvals

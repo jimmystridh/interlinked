@@ -72,6 +72,23 @@ pub const SCENES: &[Scene] = &[
         open(s, "Fix flaky webhook");
         s.edit_goal("Stabilize webhook delivery and verify the retry tests");
     }),
+    ("jira", |s| {
+        if s.demo.is_none() {
+            return;
+        }
+        open(s, "Fix flaky webhook");
+        s.show_jira("");
+        s.jira.editing = false;
+        s.jira.issues.push(crate::jira::Issue {
+            key:"API-142".into(),
+            url:"https://team.atlassian.net/browse/API-142".into(),
+            summary:"Retry webhook deliveries after transient errors".into(),
+            status:"In Progress".into(),
+            assignee:"Sam".into(),
+            description:"Retry failed deliveries with exponential backoff. Verify that repeated attempts preserve the original event ID.".into(),
+        });
+        s.jira.select(Some(0));
+    }),
     ("voice", |s| {
         open(s, "Fix flaky webhook");
         s.show_voice();

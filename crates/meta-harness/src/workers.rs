@@ -39,6 +39,7 @@ const SEMANTIC_INTERVAL: Duration = Duration::from_secs(120);
 const SEARCH_HITS: usize = 50;
 
 pub enum Message {
+    Jira(Result<crate::jira::Response, String>),
     Native(crate::native::Event),
     Usage(Vec<crate::dashboard::Sample>, bool),
     Picture(std::path::PathBuf, Option<crate::visual::Bitmap>),

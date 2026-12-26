@@ -279,6 +279,8 @@ impl App {
                         self.panel = Some(Panel::Activity);
                     }
                 }
+                "jiraSaved" => self.jira_token_saved(None),
+                "jiraError" => self.jira_token_saved(Some(value)),
                 "authorized" | "denied" => {
                     self.service.requesting = false;
                     self.set_alerts(kind == "authorized");

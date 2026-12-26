@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Meta Harness
 
+- Search Jira Cloud, add an issue to a draft, comment or change status.
 - Enable macOS alerts, dictate a draft or listen to the latest reply.
 - Track goals and usage in Activity and keep working after closing the window.
 - Show project images, bar charts and linear diagrams in live and saved replies.

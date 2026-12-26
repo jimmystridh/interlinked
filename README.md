@@ -179,6 +179,22 @@ the service. It runs inside the app and does not start at login.
   include *whole sessions* by last activity. Missing counts are excluded.
   Use **Refresh** to rescan or **/accounts** for current provider limits.
 
+## Jira Cloud
+
+1. Open **Activity → Jira Cloud** and enter your site (for example
+   `team.atlassian.net`) and Atlassian email.
+2. Click **Set token…** and enter an unscoped Atlassian API token in the
+   secure Mac sheet. The profile stores the site and email in settings and
+   the token in Keychain. Use **Account → Forget saved account** to remove
+   the current token from this Mac.
+3. Search by key, text, or a query such as `jql: project = API ORDER BY updated DESC`.
+   An empty query shows unfinished issues assigned to you. You can also
+   type **/jira API-142** in a session. The search shows up to 20 issues.
+4. Choose **View** and **Add to draft** to include the link, status,
+   assignee and description as context. Review the draft before sending it.
+   **Review comment…** and **Change status…** require confirmation before
+   posting. Use **Open in Jira** for transitions that require other fields.
+
 ## Notifications and voice
 
 Use **Activity → Enable alerts** in the bundled Mac app to request permission

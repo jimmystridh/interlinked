@@ -13,6 +13,7 @@ fn main() {
             "AVFoundation",
             "Speech",
             "UserNotifications",
+            "Security",
         ] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
