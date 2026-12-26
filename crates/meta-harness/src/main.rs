@@ -11,6 +11,7 @@ mod conversation;
 mod handoff;
 mod labeling;
 mod links;
+mod mcp;
 mod models;
 mod providers;
 mod remote;

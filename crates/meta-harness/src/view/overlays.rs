@@ -541,6 +541,17 @@ fn settings_dialog(
                 .justify_between()
                 .child(section("Connections"))
                 .child(
+                    Button::new("MCP servers")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut App| {
+                            s.commit_label_names();
+                            s.dialog = None;
+                            s.show_mcp()
+                        })
+                        .build(k)
+                        .key("mcp-settings"),
+                )
+                .child(
                     Button::new(if s.remote.started() {
                         "T3 Remote · On"
                     } else {

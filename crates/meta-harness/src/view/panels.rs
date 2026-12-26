@@ -66,6 +66,7 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
     };
     let (heading, contents) = match panel {
         Panel::New { path, harness } => ("New session", new_session(s, k, path, *harness)),
+        Panel::Mcp(m) => ("MCP servers", mcp(s, k, m)),
         Panel::Remote => ("T3 Remote", remote(s, k)),
         Panel::Providers => ("Accounts and usage", providers(s, k)),
         Panel::Manage(harness) => ("Manage models", manage(s, k, *harness)),
@@ -814,4 +815,193 @@ fn related(s: &App, k: &'static Kit, key: &SessionKey) -> El {
         }
     }
     body
+}
+
+fn mcp(s: &App, k: &'static Kit, m: &crate::mcp::Manager) -> El {
+    use crate::mcp::{Editor, Manager, Transport};
+    let mut body = col().w_full().gap(10.);
+    if let Some(error) = &m.error {
+        body = body.child(
+            text(error.clone())
+                .font(k.ty.ui)
+                .color(k.c.warning.icon)
+                .wrap_anywhere(),
+        );
+    }
+    let Some(editor) = &m.edit else {
+        body=body.child(note(k,"Servers added here apply to the next turn in this profile. Each CLI also loads its own configuration."))
+            .child(line().justify_between().child(title(k,format!("Managed servers · {}",m.servers.len())))
+                .child(submit(k,"Add server",|s|s.update_mcp(|m,_|{m.begin(None);Ok(())})).key("add-mcp")));
+        for (i, server) in m.servers.iter().enumerate() {
+            let scope = server
+                .folder
+                .as_deref()
+                .map(|p| s.display_path(p))
+                .unwrap_or_else(|| "All folders".into());
+            let transport = match &server.transport {
+                Transport::Http { .. } => "HTTP",
+                Transport::Stdio { .. } => "stdio",
+            };
+            let summary = format!(
+                "{} · {transport} · {scope}",
+                server.harness.map_or("Both harnesses", Harness::label)
+            );
+            let controls = if m.confirm == Some(i) {
+                line()
+                    .child(note(k, "Remove this server?"))
+                    .child(action(k, "Cancel", |s| {
+                        s.update_mcp(|m, _| {
+                            m.confirm = None;
+                            Ok(())
+                        })
+                    }))
+                    .child(submit(k, "Remove", move |s| {
+                        s.update_mcp(|m, settings| {
+                            let mut servers = m.servers.clone();
+                            servers.remove(i);
+                            m.store(settings, servers)
+                        })
+                    }))
+            } else {
+                line()
+                    .child(action(
+                        k,
+                        if server.enabled { "Disable" } else { "Enable" },
+                        move |s| {
+                            s.update_mcp(|m, settings| {
+                                let mut servers = m.servers.clone();
+                                servers[i].enabled = !servers[i].enabled;
+                                m.store(settings, servers)
+                            })
+                        },
+                    ))
+                    .child(action(k, "Edit", move |s| {
+                        s.update_mcp(|m, _| {
+                            m.begin(Some(i));
+                            Ok(())
+                        })
+                    }))
+                    .child(action(k, "Remove…", move |s| {
+                        s.update_mcp(|m, _| {
+                            m.confirm = Some(i);
+                            Ok(())
+                        })
+                    }))
+            };
+            body = body.child(
+                card(k)
+                    .child(
+                        line()
+                            .justify_between()
+                            .child(title(k, &server.name))
+                            .child(note(
+                                k,
+                                if server.enabled {
+                                    "Enabled"
+                                } else {
+                                    "Disabled"
+                                },
+                            )),
+                    )
+                    .child(note(k, summary))
+                    .child(controls),
+            );
+        }
+        return body;
+    };
+    let choice = |label: &'static str, selected: bool, change: Box<dyn Fn(&mut Editor)>| {
+        Button::new(label)
+            .variant(if selected {
+                ButtonVariant::Submit
+            } else {
+                ButtonVariant::Outline
+            })
+            .on_press(move |s: &mut App| {
+                if let Some(e) = s.mcp_mut().and_then(|m| m.edit.as_mut()) {
+                    change(e)
+                }
+            })
+            .build(k)
+    };
+    let input = |label: &'static str,
+                 placeholder: &'static str,
+                 field: fn(&mut Editor) -> &mut TextEdit,
+                 value: &TextEdit| {
+        col().gap(4.).w_full().child(title(k, label)).child(
+            TextInput::new(value)
+                .label(label)
+                .placeholder(placeholder)
+                .width(None)
+                .on_edit_opt(move |s: &mut App| s.mcp_mut()?.edit.as_mut().map(field))
+                .build(k)
+                .w_full()
+                .key(label),
+        )
+    };
+    let mut types = line();
+    for (http, label) in [(false, "Local command"), (true, "HTTP")] {
+        types = types.child(choice(
+            label,
+            http == editor.http,
+            Box::new(move |e| {
+                if e.http != http {
+                    e.http = http;
+                    e.target = TextEdit::new("");
+                    e.variables = TextEdit::new("");
+                }
+            }),
+        ));
+    }
+    let mut providers = line();
+    for h in [None, Some(Harness::Codex), Some(Harness::Claude)] {
+        providers = providers.child(choice(
+            h.map_or("Both harnesses", Harness::label),
+            h == editor.harness,
+            Box::new(move |e| e.harness = h),
+        ));
+    }
+    let mut scope = line().child(choice(
+        "All folders",
+        editor.folder.is_none(),
+        Box::new(|e| e.folder = None),
+    ));
+    if let Some(path) = s.open.as_ref().and_then(|o| o.meta.path.clone()) {
+        scope = scope.child(choice(
+            "Current folder",
+            editor.folder.as_ref() == Some(&path),
+            Box::new(move |e| e.folder = Some(path.clone())),
+        ));
+    }
+    if let Some(path) = &editor.folder {
+        scope = scope.child(
+            text(s.display_path(path))
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .truncate_head()
+                .shrink(),
+        );
+    }
+    let (target, hint, vars, example) = if editor.http {
+        (
+            "Server URL",
+            "https://example.com/mcp",
+            "Bearer token variable (optional)",
+            "MCP_TOKEN",
+        )
+    } else {
+        (
+            "Command and arguments",
+            "/path/to/server --stdio",
+            "Environment variable names (optional)",
+            "API_KEY REGION",
+        )
+    };
+    body.child(input("Name","my-server",|e|&mut e.name,&editor.name))
+        .child(types)
+        .child(input(target,hint,|e|&mut e.target,&editor.target))
+        .child(input(vars,example,|e|&mut e.variables,&editor.variables))
+        .child(providers).child(scope)
+        .child(note(k,"Only add servers you trust. Commands run locally. Use variable names from the app environment for secrets. URLs and arguments are stored as plain text."))
+        .child(line().justify_between().child(action(k,"Cancel",App::show_mcp))
+            .child(submit(k,"Save server",|s|s.update_mcp(Manager::save)).key("save-mcp")))
 }

@@ -56,6 +56,7 @@ crates/meta-harness/src/
   workspace.rs     Drafts, saved queues, new and related Sessions
   providers.rs     Account profiles, CLI homes, health and limits
   remote/          T3 Code pairing, authentication, RPC and live Session projections
+  mcp.rs           Profile-scoped MCP servers and per-turn SDK configuration
   models.rs        Model discovery state, favorites, defaults and picker actions
   handoff.rs       Logical Sessions, context transfer and merged transcripts
   runner.rs        Codex app-server and Claude Code streaming SDK workers

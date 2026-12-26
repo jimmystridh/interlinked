@@ -2,6 +2,13 @@
 set -eu
 printf '%s\n' "$@" > args
 printf '%s' "${CLAUDE_CONFIG_DIR-<unset>}" > home
+while [ "$#" -gt 1 ]; do
+    if [ "$1" = "--mcp-config" ]; then
+        cp "$2" mcp.json
+        break
+    fi
+    shift
+done
 while IFS= read -r line; do
     printf '%s\n' "$line" >> requests
     case "$line" in

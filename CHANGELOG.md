@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Meta Harness
 
+- Manage stdio and HTTP MCP servers by profile, folder and harness in Settings.
 - Pair the App Store T3 Code client over Tailscale to read, continue and stop
   live Sessions, start a supervised Session and respond to approvals.
 

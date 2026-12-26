@@ -20,6 +20,19 @@ pub const SCENES: &[Scene] = &[
     ("transcript", |s| open(s, "Retry billing client")),
     ("steps", steps),
     ("subagent", subagent),
+    ("mcp", |s| {
+        open(s, "Fix flaky webhook");
+        s.show_mcp();
+        s.update_mcp(|m, _| {
+            m.begin(None);
+            let e = m.edit.as_mut().unwrap();
+            e.name = rune::TextEdit::new("docs");
+            e.http = true;
+            e.target = rune::TextEdit::new("https://docs.example.com/mcp");
+            e.folder = None;
+            Ok(())
+        });
+    }),
     ("codex", |s| open(s, "Fix flaky webhook")),
     ("follow-up", |s| {
         open(s, "Fix flaky webhook");

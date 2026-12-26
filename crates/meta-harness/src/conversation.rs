@@ -331,6 +331,7 @@ impl App {
         .into();
         let usage = c.record.usage.get(&choice.id.harness).cloned();
         let spec = runner::RunSpec {
+            settings: self.settings.clone(),
             source,
             target,
             choice,

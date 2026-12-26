@@ -84,6 +84,25 @@ Droid, OpenCode and Antigravity keep their existing browsing and supported
 actions. **R** still opens a supported session in a terminal. **T** copies
 a conversation to a different harness with a new ID.
 
+## Manage MCP servers
+
+Open **Settings → MCP servers → Add server**. Choose a local command or an
+HTTP endpoint, then select Codex, Claude Code or both. **Current folder**
+matches the selected session's exact working directory. A more specific
+entry with the same name overrides an all-folders entry, even when disabled.
+
+- Enter a command such as `my-server --root "Project files"`. Quotes group
+  arguments. The command runs directly, without shell expansion.
+- Use names of environment variables available to the app for stdio
+  variables or an HTTP bearer token. Keep secrets out of the URL and
+  arguments, which are saved as plain text.
+- **Edit**, **Disable** and **Remove** affect the next turn. Only add
+  servers you trust. Local commands run with your account's access.
+
+This list belongs to the active Meta Harness profile. It supplements the
+configuration that each CLI loads on its own. Manage those entries in
+their original CLI. Settings here also apply to turns started from T3 Remote.
+
 ## Connect the T3 Code iPhone app over Tailscale
 
 1. Connect the Mac and iPhone to the same tailnet. Keep Meta Harness open

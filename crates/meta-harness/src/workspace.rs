@@ -187,6 +187,7 @@ impl Record {
 }
 
 pub enum Panel {
+    Mcp(Box<crate::mcp::Manager>),
     Remote,
     Providers,
     New { path: TextEdit, harness: Harness },

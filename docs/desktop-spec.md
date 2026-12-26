@@ -104,6 +104,20 @@ and key so late clicks cannot answer a different prompt. Questions are
 answered by ID, and MCP requests support URL confirmation and JSON forms.
 Closing a request without answering grants nothing.
 
+### MCP servers
+
+Settings → MCP servers manages local stdio commands and HTTP endpoints for
+one profile. A server name can be scoped to an exact Working directory,
+a Harness, or both. Folder matches take priority, then Harness matches.
+A disabled override hides the broader managed entry. Removing the override
+restores the broader match. Later saves from a stale dialog fail with a
+request to reopen the list.
+
+The runner resolves enabled entries at dispatch. Codex receives structured
+TOML overrides. Claude Code receives a private temporary JSON file for the
+life of the turn, including any resolved environment variables. No CLI
+settings files are edited. Existing tool approvals still apply.
+
 ### Drafts, accounts and related work
 
 ⌘N opens a local draft in a chosen directory. A draft can be discarded
