@@ -191,7 +191,6 @@ fn plist(exe: &Path) -> Result<String> {
 <key>ProgramArguments</key><array><string>{exe}</string><string>--background-service</string></array>
 <key>KeepAlive</key><true/>
 <key>RunAtLoad</key><true/>
-<key>ProcessType</key><string>Background</string>
 <key>ThrottleInterval</key><integer>3</integer>
 </dict></plist>"#
     ))

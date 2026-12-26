@@ -117,7 +117,7 @@ fn tailnet(ip: Ipv4Addr) -> bool {
     matches!(ip.octets(), [100, 64..=127, _, _])
 }
 
-pub(crate) fn tailscale_cli() -> Result<std::path::PathBuf> {
+fn tailscale_cli() -> Result<std::path::PathBuf> {
     let path = Path::new("/Applications/Tailscale.app/Contents/MacOS/Tailscale");
     if path.is_file() {
         Ok(path.to_owned())
@@ -126,8 +126,15 @@ pub(crate) fn tailscale_cli() -> Result<std::path::PathBuf> {
     }
 }
 
+pub(crate) fn tailscale_command() -> Result<Command> {
+    let mut command = Command::new(tailscale_cli()?);
+    // LaunchAgents and Finder launches have no terminal. The Mac binary otherwise opens the GUI.
+    command.env("TAILSCALE_BE_CLI", "1");
+    Ok(command)
+}
+
 fn tailscale_ip() -> Result<Ipv4Addr> {
-    let output = Command::new(tailscale_cli()?).args(["ip", "-4"]).output()?;
+    let output = tailscale_command()?.args(["ip", "-4"]).output()?;
     if output.status.success() {
         if let Ok(ip) = String::from_utf8_lossy(&output.stdout).trim().parse() {
             if tailnet(ip) {

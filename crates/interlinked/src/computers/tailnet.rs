@@ -1,5 +1,4 @@
 use std::net::Ipv4Addr;
-use std::process::Command;
 
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
@@ -57,7 +56,7 @@ fn peers(status: &Value) -> Result<Vec<Peer>> {
 }
 
 fn discover() -> Result<Vec<Peer>> {
-    let output = Command::new(crate::remote::tailscale_cli()?)
+    let output = crate::remote::tailscale_command()?
         .args(["status", "--json"])
         .output()?;
     ensure!(
