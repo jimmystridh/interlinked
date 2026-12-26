@@ -70,6 +70,9 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 ),
         );
     }
+    let choice = s.choice(key);
+    let harness = choice.id.harness;
+    let switching = harness != s.pairs.active(key);
     let mut body = col()
         .w_full()
         .gap(8.0)
@@ -108,7 +111,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         body = body.child(
             TextArea::new(&c.draft)
                 .label("Message")
-                .placeholder(format!("Continue with {}…", key.harness.label()))
+                .placeholder(format!("Continue with {}…", harness.label()))
                 .plain()
                 .width(None)
                 .auto_grow(2, 6)
@@ -152,11 +155,60 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         c.status.clone()
     } else if s.demo.is_some() {
         "Demo · offline".into()
+    } else if switching {
+        format!("Shares context with {}", harness.label())
     } else if let Some(blocker) = s.blocker(key) {
         blocker.reason("continue here")
     } else {
         "⇧↩ for a new line".into()
     };
+    let title = if choice.id.slug.is_empty() {
+        format!("{} · Default", harness.label())
+    } else {
+        s.models.title(&choice.id)
+    };
+    let title = match &choice.effort {
+        Some(effort) => format!("{title} · {effort}"),
+        None => title,
+    };
+    let title = match choice.tier.as_deref() {
+        Some("priority" | "fast") => format!("{title} · Fast"),
+        Some(tier) => format!("{title} · {tier}"),
+        None => title,
+    };
+    let mut model = row()
+        .key("model-picker")
+        .center_y()
+        .gap(6.)
+        .max_w(260.)
+        .px(7.)
+        .h(26.)
+        .radius(k.radius.md)
+        .fill(k.c.surface_hover)
+        .child(harness_mark(harness, 14., k))
+        .child(
+            text(title)
+                .font(k.ty.small_medium)
+                .color(k.c.text_base)
+                .truncate(),
+        );
+    if !c.running() {
+        model = model
+            .role("button")
+            .label("Choose model and harness")
+            .help(crate::shortcuts::with_hint(
+                "Choose model and harness",
+                crate::shortcuts::Command::Models,
+            ))
+            .cursor(rune::Cursor::Pointer)
+            .hover_fill(k.c.surface_raised_hover)
+            .on_press(|s: &mut App| {
+                s.open_models();
+            })
+            .child(
+                rune::icon(&rune_theme_opencode::icons::CHEVRON_DOWN, 12.).color(k.c.icon_muted),
+            );
+    }
     let controls = row()
         .w_full()
         .center_y()
@@ -167,12 +219,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 .center_y()
                 .shrink()
                 .gap(7.0)
-                .child(harness_mark(key.harness, 14.0, k))
-                .child(
-                    text(key.harness.label())
-                        .font(k.ty.small_medium)
-                        .color(k.c.text_base),
-                )
+                .child(model)
                 .child(text(hint).font(k.ty.small).color(k.c.text_faint).truncate()),
         )
         .child(action);

@@ -12,6 +12,7 @@ use crate::workers::Message;
 
 #[derive(Default)]
 pub struct Composer {
+    pub choice: Option<crate::models::Choice>,
     pub draft: TextEdit,
     pub status: String,
     pub approvals: VecDeque<Approval>,
@@ -21,6 +22,7 @@ pub struct Composer {
     pub preview: Option<Preview>,
     pub cancel: Option<watch::Sender<bool>>,
     generation: u64,
+    pending: Option<(SessionKey, crate::models::Choice)>,
 }
 
 pub struct Preview {
@@ -59,6 +61,12 @@ impl Preview {
 }
 
 impl Composer {
+    pub fn with_choice(choice: Option<crate::models::Choice>) -> Self {
+        Self {
+            choice,
+            ..Self::default()
+        }
+    }
     pub fn detail(&self, approval: &Approval) -> String {
         let runner::Prompt::FileChange(id) = &approval.prompt else {
             return approval.detail.clone();
@@ -122,7 +130,38 @@ impl App {
         let Some(transcript) = &open.transcript else {
             return;
         };
-        let meta = open.meta.clone();
+        let choice = self.choice(key);
+        if self.pairs.is_peer(key) && choice.id.harness != key.harness {
+            self.toast(
+                "Linked session unavailable",
+                Some("Restore the original session before switching agents.".into()),
+                true,
+            );
+            return;
+        }
+        let mut source = open.meta.clone();
+        let mut target = (choice.id.harness == key.harness).then(|| source.clone());
+        if let Some(pair) = self.pairs.pair(key) {
+            let Some(peer) = self.catalog.get(&pair.peer) else {
+                self.toast(
+                    "Linked session unavailable",
+                    Some(
+                        "Refresh the session list or restore the missing session before sending."
+                            .into(),
+                    ),
+                    true,
+                );
+                self.workers.refresh_catalog(self.scope);
+                return;
+            };
+            if pair.active == pair.peer.harness {
+                source = peer.meta.clone();
+            }
+            if choice.id.harness == pair.peer.harness {
+                target = Some(peer.meta.clone());
+            }
+        }
+        let switching = source.harness != choice.id.harness;
         let composer = self.composers.entry(key.clone()).or_default();
         let prompt = composer.draft.text.clone();
         if prompt.trim().is_empty() {
@@ -130,6 +169,7 @@ impl App {
         }
         composer.draft = TextEdit::default();
         composer.error = None;
+        composer.pending = None;
         composer.generation += 1;
         composer.preview = Some(Preview::new(transcript, prompt.clone()));
         let generation = composer.generation;
@@ -144,7 +184,12 @@ impl App {
         };
         let (channel, stop) = Channel::new(emit.clone());
         composer.cancel = Some(stop);
-        composer.status = "Resuming…".into();
+        composer.status = if switching {
+            "Preparing handoff…"
+        } else {
+            "Resuming…"
+        }
+        .into();
         let history = self.workers.history.clone();
         let demo = self.demo.is_some();
         thread::spawn(move || {
@@ -154,10 +199,55 @@ impl App {
                 ));
                 Ok(())
             } else {
-                runner::run(&history, meta, prompt, channel).map_err(|error| format!("{error:#}"))
+                runner::run(&history, source, target, choice, prompt, channel)
+                    .map_err(|error| format!("{error:#}"))
             };
             emit(Update::Finished(result));
         });
+    }
+
+    pub fn link_recorded_sessions(&mut self) {
+        let ready: Vec<_> = self
+            .composers
+            .iter()
+            .filter_map(|(key, c)| {
+                let (target, _) = c.pending.as_ref()?;
+                (self.pairs.pair(key).is_none()
+                    && target.harness != key.harness
+                    && self.catalog.get(target).is_some())
+                .then(|| key.clone())
+            })
+            .collect();
+        for key in ready {
+            self.accept_session(&key);
+        }
+    }
+
+    fn accept_session(&mut self, key: &SessionKey) {
+        let Some((native, choice)) = self.composers.get_mut(key).and_then(|c| c.pending.take())
+        else {
+            return;
+        };
+        if self.pairs.active(key) != native.harness {
+            if let Err(error) = self.pairs.activate(&self.settings, key, native) {
+                self.toast("Couldn't save handoff", Some(error.to_string()), true);
+            }
+            if self.selected.as_ref() == Some(key)
+                && self.filter.is_some_and(|h| h != self.pairs.active(key))
+            {
+                self.filter = None;
+                self.save_view_settings();
+            }
+            self.rebuild_items();
+            self.follow_pair();
+        }
+        if let Err(error) = self.models.remember(&self.settings, key, choice) {
+            self.toast(
+                "Couldn't save model selection",
+                Some(error.to_string()),
+                true,
+            );
+        }
     }
 
     pub fn turn_update(&mut self, key: SessionKey, generation: u64, update: Update) -> bool {
@@ -172,10 +262,23 @@ impl App {
             .cancel
             .as_ref()
             .is_some_and(|cancel| *cancel.borrow());
-        if stopped && !matches!(update, Update::Finished(_)) {
+        if stopped && !matches!(update, Update::Finished(_) | Update::Bound(_)) {
             return false;
         }
         match update {
+            Update::Bound(id) => {
+                let Some(choice) = composer.choice.clone() else {
+                    return true;
+                };
+                composer.pending = Some((
+                    SessionKey {
+                        harness: choice.id.harness,
+                        id,
+                    },
+                    choice,
+                ));
+                self.link_recorded_sessions();
+            }
             Update::Working(status) => composer.status = status,
             Update::Delta(delta) => {
                 if let Some(preview) = &mut composer.preview {
@@ -225,7 +328,9 @@ impl App {
                 composer.changes.clear();
                 composer.answer_input = TextEdit::default();
                 composer.status = if stopped { "Stopped" } else { "" }.into();
-                if let Some(error) = result.err().filter(|_| !stopped) {
+                if result.is_ok() && !stopped {
+                    self.accept_session(&key);
+                } else if let Some(error) = result.err().filter(|_| !stopped) {
                     if let Some(preview) = composer.preview.take() {
                         composer.draft = TextEdit::new(preview.prompt);
                     }

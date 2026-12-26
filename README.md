@@ -7,7 +7,8 @@
 Pick an existing Codex or Claude Code session on your Mac and send the next
 message from the same window. The agent resumes that session in its recorded
 working directory. You can switch projects while it works, see tool calls,
-review requests and stop a turn.
+review requests and stop a turn. Change models or hand the conversation to
+the other agent without leaving the session.
 
 <p align="center">
   <picture>
@@ -65,6 +66,42 @@ Droid, OpenCode and Antigravity keep their existing browsing and supported
 actions. **R** still opens a supported session in a terminal. **T** copies
 a conversation to a different harness with a new ID.
 
+## Switch models or agents
+
+Click the model below the draft, or press **⇧⌘M**. The first time you open
+the picker, it asks the installed Codex and Claude Code CLIs which models
+they support. **Refresh** repeats discovery. No prompt is sent during discovery.
+
+- Search by name, model ID or agent. **Tab** cycles through All models,
+  Favorites, Codex and Claude Code. **Show legacy** reveals older models.
+  To add a custom ID, pick its agent first, type the ID and click **Use**.
+- Click the star or press **⌘D** to favorite a model. Favorites appear first
+  and have their own tab. These stars are independent of session stars.
+- Pick a row with **↑** or **↓**, set reasoning effort or a service tier
+  when offered, then press **Return**. **⌘1** through **⌘9** choose a visible
+  result directly. **Auto** leaves the option to the CLI. Fast service can
+  affect usage costs. Custom IDs require support from the selected CLI.
+
+Choosing a model keeps your draft. Sending to a different model in the same
+agent resumes the original session. **Sending to the other agent shares
+context with that service.** On the first switch, Meta Harness starts one
+session with the receiving agent in the same directory. Subsequent switches
+resume the matching native session. Both appear in one desktop row. The
+terminal tools and each agent's own history still show the native sessions.
+
+The receiving agent gets a bounded excerpt of earlier messages and brief
+tool summaries, including commands or paths. It can contain sensitive text.
+Later handoffs include changes since the last recorded handoff. Large
+histories prioritize the initial request and recent turns. Reasoning blocks,
+raw tool results and attachment data are excluded. Both CLIs record the
+excerpt in the user message. The merged desktop view shows the original
+prompt and marks where the agent changed.
+
+The original row keeps its title, star, labels and snooze. Archive, Restore
+and Undo move both sessions. Export includes both histories. Terminal resume,
+Copy ID and Reveal use the active agent. Move and Duplicate are unavailable
+for linked sessions. A failed resume never starts a replacement session.
+
 ## Organize work
 
 | Control | Result |
@@ -103,7 +140,8 @@ session before continuing it.
   setting it explicitly can select separate credentials even for `~/.claude`.
   The terminal commands in Settings apply to external terminal launches.
 - Session discovery and search read local history. Optional semantic search
-  downloads a model and runs locally. App settings and snoozes live in
+  downloads a model and runs locally. App settings, snoozes, model preferences
+  and linked session IDs live in
   `~/.config/meta-harness/config.json`. Stars, labels, search indexes, exports
   and backups live under `~/.local/share/meta-harness/`. Both respect XDG paths.
 

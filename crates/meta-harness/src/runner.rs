@@ -3,10 +3,11 @@
 mod approvals;
 pub use approvals::{Approval, Prompt, Reply};
 
+use crate::models::{Choice, Model, ModelId};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use agent_history_lib::{AgentHistory, ConversationMeta, Harness, SessionOperation};
@@ -17,7 +18,7 @@ use claude_agents_sdk::{
 };
 use codex_sdk_rs::{
     ApprovalMode, AsyncCodex, CodexConfig, NotificationPayload, Sandbox, ThreadItem,
-    ThreadResumeOptions, TurnStatus,
+    ThreadResumeOptions, ThreadStartOptions, TurnOptions, TurnStatus,
 };
 
 use tokio::sync::watch;
@@ -25,6 +26,7 @@ use tokio::time::timeout;
 use tokio_stream::StreamExt;
 
 pub enum Update {
+    Bound(String),
     Working(String),
     Delta(String),
     Text(String),
@@ -65,6 +67,8 @@ impl Channel {
 }
 
 struct Request {
+    new_session: bool,
+    choice: Choice,
     id: String,
     cwd: String,
     binary: PathBuf,
@@ -96,29 +100,64 @@ fn executable(harness: Harness) -> Result<(PathBuf, OsString)> {
 
 pub fn run(
     history: &AgentHistory,
-    meta: ConversationMeta,
+    source: ConversationMeta,
+    target: Option<ConversationMeta>,
+    choice: Choice,
     prompt: String,
     channel: Channel,
 ) -> Result<()> {
+    let harness = choice.id.harness;
+    let new_session = target.is_none();
     ensure!(
-        history.supports(&meta, SessionOperation::Continue),
+        source.harness != harness || !new_session,
+        "Refusing to replace a missing session"
+    );
+    ensure!(
+        target.as_ref().is_none_or(|m| m.harness == harness),
+        "Mismatched target harness"
+    );
+    let meta = target.as_ref().unwrap_or(&source);
+    ensure!(
+        history.supports(meta, SessionOperation::Continue)
+            && history.supports(&source, SessionOperation::Continue),
         "This session cannot be continued"
     );
     ensure!(
         meta.file.is_file(),
         "Session file is missing. Refresh the session list."
     );
-    if let Some(blocker) = history.blocker(&meta) {
+    if let Some(blocker) = target.as_ref().and_then(|m| history.blocker(m)) {
         bail!("{}", blocker.reason("continue here"));
     }
-    let cwd = meta.path.context("Session has no working directory")?;
+    let prompt = if source.harness != harness {
+        channel.working("Preparing handoff…");
+        crate::handoff::prepare(history, &source, target.as_ref(), prompt)?
+    } else {
+        prompt
+    };
+    ensure!(
+        source.path == meta.path
+            || source
+                .path
+                .as_ref()
+                .zip(meta.path.as_ref())
+                .is_some_and(|(a, b)| {
+                    std::fs::canonicalize(a)
+                        .is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
+                }),
+        "The linked sessions have different working directories"
+    );
+    let cwd = meta
+        .path
+        .clone()
+        .context("Session has no working directory")?;
     let dir = std::path::Path::new(&cwd);
     ensure!(
         dir.is_absolute() && dir.is_dir(),
         "Working directory is unavailable: {cwd}"
     );
-    let (binary, path) = executable(meta.harness)?;
-    let home = match meta.harness {
+    let (binary, path) = executable(harness)?;
+    let home = match harness {
         Harness::Codex => history.codex_reader().home().root(),
         Harness::Claude => history
             .claude_projects_dir()
@@ -128,7 +167,13 @@ pub fn run(
     }
     .to_owned();
     let request = Request {
-        id: meta.id,
+        new_session,
+        choice,
+        id: if new_session {
+            uuid::Uuid::new_v4().to_string()
+        } else {
+            meta.id.clone()
+        },
         cwd,
         binary,
         path,
@@ -140,7 +185,7 @@ pub fn run(
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        match meta.harness {
+        match harness {
             Harness::Codex => codex(request, &channel).await,
             Harness::Claude => claude(request, &channel).await,
             _ => bail!("Unsupported harness"),
@@ -152,7 +197,8 @@ const INTERRUPT_WAIT: Duration = Duration::from_secs(3);
 
 async fn codex(req: Request, ui: &Channel) -> Result<()> {
     let approvals = ui.clone();
-    let thread_id = req.id.clone();
+    let identity = Arc::new(OnceLock::<String>::new());
+    let thread_id = identity.clone();
     let config = CodexConfig {
         codex_bin: Some(req.binary),
         cwd: Some(req.cwd.clone().into()),
@@ -168,27 +214,52 @@ async fn codex(req: Request, ui: &Channel) -> Result<()> {
     .with_async_approval_handler(move |request| {
         let approvals = approvals.clone();
         let thread_id = thread_id.clone();
-        async move { Ok(approvals.review(&thread_id, request).await) }
+        async move {
+            match thread_id.get() {
+                Some(id) => Ok(approvals.review(id, request).await),
+                None => Ok(codex_sdk_rs::ApprovalResponse::Decline),
+            }
+        }
     });
     let client = AsyncCodex::new(config);
     let result = async {
-        let options = ThreadResumeOptions {
-            cwd: Some(req.cwd),
-            sandbox: Some(Sandbox::WorkspaceWrite),
-            approval_mode: Some(ApprovalMode::User),
-            include_turns: Some(false),
-            ..Default::default()
+        let connect = async {
+            if req.new_session {
+                client.thread_start_with(&ThreadStartOptions {
+                    cwd: Some(req.cwd),
+                    model: req.choice.model(),
+                    sandbox: Some(Sandbox::WorkspaceWrite),
+                    approval_mode: ApprovalMode::User,
+                    ..Default::default()
+                }).await.context("Codex could not start a handoff")
+            } else {
+                client.thread_resume_with(&req.id, &ThreadResumeOptions {
+                    cwd: Some(req.cwd),
+                    model: req.choice.model(),
+                    sandbox: Some(Sandbox::WorkspaceWrite),
+                    approval_mode: Some(ApprovalMode::User),
+                    include_turns: Some(false),
+                    ..Default::default()
+                }).await.context("Codex could not resume this session")
+            }
         };
         let thread = tokio::select! {
             biased;
             _ = ui.stopped() => return Ok(()),
-            resumed = client.thread_resume_with(&req.id, &options) =>
-                resumed.context("Codex could not resume this session")?,
+            connected = connect => connected?,
         };
-        ensure!(thread.id == req.id, "Codex returned a different thread");
+        ensure!(!thread.id.is_empty() && (req.new_session || thread.id == req.id), "Codex returned a different thread");
+        let _ = identity.set(thread.id.clone());
+        let options = TurnOptions {
+            model: req.choice.model(),
+            service_tier: req.choice.tier.clone(),
+            effort: req.choice.effort.map(serde_json::Value::String)
+                .map(serde_json::from_value).transpose()?,
+            ..Default::default()
+        };
         // An approval may reach the UI before the task receives the turn ID.
         // Keep the start response long enough to interrupt that exact turn.
-        let start = thread.turn(req.prompt);
+        let start = thread.turn_with(req.prompt, &options);
         tokio::pin!(start);
         let turn = tokio::select! {
             turn = &mut start => turn?,
@@ -197,6 +268,7 @@ async fn codex(req: Request, ui: &Channel) -> Result<()> {
                 _ => return Ok(()),
             }
         };
+        (ui.emit)(Update::Bound(thread.id.clone()));
         ui.working("Working");
         let mut events = turn.stream()?;
         loop {
@@ -261,10 +333,19 @@ async fn claude(req: Request, ui: &Channel) -> Result<()> {
             req.home.to_string_lossy().into_owned(),
         );
     }
+    let mut extra_args = HashMap::new();
+    if req.new_session {
+        extra_args.insert("session-id".into(), Some(req.id.clone()));
+    }
+    if let Some(effort) = req.choice.effort {
+        extra_args.insert("effort".into(), Some(effort));
+    }
     let options = ClaudeAgentOptions {
         cli_path: Some(req.binary),
         cwd: Some(req.cwd.into()),
-        resume: Some(req.id.clone()),
+        resume: (!req.new_session).then(|| req.id.clone()),
+        model: (!req.choice.id.slug.is_empty()).then_some(req.choice.id.slug),
+        extra_args,
         include_partial_messages: true,
         permission_mode: Some(PermissionMode::Default),
         system_prompt: Some(SystemPromptConfig::Preset(SystemPromptPreset {
@@ -309,12 +390,15 @@ async fn claude(req: Request, ui: &Channel) -> Result<()> {
             client.connect().await.context("Could not start Claude Code")?;
             client.query(&req.prompt).await?;
             ui.working("Working");
+            let mut bound = false;
             let mut messages = client.receive_messages();
             while let Some(message) = messages.next().await {
                 match message? {
                     ClaudeMessage::System(system) if system.subtype == "init" => {
                         if let Some(id) = system.data["session_id"].as_str() {
                             ensure!(id == req.id, "Claude Code returned a different session");
+                            (ui.emit)(Update::Bound(req.id.clone()));
+                            bound = true;
                         }
                     }
                     ClaudeMessage::StreamEvent(part) if part.parent_tool_use_id.is_none() => {
@@ -337,6 +421,7 @@ async fn claude(req: Request, ui: &Channel) -> Result<()> {
                             bail!("{}", result.result.unwrap_or(result.subtype));
                         }
                         ensure!(result.session_id == req.id, "Claude Code completed a different session");
+                        if !bound { (ui.emit)(Update::Bound(req.id.clone())); }
                         if let Some(text) = result.result.filter(|text| !text.is_empty()) {
                             (ui.emit)(Update::Text(text));
                         }
@@ -350,6 +435,114 @@ async fn claude(req: Request, ui: &Channel) -> Result<()> {
     };
     let _ = timeout(INTERRUPT_WAIT, client.disconnect()).await;
     result
+}
+
+pub fn list_models(harness: Harness) -> Result<Vec<Model>> {
+    let (binary, path) = executable(harness)?;
+    let dir = tempfile::tempdir()?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            timeout(Duration::from_secs(30), async {
+                match harness {
+                    Harness::Codex => {
+                        let config = CodexConfig {
+                            codex_bin: Some(binary),
+                            cwd: Some(dir.path().into()),
+                            env: [("PATH".into(), path)].into(),
+                            client_name: "meta_harness".into(),
+                            ..Default::default()
+                        }
+                        .with_async_approval_handler(|_| async {
+                            Ok(codex_sdk_rs::ApprovalResponse::Decline)
+                        });
+                        let client = AsyncCodex::new(config);
+                        let result = client.models_including_hidden(true).await;
+                        let _ = timeout(INTERRUPT_WAIT, client.close()).await;
+                        Ok(result?
+                            .data
+                            .into_iter()
+                            .map(|m| Model {
+                                id: ModelId {
+                                    harness,
+                                    slug: m.model,
+                                },
+                                title: m.display_name,
+                                detail: m.description,
+                                legacy: m.hidden,
+                                tiers: m
+                                    .service_tiers
+                                    .filter(|tiers| !tiers.is_empty())
+                                    .map(|tiers| {
+                                        tiers
+                                            .iter()
+                                            .filter_map(|t| t["id"].as_str().map(str::to_owned))
+                                            .collect()
+                                    })
+                                    .or(m.additional_speed_tiers)
+                                    .unwrap_or_default(),
+                                efforts: m
+                                    .supported_reasoning_efforts
+                                    .iter()
+                                    .map(|o| o.reasoning_effort.as_str().into())
+                                    .collect(),
+                            })
+                            .collect())
+                    }
+                    Harness::Claude => {
+                        let mut client = ClaudeClient::new(Some(ClaudeAgentOptions {
+                            cli_path: Some(binary),
+                            cwd: Some(dir.path().into()),
+                            setting_sources: Some(vec![SettingSource::User]),
+                            env: [("PATH".into(), path.to_string_lossy().into_owned())].into(),
+                            extra_args: [("no-session-persistence".into(), None)].into(),
+                            ..Default::default()
+                        }));
+                        client.connect().await?;
+                        let info = client.get_server_info().await.unwrap_or_default();
+                        let _ = timeout(INTERRUPT_WAIT, client.disconnect()).await;
+                        claude_models(&info)
+                    }
+                    _ => bail!("Unsupported harness"),
+                }
+            })
+            .await
+            .context("Model discovery timed out")?
+        })
+}
+
+fn claude_models(info: &serde_json::Value) -> Result<Vec<Model>> {
+    let models = info["models"]
+        .as_array()
+        .context("Claude Code did not report models")?;
+    Ok(models
+        .iter()
+        .filter_map(|m| {
+            let slug = m["value"].as_str()?;
+            let title = m["displayName"].as_str().unwrap_or(slug);
+            Some(Model {
+                id: ModelId {
+                    harness: Harness::Claude,
+                    slug: if slug == "default" {
+                        String::new()
+                    } else {
+                        slug.to_string()
+                    },
+                },
+                title: title.into(),
+                detail: m["description"].as_str().unwrap_or_default().into(),
+                legacy: false,
+                tiers: Vec::new(),
+                efforts: m["supportedEffortLevels"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect(),
+            })
+        })
+        .collect())
 }
 
 #[cfg(all(test, unix))]
@@ -377,6 +570,8 @@ mod tests {
         (
             dir,
             Request {
+                new_session: false,
+                choice: Choice::default_for(harness),
                 id: "session-1".into(),
                 cwd: root.display().to_string(),
                 home: root.join("test home"),
@@ -387,8 +582,18 @@ mod tests {
         )
     }
 
-    async fn exercise(harness: Harness, stop_at_approval: bool) -> (String, Vec<Value>) {
-        let (dir, req) = fixture(harness);
+    async fn exercise(
+        harness: Harness,
+        stop_at_approval: bool,
+        new_session: bool,
+    ) -> (String, Vec<Value>) {
+        let (dir, mut req) = fixture(harness);
+        req.new_session = new_session;
+        req.choice.id.slug = "test-model".into();
+        req.choice.effort = Some("high".into());
+        if harness == Harness::Codex {
+            req.choice.tier = Some("priority".into());
+        }
         let home = req.home.display().to_string();
         let (tx, rx) = mpsc::channel();
         let (channel, stop) = Channel::new(move |update| tx.send(update).unwrap());
@@ -402,6 +607,7 @@ mod tests {
                 _ => unreachable!(),
             }
         });
+        let mut bound = None;
         let mut streamed = false;
         let mut asked = false;
         let mut edit = None;
@@ -409,6 +615,7 @@ mod tests {
         let mut answer = None;
         while let Ok(update) = rx.recv_timeout(Duration::from_secs(10)) {
             match update {
+                Update::Bound(id) => bound = Some(id),
                 Update::Delta(text) => streamed = text == "Hi",
                 Update::Text(text) => answer = Some(text),
                 Update::FileChange {
@@ -447,6 +654,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(asked);
+        assert_eq!(bound.as_deref(), Some("session-1"));
         if !stop_at_approval {
             assert!(streamed);
             if harness == Harness::Codex {
@@ -468,7 +676,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn codex_resumes_in_place_streams_and_honors_decline() {
-        let (args, messages) = exercise(Harness::Codex, false).await;
+        let (args, messages) = exercise(Harness::Codex, false, false).await;
         assert!(args.contains("app-server"));
         let request =
             |method: &str| &messages.iter().find(|msg| msg["method"] == method).unwrap()["params"];
@@ -476,6 +684,9 @@ mod tests {
         assert_eq!(request("thread/resume")["sandbox"], "workspace-write");
         assert_eq!(request("thread/resume")["approvalsReviewer"], "user");
         assert_eq!(request("turn/start")["threadId"], "session-1");
+        assert_eq!(request("turn/start")["model"], "test-model");
+        assert_eq!(request("turn/start")["effort"], "high");
+        assert_eq!(request("turn/start")["serviceTier"], "priority");
         assert_eq!(request("turn/start")["input"][0]["text"], PROMPT);
         assert!(messages
             .iter()
@@ -484,8 +695,38 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn first_handoff_starts_one_session_with_user_approvals_and_a_selected_model() {
+        let (_, messages) = exercise(Harness::Codex, false, true).await;
+        assert!(!messages.iter().any(|m| m["method"] == "thread/resume"));
+        let start = &messages
+            .iter()
+            .find(|m| m["method"] == "thread/start")
+            .unwrap()["params"];
+        assert_eq!(start["approvalsReviewer"], "user");
+        assert_eq!(start["model"], "test-model");
+        let (args, _) = exercise(Harness::Claude, false, true).await;
+        assert!(args.contains("--session-id\nsession-1\n"));
+        assert!(args.contains("--model\ntest-model\n"));
+        assert!(args.contains("--effort\nhigh\n"));
+        assert!(!args.contains("--resume"));
+    }
+
+    #[test]
+    fn claude_model_discovery_maps_default_alias_and_supported_efforts() {
+        let models = claude_models(&serde_json::json!({"models":[
+            {"value":"default","displayName":"Default (recommended)","supportedEffortLevels":["low","max"]},
+            {"value":"sonnet","description":"Balanced"}
+        ]})).unwrap();
+        assert_eq!(models[0].id, Choice::default_for(Harness::Claude).id);
+        assert_eq!(models[0].efforts, ["low", "max"]);
+        assert_eq!(models[1].id.slug, "sonnet");
+        assert_eq!(models[1].detail, "Balanced");
+        assert!(models[1].efforts.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stopping_during_an_approval_declines_and_interrupts() {
-        let (_, messages) = exercise(Harness::Codex, true).await;
+        let (_, messages) = exercise(Harness::Codex, true, false).await;
         assert!(messages.iter().any(|m| m["method"] == "turn/interrupt"));
         assert!(!messages.iter().any(|m| m["result"]["decision"] == "accept"));
     }
@@ -511,9 +752,11 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn claude_resumes_in_place_and_approves_only_on_request() {
-        let (args, messages) = exercise(Harness::Claude, false).await;
+        let (args, messages) = exercise(Harness::Claude, false, false).await;
         assert!(args.contains("--resume\nsession-1\n"));
         assert!(!args.contains("--fork-session"));
+        assert!(args.contains("--model\ntest-model\n"));
+        assert!(args.contains("--effort\nhigh\n"));
         assert!(args.contains("--permission-prompt-tool\nstdio\n"));
         assert!(messages.iter().any(|m| m["message"]["content"] == PROMPT));
         assert!(messages

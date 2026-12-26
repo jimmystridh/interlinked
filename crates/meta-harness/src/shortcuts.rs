@@ -10,6 +10,7 @@ use crate::state::{App, Dialog};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
+    Models,
     Compose,
     Search,
     Find,
@@ -51,6 +52,11 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
     (
         "Session",
         &[
+            Binding {
+                command: Command::Models,
+                description: "Choose model and harness",
+                keys: &[Keys::ShiftCmd('m')],
+            },
             Binding {
                 command: Command::Compose,
                 description: "Write a follow-up",
@@ -257,13 +263,17 @@ pub fn command_for(event: &KeyEvent) -> Option<Command> {
 
 /// Commands that also work while typing in a field or with a dialog open.
 pub fn works_anywhere(command: Command) -> bool {
-    matches!(command, Command::Search | Command::Find | Command::Settings)
+    matches!(
+        command,
+        Command::Models | Command::Search | Command::Find | Command::Settings
+    )
 }
 
 /// Runs `command`; false when it doesn't apply right now, so the key goes
 /// on to whatever else wants it.
 pub fn run(s: &mut App, command: Command, tx: &mut Tx) -> bool {
     match command {
+        Command::Models => return s.open_models(),
         Command::Compose => {
             let Some(key) = s.selected.as_ref() else {
                 return false;

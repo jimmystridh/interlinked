@@ -30,7 +30,7 @@ pub fn open_session_menu(s: &mut App, key: &SessionKey, anchor: PopupAnchor, tx:
 /// line saying why.
 fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
     let meta = s.catalog.get(key)?.meta.clone();
-    let supports = |operation| s.history().supports(&meta, operation);
+    let supports = |operation| s.supports(key, operation);
     let blocker = s.blocker(key);
     let change = |id: &str, label: &str| PopupItem::new(id, label).enabled(blocker.is_none());
     let preferred = s.terminal();
@@ -182,7 +182,19 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
     let Some(entry) = s.catalog.get(key) else {
         return;
     };
-    let meta = entry.meta.clone();
+    let pair = s.pairs.pair(key).cloned();
+    if pair.is_some() && matches!(action, "duplicate" | "repath") {
+        return;
+    }
+    let meta = if matches!(action, "copy-resume" | "copy-id" | "reveal") {
+        let Some(active) = s.catalog.get(s.pairs.active_key(key)) else {
+            s.toast("Linked session unavailable", None, true);
+            return;
+        };
+        active.meta.clone()
+    } else {
+        entry.meta.clone()
+    };
     let title = entry.title.clone();
     if s.running(key) && matches!(action, "archive" | "rename" | "repath" | "duplicate") {
         s.toast("Wait for the current turn to finish", None, true);
@@ -239,7 +251,7 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
                 from: SessionScope::Archive,
             };
             run(s, move |history| {
-                let outcome = history.archive(&meta);
+                let outcome = move_group(history, &meta, pair.as_ref(), true);
                 with_undo(
                     outcome_of(
                         outcome.map(|_| None),
@@ -257,7 +269,7 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
                 from: SessionScope::Live,
             };
             run(s, move |history| {
-                let outcome = history.unarchive(&meta);
+                let outcome = move_group(history, &meta, pair.as_ref(), false);
                 with_undo(
                     outcome_of(
                         outcome.map(|_| None),
@@ -297,13 +309,11 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
                 if let Some(target) = Destination::from_setting(setting) {
                     let roots = TransferRoots::from(&s.roots);
                     let hands_to_desktop_app = s.demo.is_none();
+                    let peer = s.paired_locator(key);
                     run(s, move |history| {
-                        let result =
-                            history
-                                .get_transcript_for(&meta.locator())
-                                .and_then(|transcript| {
-                                    copy_session(&meta, &transcript, target, &roots)
-                                });
+                        let result = crate::handoff::read(history, &meta, peer.as_ref()).and_then(
+                            |transcript| copy_session(&meta, &transcript, target, &roots),
+                        );
                         let done = match result {
                             Ok(done) => done,
                             Err(error) => return failure("Couldn't copy", error.to_string()),
@@ -349,7 +359,8 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
 }
 
 pub fn resume_in(s: &mut App, key: &SessionKey, terminal: Terminal) {
-    let Some(entry) = s.catalog.get(key) else {
+    let Some(entry) = s.catalog.get(s.pairs.active_key(key)) else {
+        s.toast("Linked session unavailable", None, true);
         return;
     };
     let resume = match ResumeCommand::for_session(&entry.meta, &s.settings) {
@@ -399,6 +410,57 @@ pub fn label_selected(s: &mut App) {
     }
 }
 
+fn move_group(
+    history: &agent_history_lib::AgentHistory,
+    root: &agent_history_lib::ConversationMeta,
+    pair: Option<&crate::handoff::Pair>,
+    archive: bool,
+) -> agent_history_lib::Result<()> {
+    use agent_history_lib::HistoryError;
+    let change = |meta: &agent_history_lib::ConversationMeta, archive: bool| {
+        if archive {
+            history.archive(meta)
+        } else {
+            history.unarchive(meta)
+        }
+    };
+    let Some(pair) = pair else {
+        return change(root, archive).map(|_| ());
+    };
+    let scope = if archive {
+        SessionScope::Live
+    } else {
+        SessionScope::Archive
+    };
+    let peer = history
+        .list_sessions_in_scope(scope, Some(pair.peer.harness))
+        .into_iter()
+        .find(|meta| meta.id == pair.peer.id)
+        .ok_or_else(|| HistoryError::Unsupported("The linked session is unavailable".into()))?;
+    for meta in [root, &peer] {
+        if let Some(blocker) = history.blocker(meta) {
+            return Err(HistoryError::Unsupported(
+                blocker.reason("move both sessions"),
+            ));
+        }
+    }
+    let moved = change(&peer, archive)?;
+    if let Err(error) = change(root, archive) {
+        let previous = agent_history_lib::ConversationMeta {
+            file: moved.file,
+            archived: archive,
+            ..peer
+        };
+        if let Err(rollback) = change(&previous, !archive) {
+            return Err(HistoryError::Unsupported(format!(
+                "{error}. Couldn't move the linked session back. {rollback}"
+            )));
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 /// Reverses the archive or restore toast `id` (or the newest one) offers to
 /// undo: the Session goes back where it was, and opens again if it was
 /// archived.
@@ -410,6 +472,7 @@ pub fn undo(s: &mut App, toast: Option<u64>) {
         s.toast("Wait for the current turn to finish", None, true);
         return;
     }
+    let pair = s.pairs.pair(&undo.key).cloned();
     s.run_action(move |history| {
         let found = history
             .list_sessions_in_scope(undo.from, Some(undo.key.harness))
@@ -423,12 +486,12 @@ pub fn undo(s: &mut App, toast: Option<u64>) {
         };
         match undo.from {
             SessionScope::Archive => outcome_of(
-                history.unarchive(&meta).map(|_| Some(undo.key.clone())),
+                move_group(history, &meta, pair.as_ref(), false).map(|_| Some(undo.key.clone())),
                 &format!("Restored “{}”", undo.title),
                 "Couldn't undo",
             ),
             SessionScope::Live => outcome_of(
-                history.archive(&meta).map(|_| None),
+                move_group(history, &meta, pair.as_ref(), true).map(|_| None),
                 &format!("Archived “{}” again", undo.title),
                 "Couldn't undo",
             ),
@@ -532,10 +595,9 @@ fn run_export(
     meta: &agent_history_lib::ConversationMeta,
     tx: &mut Tx,
 ) -> Result<(), String> {
-    let transcript = s
-        .history()
-        .get_transcript_for(&meta.locator())
-        .map_err(|e| e.to_string())?;
+    let peer = s.paired_locator(&SessionKey::of(meta));
+    let transcript =
+        crate::handoff::read(s.history(), meta, peer.as_ref()).map_err(|e| e.to_string())?;
     let file = export_html(
         dir,
         title,
@@ -697,6 +759,73 @@ mod tests {
             archived.iter().any(|m| m.id == key.id),
             "and show up in the archive"
         );
+    }
+
+    #[test]
+    fn switching_joins_rows_only_on_send_and_archive_undo_move_both_sessions() {
+        use crate::runner::Update;
+        let mut rt = demo();
+        let root = key_titled(&rt, "Fix flaky webhook");
+        let peer = key_titled(&rt, "Retry billing client");
+        let s = &mut rt.state;
+        crate::scenes::open(s, "Fix flaky webhook");
+        assert!(s.open_models());
+        s.models.tab(crate::models::Tab::Provider(peer.harness));
+        s.choose_model(false);
+        assert!(s.pairs.pair(&root).is_none());
+        s.composers.get_mut(&root).unwrap().draft = TextEdit::new("next");
+        s.send_prompt(&root);
+        s.turn_update(root.clone(), 1, Update::Bound("auth-failed".into()));
+        s.turn_update(
+            root.clone(),
+            1,
+            Update::Finished(Err("login failed".into())),
+        );
+        assert!(s.pairs.pair(&root).is_none());
+        assert_eq!(s.composers[&root].draft.text, "next");
+        s.send_prompt(&root);
+        s.turn_update(root.clone(), 2, Update::Bound(peer.id.clone()));
+        s.turn_update(root.clone(), 2, Update::Finished(Ok(())));
+        s.pairs = crate::handoff::Pairs::load(&s.settings);
+        assert_eq!(s.pairs.active_key(&root), &peer);
+        assert_eq!(s.pairs.root(&peer), &root);
+        assert!(s.items().iter().any(|item| item.is_session(&root)));
+        assert!(!s.items().iter().any(|item| item.is_session(&peer)));
+        s.read_selected_now();
+        let transcript = s.open.as_ref().unwrap().transcript.as_ref().unwrap();
+        for key in [&root, &peer] {
+            assert!(transcript
+                .turns
+                .iter()
+                .any(|t| t.key.starts_with(key.harness.badge())));
+        }
+        s.open_palette();
+        let query = "both native results";
+        s.palette.as_mut().unwrap().edit = TextEdit::new(query);
+        s.update_palette();
+        let hits = [&root, &peer].map(|key| agent_history_lib::SearchHit {
+            harness: key.harness,
+            id: key.id.clone(),
+            snippet: query.into(),
+            matches: vec![],
+            found_by: Default::default(),
+        });
+        s.apply_search_results(query.into(), hits.into());
+        let palette = s.palette.take().unwrap();
+        assert_eq!(palette.hits.len(), 1);
+        assert_eq!(palette.hits[0].key, root);
+        act(&mut rt, &root, "archive");
+        outcome(&mut rt);
+        let archived = fresh(&rt).list_archived_sessions(None);
+        for key in [&root, &peer] {
+            assert!(archived.iter().any(|m| SessionKey::of(m) == *key));
+        }
+        rt.update(|s, _| undo(s, None));
+        outcome(&mut rt);
+        let live = fresh(&rt).list_sessions(None);
+        for key in [&root, &peer] {
+            assert!(live.iter().any(|m| SessionKey::of(m) == *key));
+        }
     }
 
     #[test]

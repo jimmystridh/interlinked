@@ -147,7 +147,7 @@ pub fn palette(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                     .cursor(Cursor::Pointer)
                     .role("option")
                     .on_press(move |s: &mut App, tx: &mut Tx| open_hit(s, i, tx))
-                    .child(harness_mark(entry.meta.harness, 16.0, k).mt(2.0))
+                    .child(harness_mark(s.pairs.active(&hit.key), 16.0, k).mt(2.0))
                     .child(body.grow(1.0))
                     .children(similar_tag),
             )

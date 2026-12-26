@@ -28,6 +28,69 @@ pub const SCENES: &[Scene] = &[
                 rune::TextEdit::new("Add a regression test for duplicate webhook deliveries.");
         }
     }),
+    ("models", |s| {
+        if s.demo.is_none() {
+            return;
+        }
+        open(s, "Fix flaky webhook");
+        s.open_models();
+        let choice = crate::models::ModelId {
+            harness: agent_history_lib::Harness::Claude,
+            slug: "opus".into(),
+        };
+        s.toggle_model_favorite(choice.clone());
+        s.models.highlight(choice);
+        s.models.picker.as_mut().unwrap().effort = Some("high".into());
+    }),
+    ("handoff", |s| {
+        use agent_history_lib::{Harness, Part, Role, Transcript, Turn};
+        if s.demo.is_none() {
+            return;
+        }
+        open(s, "Retry billing client");
+        let root = s.selected.clone().unwrap();
+        let peer = crate::catalog::SessionKey {
+            harness: Harness::Codex,
+            id: "demo-handoff".into(),
+        };
+        s.pairs.activate(&s.settings, &root, peer).unwrap();
+        s.rebuild_items();
+        let mut reply = Transcript::default();
+        let answer = "It could. The server might process the first request before returning \
+            a 503. Reuse one idempotency key across all five attempts and add a test for a lost response.";
+        for (role, text) in [
+            (Role::User, "Can a retry charge the same invoice twice?"),
+            (Role::Assistant, answer),
+        ] {
+            let key = format!("{role:?}");
+            reply.turns.push(Turn {
+                key: key.clone(),
+                role,
+                timestamp_ms: Some(crate::DEMO_NOW_MS),
+                model: (role == Role::Assistant).then(|| "gpt-5.5".into()),
+                parts: vec![Part::Text {
+                    key,
+                    text: text.into(),
+                }],
+            });
+        }
+        let open = s.open.as_mut().unwrap();
+        let combined = crate::handoff::merge(
+            s.pairs.pair(&root).unwrap(),
+            open.transcript.as_ref().unwrap(),
+            &reply,
+        );
+        open.generation = 0;
+        open.blocks = crate::blocks::blocks(&combined);
+        open.transcript = Some(std::sync::Arc::new(combined));
+        s.open_models();
+        s.models.highlight(crate::models::ModelId {
+            harness: agent_history_lib::Harness::Codex,
+            slug: "gpt-5.5".into(),
+        });
+        s.models.picker.as_mut().unwrap().effort = Some("high".into());
+        s.choose_model(false);
+    }),
     ("streaming", |s| {
         open(s, "Retry billing client");
         let session = s.open.as_ref().unwrap();
@@ -162,13 +225,7 @@ pub fn open(s: &mut App, needle: &str) {
         return;
     };
     s.select(key);
-    let history = s.workers.history.clone();
-    if let Some(open) = &mut s.open {
-        if let Ok(transcript) = history.get_transcript_for(&open.meta.locator()) {
-            open.blocks = crate::blocks::blocks(&transcript);
-            open.transcript = Some(std::sync::Arc::new(transcript));
-        }
-    }
+    s.read_selected_now();
 }
 
 fn expand_first(

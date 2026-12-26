@@ -104,6 +104,39 @@ and key so late clicks cannot answer a different prompt. Questions are
 answered by ID, and MCP requests support URL confirmation and JSON forms.
 Closing a request without answering grants nothing.
 
+### Models and handoffs
+
+The model control and ⇧⌘M open a searchable picker for Codex and Claude Code.
+Discovery runs on workers in a temporary directory on first open and on
+Refresh. The picker offers favorites, custom model IDs, a legacy toggle and
+the reasoning effort and service tiers the CLI reports. In the picker ⌘D
+stars a model, Tab cycles filters, ↑ and ↓ move the selection, Return applies
+it, ⌘1–9 choose a result directly and Escape dismisses the picker. A running
+turn keeps the options it started with.
+
+The draft belongs to the original Session. A same-Harness send uses the
+original native ID. The first cross-Harness send creates a peer in the same
+Working directory. Once recorded, the two IDs and active Harness live under
+`paired_sessions` in the desktop settings file. `models` stores model
+preferences and `model_selections` stores choices for individual rows.
+The app never creates a Logical Session just for browsing or selecting models.
+
+Each cross-Harness send carries a quoted excerpt inside the user message.
+The last source Part key stored in the destination's Transcript determines
+which turns are new. If that position disappears, send bounded context again.
+The app prioritizes the first request and latest work within a 64,000-byte
+budget for context. The new prompt is kept intact. The SDKs receive no
+reasoning blocks or raw tool results from the other Harness.
+
+Both Transcripts are followed in the same view. Harness-specific keys keep
+Parts distinct. Search results point to the original row. The active Harness
+owns terminal Resume, Copy ID, Reveal and usage. Export combines both
+Transcripts. Rename, Star, Labels and Snooze use the original row. Archive,
+Restore and Undo move both Sessions and try to reverse a partial move if the
+second operation fails. Move and Duplicate apply only to unlinked Sessions.
+
+### Snooze and archive
+
 The clock button, Z or the Session menu offers snooze presets. Wake deadlines
 are local settings, stored as absolute milliseconds under `snoozed_until`.
 Snoozed Sessions remain searchable. The Snoozed list supports early wake.

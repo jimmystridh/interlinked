@@ -52,6 +52,8 @@ crates/meta-harness/src/
   workers.rs    Background threads and the Message channel back to the UI
   catalog.rs    Sidebar ordering and grouping (Projects / Recent / Starred)
   conversation.rs  Drafts, turn routing, pending replies, stop and approvals
+  models.rs        Model discovery state, favorites, choices and picker actions
+  handoff.rs       Logical Sessions, context transfer and merged transcripts
   runner.rs        Codex app-server and Claude Code streaming SDK workers
   snooze.rs        Persistent wake times and the Snoozed view
   blocks.rs     Transcript → rendered blocks with Step groups
@@ -137,7 +139,9 @@ Quit the running app first (`pkill -f "Meta Harness.app/Contents/MacOS"`). The b
 
 Use the local process fixtures for both SDKs. Tests must not contact a real agent account.
 Keep the session ID, harness and working directory together. New turns resume the
-existing session. No code path may fall back to starting a fresh session on failure.
+existing session. Only an explicit first send to the other Harness may start a
+new Session. A model change within a Harness always uses the same ID. No code
+path may fall back to starting a fresh session on failure.
 Do not use the Codex SDK default approval callback.
 
 ## Git

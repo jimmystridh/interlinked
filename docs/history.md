@@ -7,6 +7,10 @@ It makes the native Mac app the default and adds in-window continuation
 through the Codex and Claude Code Rust SDKs. Snooze handles temporary
 deferral. Archive and Restore use the existing Harness storage operations.
 
+Model selection follows the installed CLIs. A Logical Session appears only
+on the first send to another Harness. Subsequent switches reuse each native
+Session and pass new context in the prompt.
+
 ## Agent History before the fork
 
 Background for anyone picking this up later: what was built, in what order, what the user decided along the way, and what is still open. Formal decisions are in [`adr/`](adr/), behaviour is in [`desktop-spec.md`](desktop-spec.md), and terms are in [`../CONTEXT.md`](../CONTEXT.md). This file is the story that connects them.

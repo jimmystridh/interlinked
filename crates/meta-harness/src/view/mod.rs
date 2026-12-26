@@ -4,6 +4,7 @@
 mod composer;
 mod glyphs;
 pub mod labels;
+mod models;
 mod overlays;
 pub mod sidebar;
 pub mod transcript;
@@ -53,7 +54,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     overlays::palette(s, k, &mut layer);
     overlays::dialog(s, k, &mut layer);
     labels::picker(s, k, &mut layer);
-    overlays::toasts(s, k, &mut layer);
+    if s.models.picker.is_none() {
+        overlays::toasts(s, k, &mut layer);
+    }
+    models::view(s, k, &mut layer);
     rune_kit::root(shell, layer)
 }
 
@@ -132,10 +136,15 @@ fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
         })
         .build(k)
         .key("session-actions");
+    let harness = s.pairs.active(&entry.key());
     let badge = row().gap(6.0).center_y().child(
-        Badge::new(entry.source_label())
-            .leading(harness_mark(entry.meta.harness, 12.0, k))
-            .build(k),
+        Badge::new(if s.pairs.pair(&entry.key()).is_some() {
+            harness.label()
+        } else {
+            entry.source_label()
+        })
+        .leading(harness_mark(harness, 12.0, k))
+        .build(k),
     );
     Toolbar::new().leading(title).trailing(
         row()

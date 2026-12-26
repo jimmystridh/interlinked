@@ -20,6 +20,17 @@ A Claude Code Session the Claude desktop app ran in its own virtual machine. It 
 One continuous interaction between a user and a Harness, stored by that Harness as a single file, mission, or database record.
 _Avoid_: Conversation, thread, chat
 
+**Logical Session**
+
+One desktop row linking a Codex Session and a Claude Code Session after the
+first cross-Harness send. The original Session owns the row. The active
+Harness receives the next turn unless the user chooses another one.
+
+**Handoff**
+
+The context passed with a message when changing Harnesses in a Logical
+Session. Selecting another model within a Harness needs no Handoff.
+
 **Child Session**:
 A Session started by a Tool call in another Session (its parent) to run a sub-agent. It is never shown, searched, or mutated on its own: it is reached through its parent, and moves with it.
 _Avoid_: Subagent session, sidechain, spawned thread

@@ -201,12 +201,14 @@ impl App {
         if palette.similar_to.as_ref() != Some(&key) {
             return false;
         }
+        let mut seen = std::collections::HashSet::from([key]);
         let hits: Vec<PaletteHit> = hits
             .into_iter()
             .filter_map(|hit| {
                 let entry = self.catalog.find_id(hit.harness, &hit.id)?;
-                (entry.key() != key).then(|| PaletteHit {
-                    key: entry.key(),
+                let key = self.row_for(&entry.key()).clone();
+                seen.insert(key.clone()).then(|| PaletteHit {
+                    key,
                     snippet: Some((hit.snippet, Vec::new())),
                     by_meaning: true,
                 })

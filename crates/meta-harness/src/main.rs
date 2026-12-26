@@ -7,8 +7,10 @@ mod actions;
 mod blocks;
 mod catalog;
 mod conversation;
+mod handoff;
 mod labeling;
 mod links;
+mod models;
 mod runner;
 mod scenes;
 mod semantic;
@@ -89,6 +91,13 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let command = shortcuts::command_for(event);
+    if s.models.picker.is_some() {
+        if event.key == Key::Escape || command == Some(shortcuts::Command::Models) {
+            s.models.picker = None;
+            return true;
+        }
+        return false;
+    }
     if let Some(command) = command.filter(|&command| shortcuts::works_anywhere(command)) {
         return shortcuts::run(s, command, tx);
     }

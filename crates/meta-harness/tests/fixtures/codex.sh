@@ -8,7 +8,7 @@ while IFS= read -r line; do
     case "$line" in
       *'"method":"initialize"'*)
         printf '{"id":"%s","result":{"userAgent":"codex-cli/0.180.0","serverInfo":{"name":"codex-cli","version":"0.180.0"}}}\n' "$id" ;;
-      *'"method":"thread/resume"'*)
+      *'"method":"thread/resume"'*|*'"method":"thread/start"'*)
         printf '{"id":"%s","result":{"thread":{"id":"session-1","sessionId":"session-1","cliVersion":"0.180.0","createdAt":0,"updatedAt":0,"cwd":"/","modelProvider":"mock","preview":"","source":"cli","ephemeral":false,"status":{"type":"idle"},"turns":[]}}}\n' "$id" ;;
       *'"method":"turn/start"'*)
         printf '{"id":"%s","result":{"turn":{"id":"turn-1","status":"inProgress","items":[]}}}\n' "$id"

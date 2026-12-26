@@ -16,7 +16,7 @@ use chrono::{Datelike, Local, TimeZone};
 /// A Session written to this recently is Live.
 pub const LIVE_WINDOW_MS: i64 = 30_000;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct SessionKey {
     pub harness: Harness,
     pub id: String,

@@ -187,6 +187,10 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
             };
             let now = s.now_ms();
             let subtitle = match s.mode {
+                SidebarMode::ByProject if s.pairs.pair(key).is_some() => {
+                    let active = s.pairs.active(key);
+                    format!("{} · Linked", active.label())
+                }
                 SidebarMode::ByProject => entry
                     .meta
                     .git_branch
@@ -213,7 +217,7 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
             let menu_key = key.clone();
             let mut row = SidebarRow::new(entry.title.clone())
                 .height(ROW_HEIGHT)
-                .avatar(harness_mark(entry.meta.harness, 16.0, k))
+                .avatar(harness_mark(s.pairs.active(key), 16.0, k))
                 .subtitle(subtitle)
                 .trailing(row_actions(s, key, entry, k))
                 .selected(s.selected.as_ref() == Some(key))

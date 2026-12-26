@@ -129,6 +129,8 @@ mod scenes_match_their_goldens {
     scene!(codex, "codex");
     scene!(follow_up, "follow-up");
     scene!(streaming, "streaming");
+    scene!(models, "models");
+    scene!(handoff, "handoff");
     scene!(approval, "approval");
     scene!(snoozed, "snoozed");
     scene!(antigravity, "antigravity");

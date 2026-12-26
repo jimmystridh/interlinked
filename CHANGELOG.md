@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Meta Harness
 
+- Switch between Codex and Claude Code in one desktop session. Reuse each
+  native session on return and hand over the work since the previous switch.
+- Choose models with ⇧⌘M. Search both CLIs, favorite models, add custom IDs
+  and select supported reasoning levels and service tiers.
+
 - Continue a selected Codex or Claude Code session in the native Mac app.
   Drafts, streamed replies, approvals and Stop follow the selected session.
 - Snooze sessions until a chosen time and restore work from Archived.

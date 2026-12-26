@@ -13,7 +13,7 @@ use agent_history_lib::semantic::{
 use agent_history_lib::{
     AgentHistory, AntigravityReader, Blocker, ConversationMeta, HistoryRoots, IndexProgress,
     ProjectResolver, SearchHit, SearchIndex, SemanticSearch, SemanticStatus, SessionLocator,
-    SessionScope, SyncStats, TailChange, Transcript,
+    SessionScope, SyncStats, TailChange, Transcript, TranscriptTail,
 };
 use rune::Waker;
 
@@ -39,6 +39,10 @@ const SEMANTIC_INTERVAL: Duration = Duration::from_secs(120);
 const SEARCH_HITS: usize = 50;
 
 pub enum Message {
+    Models {
+        harness: agent_history_lib::Harness,
+        result: Result<Vec<crate::models::Model>, String>,
+    },
     Turn {
         key: SessionKey,
         generation: u64,
@@ -194,6 +198,16 @@ pub struct Workers {
     semantic: Option<Arc<SemanticWorker>>,
     /// Whether an open Session keeps following appends after its first read.
     pub follow: bool,
+}
+
+fn combined(
+    root: &TranscriptTail,
+    peer: &Option<(crate::handoff::Pair, TranscriptTail)>,
+) -> Arc<Transcript> {
+    Arc::new(match peer {
+        Some((pair, stream)) => crate::handoff::merge(pair, root.transcript(), stream.transcript()),
+        None => root.transcript().clone(),
+    })
 }
 
 impl Workers {
@@ -498,7 +512,11 @@ impl Workers {
 
     /// Follows `locator` until another Session is opened. Returns the
     /// generation its messages carry.
-    pub fn open(&self, locator: SessionLocator) -> u64 {
+    pub fn open(
+        &self,
+        locator: SessionLocator,
+        peer: Option<(crate::handoff::Pair, SessionLocator)>,
+    ) -> u64 {
         let generation = self.tail_generation.fetch_add(1, Ordering::SeqCst) + 1;
         let current = self.tail_generation.clone();
         let history = self.history.clone();
@@ -517,9 +535,22 @@ impl Workers {
                         return;
                     }
                 };
+                let mut other = match peer {
+                    Some((pair, locator)) => match history.tail(&locator) {
+                        Ok(stream) => Some((pair, stream)),
+                        Err(error) => {
+                            outbox.send(Message::TranscriptFailed {
+                                generation,
+                                error: error.to_string(),
+                            });
+                            return;
+                        }
+                    },
+                    None => None,
+                };
                 outbox.send(Message::Transcript {
                     generation,
-                    transcript: Arc::new(tail.transcript().clone()),
+                    transcript: combined(&tail, &other),
                     change: TailChange::Reloaded,
                 });
                 while follow && current.load(Ordering::SeqCst) == generation {
@@ -527,10 +558,19 @@ impl Workers {
                     if current.load(Ordering::SeqCst) != generation {
                         return;
                     }
-                    match tail.poll(&history) {
+                    let change = tail.poll(&history).and_then(|own| {
+                        if let Some((_, stream)) = &mut other {
+                            let theirs = stream.poll(&history)?;
+                            if theirs != TailChange::Unchanged {
+                                return Ok(theirs);
+                            }
+                        }
+                        Ok(own)
+                    });
+                    match change {
                         Ok(TailChange::Unchanged) => {}
                         Ok(change) => {
-                            let transcript = Arc::new(tail.transcript().clone());
+                            let transcript = combined(&tail, &other);
                             if !outbox.send(Message::Transcript {
                                 generation,
                                 transcript,

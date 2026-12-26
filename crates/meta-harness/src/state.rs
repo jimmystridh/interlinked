@@ -78,6 +78,7 @@ pub enum ChildState {
 }
 
 pub struct OpenSession {
+    peer: Option<(crate::handoff::Pair, agent_history_lib::SessionLocator)>,
     pub key: SessionKey,
     pub meta: ConversationMeta,
     pub generation: u64,
@@ -185,6 +186,8 @@ pub enum IndexStatus {
 }
 
 pub struct App {
+    pub models: crate::models::Models,
+    pub pairs: crate::handoff::Pairs,
     pub composers: HashMap<SessionKey, crate::conversation::Composer>,
     pub snoozes: crate::snooze::Snoozes,
     pub workers: Workers,
@@ -301,6 +304,8 @@ impl App {
             .and_then(Value::as_bool)
             .unwrap_or(true);
         Self {
+            pairs: crate::handoff::Pairs::load(&settings),
+            models: crate::models::Models::load(&settings, demo.is_some()),
             composers: HashMap::new(),
             snoozes: crate::snooze::Snoozes::load(
                 &settings,
@@ -363,25 +368,30 @@ impl App {
     /// Loads the list and opens the newest Session on this thread, for
     /// deterministic demo snapshots.
     pub fn load_now(&mut self) {
-        let entries = catalog::load(
+        let mut entries = catalog::load(
             self.history(),
             &ProjectResolver::new(),
             &mut catalog::PreviewCache::default(),
             self.scope,
         );
+        self.pairs.sync_activity(&mut entries);
         self.catalog.merge(entries);
         self.rebuild_items();
         if let Some(first) = self.first_visible() {
             self.select(first);
-            let history = self.workers.history.clone();
-            if let Some(open) = &mut self.open {
-                match history.get_transcript_for(&open.meta.locator()) {
-                    Ok(transcript) => {
-                        open.blocks = blocks::blocks(&transcript);
-                        open.transcript = Some(Arc::new(transcript));
-                    }
-                    Err(error) => open.error = Some(error.to_string()),
+            self.read_selected_now();
+        }
+    }
+
+    pub fn read_selected_now(&mut self) {
+        let history = self.workers.history.clone();
+        if let Some(open) = &mut self.open {
+            match crate::handoff::read(&history, &open.meta, open.peer.as_ref()) {
+                Ok(transcript) => {
+                    open.blocks = blocks::blocks(&transcript);
+                    open.transcript = Some(Arc::new(transcript));
                 }
+                Err(error) => open.error = Some(error.to_string()),
             }
         }
     }
@@ -419,6 +429,10 @@ impl App {
 
     fn apply(&mut self, message: Message) -> bool {
         match message {
+            Message::Models { harness, result } => {
+                self.received_models(harness, result);
+                true
+            }
             Message::Turn {
                 key,
                 generation,
@@ -426,7 +440,7 @@ impl App {
             } => self.turn_update(key, generation, update),
             Message::Catalog {
                 scope,
-                entries,
+                mut entries,
                 stars,
                 labels,
             } => {
@@ -438,7 +452,9 @@ impl App {
                 let stars_changed = self.set_labels(labels) | stars_changed;
                 let first_load = !self.catalog.is_loaded();
                 let selected_at = self.selected_position();
+                self.pairs.sync_activity(&mut entries);
                 let changed = self.catalog.merge(entries);
+                self.link_recorded_sessions();
                 if first_load || !self.sidebar_is_busy() {
                     self.catalog.resort();
                 }
@@ -446,6 +462,7 @@ impl App {
                     self.rebuild_items();
                 }
                 self.refresh_open_meta();
+                self.follow_pair();
                 if self
                     .selected
                     .as_ref()
@@ -567,6 +584,28 @@ impl App {
         }
     }
 
+    pub fn paired_locator(
+        &self,
+        key: &SessionKey,
+    ) -> Option<(crate::handoff::Pair, agent_history_lib::SessionLocator)> {
+        let pair = self.pairs.pair(key)?;
+        let peer = self.catalog.get(&pair.peer)?;
+        Some((pair.clone(), peer.meta.locator()))
+    }
+
+    pub fn follow_pair(&mut self) {
+        let Some(key) = &self.selected else {
+            return;
+        };
+        let peer = self.paired_locator(key);
+        if let Some(open) = &mut self.open {
+            if peer != open.peer {
+                open.generation = self.workers.open(open.meta.locator(), peer.clone());
+                open.peer = peer;
+            }
+        }
+    }
+
     fn refresh_open_meta(&mut self) {
         let Some(open) = &mut self.open else { return };
         if let Some(entry) = self.catalog.get(&open.key) {
@@ -580,11 +619,21 @@ impl App {
         &self.items
     }
 
+    pub fn row_for<'a>(&'a self, key: &'a SessionKey) -> &'a SessionKey {
+        let root = self.pairs.root(key);
+        if root != key && self.catalog.get(root).is_none() {
+            return key;
+        }
+        root
+    }
+
     pub fn rebuild_items(&mut self) {
         let (harness, labels, filter) = (self.filter, &self.labels, &self.label_filter);
         let keep = |entry: &Entry| {
-            (self.scope == SessionScope::Archive || self.snoozes.visible(&entry.key()))
-                && harness.is_none_or(|h| entry.meta.harness == h)
+            let key = entry.key();
+            self.row_for(&key) == &key
+                && (self.scope == SessionScope::Archive || self.snoozes.visible(&entry.key()))
+                && harness.is_none_or(|h| self.pairs.active(&entry.key()) == h)
                 && filter.keeps(labels, entry)
         };
         self.items = self.catalog.items(
@@ -692,6 +741,7 @@ impl App {
         if self.scope == scope {
             return;
         }
+        self.models.picker = None;
         self.snoozes.showing = false;
         self.scope = scope;
         self.catalog = Catalog::ordered_by(order_for(self.mode, self.recent_order));
@@ -713,6 +763,7 @@ impl App {
         if self.selected.as_ref() == Some(&key) && self.open.is_some() {
             return;
         }
+        self.models.picker = None;
         let Some(entry) = self.catalog.get(&key) else {
             return;
         };
@@ -725,12 +776,17 @@ impl App {
             previous.draft.focused = false;
         }
         if self.history().supports(&meta, SessionOperation::Continue) {
-            self.composers.entry(key.clone()).or_default();
+            self.composers.entry(key.clone()).or_insert_with(|| {
+                let choice = self.models.saved(&key, self.pairs.active(&key));
+                crate::conversation::Composer::with_choice(choice)
+            });
         }
         self.check_blocker(&key);
-        let generation = self.workers.open(meta.locator());
+        let peer = self.paired_locator(&key);
+        let generation = self.workers.open(meta.locator(), peer.clone());
         self.find = None;
         self.open = Some(OpenSession {
+            peer,
             key: key.clone(),
             meta,
             generation,
@@ -780,7 +836,16 @@ impl App {
             return;
         }
         let Some(child) = &call.child else { return };
-        match history.child_locator(&open.meta, child) {
+        let parent = self
+            .pairs
+            .pair(&open.key)
+            .filter(|pair| {
+                call.key
+                    .starts_with(&format!("{}/", pair.peer.harness.badge()))
+            })
+            .and_then(|pair| self.catalog.get(&pair.peer))
+            .map_or(&open.meta, |e| &e.meta);
+        match history.child_locator(parent, child) {
             Some(locator) => {
                 open.children.insert(call.key.clone(), ChildState::Loading);
                 self.workers.load_child(call.key.clone(), locator);
@@ -894,8 +959,15 @@ impl App {
                 let sessions = self
                     .catalog
                     .entries()
-                    .filter(|entry| self.filter.is_none_or(|h| entry.meta.harness == h))
-                    .filter(|entry| parsed.keeps(&self.labels, entry))
+                    .filter(|entry| {
+                        let native = entry.key();
+                        let key = self.row_for(&native);
+                        self.filter.is_none_or(|h| self.pairs.active(key) == h)
+                            && self
+                                .catalog
+                                .get(key)
+                                .is_some_and(|root| parsed.keeps(&self.labels, root))
+                    })
                     .map(|entry| entry.meta.clone())
                     .collect();
                 Arc::new(sessions)
@@ -923,10 +995,22 @@ impl App {
         let mut hits: Vec<PaletteHit> = self
             .catalog
             .entries()
-            .filter(|entry| self.filter.is_none_or(|h| entry.meta.harness == h))
+            .filter(|entry| {
+                let key = entry.key();
+                self.row_for(&key) == &key
+            })
+            .filter(|entry| {
+                self.filter
+                    .is_none_or(|h| self.pairs.active(&entry.key()) == h)
+            })
             .filter(|entry| query.keeps(&self.labels, entry))
             .filter_map(|entry| {
-                let snippet = id_match(entry);
+                let snippet = id_match(entry).or_else(|| {
+                    self.pairs
+                        .pair(&entry.key())
+                        .and_then(|p| self.catalog.get(&p.peer))
+                        .and_then(id_match)
+                });
                 let matches = needle.is_empty()
                     || snippet.is_some()
                     || entry.title.to_lowercase().contains(&needle)
@@ -956,8 +1040,13 @@ impl App {
         let content_hits: Vec<PaletteHit> = hits
             .into_iter()
             .filter_map(|hit| {
-                let entry = self.catalog.find_id(hit.harness, &hit.id)?;
-                if !parsed.keeps(&self.labels, entry) {
+                let native = self.catalog.find_id(hit.harness, &hit.id)?;
+                let entry = self.catalog.get(self.row_for(&native.key()))?;
+                if !parsed.keeps(&self.labels, entry)
+                    || self
+                        .filter
+                        .is_some_and(|h| self.pairs.active(&entry.key()) != h)
+                {
                     return None;
                 }
                 let key = entry.key();
@@ -977,7 +1066,7 @@ impl App {
     pub fn pick_palette(&mut self, index: usize) -> Option<SessionKey> {
         let palette = self.palette.take()?;
         let key = palette.hits.into_iter().nth(index)?.key;
-        if self.filter.is_some_and(|h| h != key.harness) {
+        if self.filter.is_some_and(|h| h != self.pairs.active(&key)) {
             self.filter = None;
         }
         if self.scope == SessionScope::Live {
@@ -1057,11 +1146,16 @@ impl App {
     }
 
     pub(crate) fn check_blocker(&mut self, key: &SessionKey) {
-        let Some(entry) = self.catalog.get(key) else {
-            return;
-        };
-        if let Some(blocker) = self.workers.check_blocker(key.clone(), entry.meta.clone()) {
-            self.blockers.insert(key.clone(), blocker);
+        let keys = std::iter::once(key).chain(self.pairs.pair(key).map(|p| &p.peer));
+        for native in keys {
+            if let Some(entry) = self.catalog.get(native) {
+                if let Some(blocker) = self
+                    .workers
+                    .check_blocker(native.clone(), entry.meta.clone())
+                {
+                    self.blockers.insert(native.clone(), blocker);
+                }
+            }
         }
     }
 
@@ -1071,7 +1165,10 @@ impl App {
         if self.running(key) {
             return Some(Blocker::RunningIn("Meta Harness"));
         }
-        self.blockers.get(key).copied().flatten()
+        self.blockers.get(key).copied().flatten().or_else(|| {
+            let peer = &self.pairs.pair(key)?.peer;
+            self.blockers.get(peer).copied().flatten()
+        })
     }
 
     // ----- settings -----
@@ -1181,6 +1278,14 @@ impl App {
     }
 
     pub fn supports(&self, key: &SessionKey, operation: SessionOperation) -> bool {
+        if self.pairs.pair(key).is_some()
+            && matches!(
+                operation,
+                SessionOperation::Repath | SessionOperation::Duplicate
+            )
+        {
+            return false;
+        }
         self.catalog
             .get(key)
             .is_some_and(|entry| self.history().supports(&entry.meta, operation))

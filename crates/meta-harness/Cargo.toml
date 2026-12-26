@@ -27,7 +27,9 @@ rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "140be4
 chrono = "0.4"
 dirs = "5.0"
 notify = "6"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1.0"
+uuid = { version = "1", features = ["v4"] }
 tempfile = "3.12"
 
 # Semantic search needs a prebuilt ONNX Runtime, which exists only for these
