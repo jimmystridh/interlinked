@@ -41,6 +41,17 @@ fn submit(request: Option<Pairing>) -> Result<()> {
     for _ in 0..100 {
         thread::sleep(Duration::from_millis(100));
         if !path.try_exists()? {
+            if let Some(sent) = &request {
+                let failed = path.with_extension("failed");
+                if fs::read(&failed)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Pairing>(&bytes).ok())
+                    .is_some_and(|pair| pair.digest == sent.digest)
+                {
+                    let _ = fs::remove_file(failed);
+                    bail!("Cannot listen on the Tailscale address. Check the connection and port.");
+                }
+            }
             let store = Store::load(&dir)?;
             ensure!(
                 store
@@ -66,7 +77,13 @@ pub fn pair(terminal: bool, raw: bool) -> Result<()> {
     let url = format!("http://{ip}:{}/#token={token}", super::port());
     if !raw {
         let code = qrcode::QrCode::new(&url)?;
-        println!("T3 Code → Add environment → Scan QR code. Expires in five minutes. Terminal access: {terminal}\n{}",code.render::<qrcode::render::unicode::Dense1x2>().dark_color(qrcode::render::unicode::Dense1x2::Light).light_color(qrcode::render::unicode::Dense1x2::Dark).build());
+        use qrcode::render::unicode::Dense1x2;
+        let qr = code
+            .render::<Dense1x2>()
+            .dark_color(Dense1x2::Light)
+            .light_color(Dense1x2::Dark)
+            .build();
+        println!("T3 Code → Add environment → Scan QR code. Expires in five minutes. Terminal access {terminal}\n{qr}");
     }
     println!("{url}");
     Ok(())
@@ -102,10 +119,11 @@ pub fn serve() -> Result<()> {
         app.poll_blocker(clock);
         if ack {
             if app.remote.address.is_some() || !app.remote.started() {
-                if app.remote.address.is_none() {
-                    bail!("Could not bind Tailscale listener");
+                if app.remote.address.is_some() {
+                    fs::remove_file(&path)?;
+                } else {
+                    fs::rename(&path, path.with_extension("failed"))?;
                 }
-                fs::remove_file(&path)?;
                 ack = false;
             }
         } else if path.is_file() {
@@ -171,7 +189,17 @@ fn request(name: &str, terminal: bool) -> Result<String> {
 
 impl App {
     pub fn prepare_direct(&mut self, name: &str) {
-        self.computers.direct=Some(Card{name:name.into(),message:"Pair T3 Code with this computer so it works while the Mac sleeps. A paired phone can send prompts and approve actions. Terminal access also allows unrestricted shell commands on this computer.".into(),busy:false,qr:None});
+        self.computers.direct = Some(Card {
+            name: name.into(),
+            message: concat!(
+                "Pair T3 Code with this computer so it works while the Mac sleeps. ",
+                "A paired phone can send prompts and approve actions. ",
+                "Terminal access also allows unrestricted shell commands on this computer."
+            )
+            .into(),
+            busy: false,
+            qr: None,
+        });
     }
     pub fn request_direct(&mut self, name: &str, terminal: bool) {
         if self.demo.is_some() {
@@ -200,7 +228,11 @@ impl App {
             match result {
                 Ok(url) => {
                     card.qr = Some(qr(&url));
-                    card.message="In T3 Code, add an environment and scan this code within five minutes. Turn off sharing through the Mac if you see duplicate sessions.".into();
+                    card.message = concat!(
+                        "In T3 Code, add an environment and scan this code within five minutes. ",
+                        "Turn off sharing through the Mac if you see duplicate sessions."
+                    )
+                    .into();
                 }
                 Err(e) => card.message = e,
             }

@@ -162,7 +162,7 @@ fn tailscale_ip() -> Result<Ipv4Addr> {
             }
         }
     }
-    bail!("Connect this Mac to Tailscale, then try again.")
+    bail!("Connect this computer to Tailscale, then try again.")
 }
 
 fn qr(url: &str) -> rune::Pixels {

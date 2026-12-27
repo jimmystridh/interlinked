@@ -22,9 +22,39 @@ pub fn date(ms: i64) -> String {
 }
 
 pub fn descriptor(id: Uuid) -> Value {
-    json!({"environmentId":id.to_string(),"label":if cfg!(target_os="macos") {"Interlinked".to_string()} else { format!("Interlinked · {}", std::env::var("COMPUTERNAME").or_else(|_|std::env::var("HOSTNAME")).unwrap_or_else(|_|std::env::consts::OS.into())) },"serverVersion":env!("CARGO_PKG_VERSION"),
-        "orchestrationProtocolVersion":2,"platform":{"os":if cfg!(windows){"windows"}else if cfg!(target_os="linux"){"linux"}else{"darwin"},"arch":if cfg!(target_arch="aarch64") {"arm64"} else {"x64"}},
-        "capabilities":{"repositoryIdentity":false,"threadStop":true,"threadSnooze":true,"inlineMessageContext":true}})
+    let label = if cfg!(target_os = "macos") {
+        "Interlinked".to_owned()
+    } else {
+        let name = std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .unwrap_or_else(|_| std::env::consts::OS.into());
+        format!("Interlinked · {name}")
+    };
+    let os = if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "linux") {
+        "linux"
+    } else {
+        "darwin"
+    };
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    };
+    json!({
+        "environmentId": id.to_string(),
+        "label": label,
+        "serverVersion": env!("CARGO_PKG_VERSION"),
+        "orchestrationProtocolVersion": 2,
+        "platform": { "os": os, "arch": arch },
+        "capabilities": {
+            "repositoryIdentity": false,
+            "threadStop": true,
+            "threadSnooze": true,
+            "inlineMessageContext": true
+        }
+    })
 }
 
 pub fn auth() -> Value {

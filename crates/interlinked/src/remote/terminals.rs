@@ -190,12 +190,12 @@ pub(super) fn monitor(host: &Arc<Host>) {
                     .keys()
                     .map(|k| k.0.clone())
                     .collect();
-                let Ok(live) = host
+                let Ok(stale) = host
                     .desktop
                     .request(move |app| {
                         Ok(ids
                             .into_iter()
-                            .filter(|id| bridge::lookup(app, id).is_ok())
+                            .filter(|id| bridge::lookup(app, id).is_err())
                             .collect::<HashSet<_>>())
                     })
                     .await
@@ -203,7 +203,7 @@ pub(super) fn monitor(host: &Arc<Host>) {
                     break;
                 };
                 let mut sessions = host.shells.sessions.lock().unwrap();
-                sessions.retain(|(id, _), _| live.contains(id));
+                sessions.retain(|(id, _), _| !stale.contains(id));
                 changed = true;
                 last = tokio::time::Instant::now();
             }
