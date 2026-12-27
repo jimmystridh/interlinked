@@ -235,6 +235,10 @@ fn cleanup_only_removes_clean_managed_checkouts_and_restores_the_branch() {
     assert!(scratch.exists());
     fs::remove_file(scratch).unwrap();
     let tree = Repo::open(root).unwrap();
+    assert_eq!(
+        Path::new(&trees::conventional_checkout(&tree).unwrap()),
+        Path::new(&t.main)
+    );
     let name = "a [1].txt";
     for flag in ["assume-unchanged", "skip-worktree"] {
         tree.git(&["update-index", &format!("--{flag}"), "--", name])

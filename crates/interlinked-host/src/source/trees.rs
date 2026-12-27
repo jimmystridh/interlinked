@@ -35,8 +35,26 @@ pub enum Response {
     Removed,
 }
 
+pub(super) fn conventional_checkout(repo: &Repo) -> Result<String> {
+    let common = repo.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+    let dir = Path::new(common.trim_end_matches(['\r', '\n']));
+    ensure!(
+        dir.is_absolute() && dir.ends_with(".git") && dir.is_dir(),
+        "Upgrade Git to list this checkout"
+    );
+    Ok(dir
+        .parent()
+        .and_then(Path::to_str)
+        .context("Invalid primary checkout")?
+        .to_owned())
+}
+
 fn main_path(repo: &Repo) -> Result<String> {
-    let s = repo.git(&["worktree", "list", "--porcelain", "-z"])?;
+    let result = repo.raw(&["worktree", "list", "--porcelain", "-z"])?;
+    if result.status.code() == Some(129) {
+        return conventional_checkout(repo);
+    }
+    let s = super::checked(result)?;
     let path = s
         .split('\0')
         .next()
