@@ -102,7 +102,7 @@ impl Composer {
 
     pub fn stop(&mut self) {
         if let Some(cancel) = &self.cancel {
-            let _ = cancel.send(true);
+            cancel.send_replace(true);
             self.approvals.clear();
             self.answer_input = TextEdit::default();
             self.status = "Stopping…".into();
@@ -1083,6 +1083,18 @@ mod tests {
         assert_eq!(composer.approvals.front().unwrap().id, 2);
         composer.answer(2, Reply::Decline);
         assert_eq!(second.try_recv(), Ok(Reply::Decline));
+    }
+
+    #[test]
+    fn stop_is_remembered_after_worker_exit_until_completion_is_processed() {
+        let (worker, cancel) = crate::runner::Channel::new(|_| {});
+        let mut composer = super::Composer {
+            cancel: Some(cancel),
+            ..Default::default()
+        };
+        drop(worker);
+        composer.stop();
+        assert!(*composer.cancel.as_ref().unwrap().borrow());
     }
 
     #[test]
