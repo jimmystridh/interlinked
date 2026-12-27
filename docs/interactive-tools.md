@@ -12,7 +12,7 @@ Expand a tool call. A saved MCP Apps resource with a `ui://` URI and the `text/h
 
 For a local tool from an enabled **Managed** server, **Load MCP app…** can also look up the app. Review the server in the confirmation dialog. Loading starts its configured command as your Mac user or connects to its configured HTTP endpoint. Interlinked requests the tool list and reads the UI resource declared by the tool. It never repeats the original tool call. If the server requires authentication, the preview client can use the configured bearer variable. Harness-owned OAuth credentials stay in their respective CLIs.
 
-The preview supports the [MCP Apps initialization and tool data protocol](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx). The view can filter, calculate and redraw locally. The offline host rejects new tool calls, file downloads, external links, and messages back into the Session. Apps that require a live connection or remote assets may render only partially. The iPhone client keeps the original transcript representation.
+The preview supports the [MCP Apps initialization and tool data protocol](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx). The view can filter, calculate and redraw locally. Saved previews reject new tool calls. An app fetched with **Load MCP app…** may ask for another tool on the same managed server while its original Session is selected. Interlinked shows the tool name and arguments for each request. **Allow once** runs that call and returns its result to the app. A call may change data or send information to the server. The app cannot download files, open external links or send messages into the Session. Apps that require a live connection or remote assets may render only partially. The iPhone client keeps the original transcript representation.
 
 ## Discover servers and sign in
 
@@ -20,7 +20,7 @@ Choose **Settings → MCP servers** or type **/mcp**.
 
 - **Managed** shows servers you added to this Mac profile. HTTP servers without a bearer variable offer **Codex sign-in** and/or **Claude /mcp**, according to the Harness selection. Claude opens its interactive MCP picker with the chosen server. Select the server and choose **Authenticate**. Use HTTPS for sign-in outside localhost and omit URL query parameters. Antigravity uses its own credentials.
 - **From CLIs** reads configuration from the computer that owns the open Session. It lists server names, configuration paths and HTTP origins. Discovery never runs a configured command, copies credentials or modifies CLI files. The sources include the active Codex home and project `.codex/config.toml`, Claude’s `.claude.json` and project `.mcp.json`, and Antigravity’s `mcp_config.json`. Select **From CLIs** again to refresh.
-- **Sign in** on a local HTTP entry uses the CLI’s own `mcp login` command in the selected project and profile. Review the server address before authorizing in your browser. CLI sign-ins are independent. If the selected Session lives on Windows or Linux, sign in through that computer’s terminal. Use **Sign in** only for servers that support OAuth.
+- **Sign in** on a local HTTP entry uses the CLI’s own `mcp login` command in the selected project and profile. Review the server address before authorizing in your browser. CLI sign-ins are independent. On Windows and Linux, **Sign in** launches the remote provider CLI in the Mac terminal drawer. Follow its sign-in instructions on the host. **Remote** can copy a global managed server into that Session’s project, enable or disable it and remove it. Only configuration is copied. Environment variable names resolve on the destination. Review arguments and URLs before copying. Use **Sign in** only for servers that support OAuth.
 
 ## Manage project skills
 
@@ -34,6 +34,6 @@ From `crates/interlinked` on macOS, run the offscreen WebKit test. It checks scr
 
 ```sh
 probe=$(mktemp -d)
-clang -mmacosx-version-min=13.0 -fobjc-arc -fblocks -framework AppKit -framework WebKit tests/preview.m -o "$probe/check"
+clang -mmacosx-version-min=13.0 -fobjc-arc -fblocks -framework AppKit -framework WebKit -framework PDFKit tests/preview.m -o "$probe/check"
 "$probe/check"
 ```

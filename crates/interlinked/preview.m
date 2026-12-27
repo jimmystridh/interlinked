@@ -2,8 +2,10 @@
 #import <WebKit/WebKit.h>
 
 // The document is controlled by Interlinked. Its only untrusted content lives
-// in a sandboxed srcdoc frame, with no script message handler into the app.
-@interface InterlinkedPreview : NSObject <WKNavigationDelegate, WKUIDelegate, NSWindowDelegate>
+// in a sandboxed srcdoc frame. Only a managed app gets a main-frame tool bridge.
+@interface InterlinkedPreview : NSObject <WKNavigationDelegate, WKUIDelegate, NSWindowDelegate, WKScriptMessageHandlerWithReply>
+@property(nonatomic) uint64_t token;
+@property(nonatomic,copy) void (^pending)(id,NSString *);
 @property(nonatomic,strong) NSWindow *window;
 @property(nonatomic,strong) WKWebView *view;
 @property(nonatomic) BOOL loaded;
@@ -12,7 +14,15 @@
 
 static NSMutableSet<InterlinkedPreview *> *previews;
 
+extern void interlinked_browser_event(uint64_t,const char *,NSString *);
 @implementation InterlinkedPreview
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message replyHandler:(void (^)(id, NSString *))reply {
+    if(!message.frameInfo.mainFrame || !self.token || self.pending || ![message.body isKindOfClass:NSString.class] || [message.body length]>32768){
+        reply(nil,@"Unavailable");return;
+    }
+    self.pending=reply;
+    interlinked_browser_event(self.token,"mcp-tool",message.body);
+}
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action
         decisionHandler:(void (^)(WKNavigationActionPolicy))handler {
     NSString *url = action.request.URL.absoluteString;
@@ -37,6 +47,12 @@ static NSMutableSet<InterlinkedPreview *> *previews;
     decisionHandler(WKPermissionDecisionDeny);
 }
 - (void)windowWillClose:(NSNotification *)notification {
+    if(self.token){
+        interlinked_browser_event(self.token,"mcp-close",@"");
+        [self.view.configuration.userContentController removeScriptMessageHandlerForName:@"ilTool" contentWorld:WKContentWorld.pageWorld];
+        if(self.pending)self.pending(nil,@"Closed");
+        self.pending=nil;
+    }
     [self.view stopLoading];
     self.view.navigationDelegate = nil;
     self.view.UIDelegate = nil;
@@ -64,20 +80,46 @@ static NSMutableSet<InterlinkedPreview *> *previews;
 }
 @end
 
-void interlinked_preview(const char *html, bool app) {
+void interlinked_app_result(uint64_t token,const char *result){
+    NSString *data=result ? @(result) : nil;
+    dispatch_async(dispatch_get_main_queue(),^{
+        for(InterlinkedPreview *preview in previews) {
+            if(preview.token!=token||!preview.pending) continue;
+            preview.pending(data,data ? nil : @"Declined");
+            preview.pending=nil;break;
+        }
+    });
+}
+bool interlinked_tool_confirm(const char *server,const char *tool,const char *args){
+    if (!NSThread.isMainThread) return false;
+    NSAlert *alert=[NSAlert new];
+    alert.messageText=@"Run an MCP tool?";
+    alert.informativeText=[NSString stringWithFormat:@"Server: %@\nTool: %@\nReview the arguments. The tool may change data or send information to the server.",@(server),@(tool)];
+    NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(0,0,410,180)];
+    NSTextView *text=[[NSTextView alloc] initWithFrame:scroll.bounds];
+    text.string=@(args);text.editable=NO;text.font=[NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
+    scroll.documentView=text;scroll.hasVerticalScroller=YES;alert.accessoryView=scroll;
+    [alert addButtonWithTitle:@"Cancel"];[alert addButtonWithTitle:@"Allow once"];
+    return [alert runModal]==NSAlertSecondButtonReturn;
+}
+void interlinked_preview(const char *html, bool app,uint64_t token) {
     NSString *page = @(html);
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!previews) previews = [NSMutableSet new];
-        if (previews.count >= 8) { NSBeep(); return; }
+        if (previews.count >= 8) { if(token)interlinked_browser_event(token,"mcp-close",@"");NSBeep(); return; }
         InterlinkedPreview *preview = [InterlinkedPreview new];
         [previews addObject:preview];
+        if(token){
+            preview.token=token;
+            [preview.view.configuration.userContentController addScriptMessageHandlerWithReply:preview contentWorld:WKContentWorld.pageWorld name:@"ilTool"];
+        }
         NSWindow *window = [[NSWindow alloc] initWithContentRect:preview.view.frame
             styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable)
             backing:NSBackingStoreBuffered defer:NO];
         preview.window = window;
         window.releasedWhenClosed = NO;
         window.minSize = NSMakeSize(360,270);
-        window.title = app ? @"MCP app · Offline preview" : @"Visual reply · Offline preview";
+        window.title = token ? @"MCP app · Confirm each call" : app ? @"MCP app · Offline preview" : @"Visual reply · Offline preview";
         window.contentView = preview.view;
         window.delegate = preview;
         [window center];

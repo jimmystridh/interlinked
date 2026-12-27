@@ -15,34 +15,46 @@ pub(super) struct Preview {
 }
 
 impl Preview {
-    fn page(&self, dark: bool) -> String {
+    fn page(&self, dark: bool, connected: bool) -> String {
         let data = json!({"html":self.html,"app":self.app,"theme":if dark{"dark"}else{"light"}});
         // Only base64 enters the trusted document. Raw HTML is assigned via
         // srcdoc after the sandbox and permissions are in place.
-        include_str!("preview.html").replace("__PAYLOAD__", &STANDARD.encode(data.to_string()))
+        include_str!("preview.html")
+            .replace(
+                "__TOOLS__",
+                if connected && self.app.is_some() {
+                    "window.webkit?.messageHandlers?.ilTool"
+                } else {
+                    "null"
+                },
+            )
+            .replace("__PAYLOAD__", &STANDARD.encode(data.to_string()))
     }
 
     pub(super) fn show(&self, s: &mut App, dark: bool) {
+        self.display(s, dark, 0);
+    }
+    pub(super) fn display(&self, s: &mut App, dark: bool, token: u64) {
         if s.demo.is_some() {
             s.toast("Interactive previews are disabled in the demo", None, false);
             return;
         }
-        let page = self.page(dark);
+        let page = self.page(dark, token != 0);
         #[cfg(target_os = "macos")]
         {
             extern "C" {
-                fn interlinked_preview(html: *const std::ffi::c_char, app: bool);
+                fn interlinked_preview(html: *const std::ffi::c_char, app: bool, token: u64);
             }
             if let Ok(doc) = std::ffi::CString::new(page) {
                 // AppKit copies the document before scheduling its new window.
                 unsafe {
-                    interlinked_preview(doc.as_ptr(), self.app.is_some());
+                    interlinked_preview(doc.as_ptr(), self.app.is_some(), token);
                 }
             }
         }
         #[cfg(not(target_os = "macos"))]
         {
-            drop(page);
+            drop((page, token));
             s.toast("Interactive previews require macOS", None, false);
         }
     }
@@ -205,7 +217,7 @@ mod tests {
             html: html.into(),
             app: None,
         }
-        .page(false);
+        .page(false, false);
         assert!(!page.contains("stolen"));
         assert!(page.contains("connect-src 'none'") && page.contains("form-action 'none'"));
         assert!(page.contains("\"sandbox\", \"allow-scripts\""));

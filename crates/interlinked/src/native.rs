@@ -445,6 +445,10 @@ impl App {
             self.stop_voice(false);
             return;
         }
+        if kind.starts_with("mcp-") {
+            crate::visual::resource::app_event(self, token, &kind, &value);
+            return;
+        }
         if kind.starts_with("browser-") {
             self.browser_native(token, &kind, &value);
             return;

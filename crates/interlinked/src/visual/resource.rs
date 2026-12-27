@@ -1,4 +1,4 @@
-//! A read-only MCP Apps client. A transcript can identify a tool, but can
+//! An MCP Apps client with per-call confirmation. A transcript can identify a tool, but can
 //! never supply the executable, URL, headers, or UI resource to fetch.
 use std::io::{BufRead, Read};
 use std::path::Path;
@@ -32,7 +32,7 @@ enum Step {
         tool: String,
         invocation: Value,
     },
-    Show(Preview),
+    Show(Preview, Server, String),
 }
 
 fn launch(
@@ -95,19 +95,150 @@ impl Event {
                 if confirm(&server) {
                     s.toast("Loading app…", None, false);
                     launch(s, self.key, self.dark, move || {
-                        let html = fetch(server, &cwd, &tool)?;
-                        Ok(Step::Show(Preview {
-                            html,
-                            app: Some(invocation),
-                        }))
+                        let html = fetch(server.clone(), &cwd, &tool)?;
+                        Ok(Step::Show(
+                            Preview {
+                                html,
+                                app: Some(invocation),
+                            },
+                            server,
+                            cwd,
+                        ))
                     });
                 }
             }
-            Ok(Step::Show(preview)) => preview.show(s, self.dark),
+            Ok(Step::Show(preview, server, cwd)) => {
+                let token = crate::native::id();
+                s.live_apps.insert(
+                    token,
+                    Binding {
+                        key: self.key,
+                        server,
+                        cwd,
+                    },
+                );
+                preview.display(s, self.dark, token);
+            }
             Err(error) => s.toast("App unavailable", Some(error), true),
         }
         true
     }
+}
+
+#[derive(Clone)]
+pub struct Binding {
+    key: SessionKey,
+    server: Server,
+    cwd: String,
+}
+fn answer(token: u64, result: Option<Value>) {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn interlinked_app_result(token: u64, result: *const std::ffi::c_char);
+        }
+        let reply = result.and_then(|v| std::ffi::CString::new(v.to_string()).ok());
+        unsafe {
+            interlinked_app_result(
+                token,
+                reply.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+            );
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    drop((token, result));
+}
+fn approve(server: &str, tool: &str, params: &Value) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{c_char, CString};
+        extern "C" {
+            fn interlinked_tool_confirm(
+                server: *const c_char,
+                tool: *const c_char,
+                args: *const c_char,
+            ) -> bool;
+        }
+        let (Ok(s), Ok(t), Ok(a)) = (
+            CString::new(server),
+            CString::new(tool),
+            CString::new(format!("{params:#}")),
+        ) else {
+            return false;
+        };
+        unsafe { interlinked_tool_confirm(s.as_ptr(), t.as_ptr(), a.as_ptr()) }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (server, tool, params);
+        false
+    }
+}
+pub fn app_event(app: &mut App, token: u64, kind: &str, value: &str) {
+    if kind == "mcp-close" {
+        app.live_apps.remove(&token);
+        return;
+    }
+    let check = || -> Option<(Binding, String, Value)> {
+        let binding = app.live_apps.get(&token)?;
+        if app.demo.is_some() || app.selected.as_ref() != Some(&binding.key) || value.len() > 32768
+        {
+            return None;
+        }
+        let params: Value = serde_json::from_str(value).ok()?;
+        let tool = params["name"].as_str()?;
+        let args = params.get("arguments").cloned().unwrap_or(json!({}));
+        if tool.is_empty()
+            || tool.len() > 160
+            || !tool
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+            || !args.is_object()
+            || !approve(&binding.server.name, tool, &args)
+        {
+            return None;
+        }
+        Some((binding.clone(), tool.into(), args))
+    };
+    let Some((binding, tool, args)) = check() else {
+        answer(token, None);
+        return;
+    };
+    let settings = app.settings.clone();
+    std::thread::spawn(move || {
+        let run = || -> Result<Value> {
+            ensure!(
+                interlinked_host::mcp::read(&settings)?.contains(&binding.server),
+                "Server changed"
+            );
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(async {
+                    let mut client = Client::new(binding.server, &binding.cwd)?;
+                    tokio::time::timeout(WAIT, async {
+                        client.init().await?;
+                        let list = client.request("tools/list", Some(2), json!({})).await?;
+                        ensure!(listed_for_app(&list, &tool), "Tool is unavailable to apps");
+                        client
+                            .request("tools/call", Some(3), json!({"name":tool,"arguments":args}))
+                            .await
+                    })
+                    .await?
+                })
+        };
+        answer(token, run().ok());
+    });
+}
+fn listed_for_app(list: &Value, name: &str) -> bool {
+    list["tools"].as_array().into_iter().flatten().any(|entry| {
+        let visibility = &entry["_meta"]["ui"]["visibility"];
+        entry["name"] == name
+            && (visibility.is_null()
+                || visibility
+                    .as_array()
+                    .is_some_and(|values| values.iter().any(|v| v == "app")))
+    })
 }
 
 fn identity(name: &str) -> Option<(&str, &str)> {
@@ -324,7 +455,7 @@ impl Client {
         Ok(response["result"].clone())
     }
 
-    async fn read(&mut self, tool: &str) -> Result<String> {
+    async fn init(&mut self) -> Result<()> {
         self.request("initialize",Some(1),json!({
             "protocolVersion":"2025-06-18",
             "capabilities":{"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}}},
@@ -332,6 +463,10 @@ impl Client {
         })).await?;
         self.request("notifications/initialized", None, json!({}))
             .await?;
+        Ok(())
+    }
+    async fn read(&mut self, tool: &str) -> Result<String> {
+        self.init().await?;
         let mut params = json!({});
         for id in 2..10 {
             let page = self.request("tools/list", Some(id), params).await?;
@@ -379,6 +514,13 @@ fn fetch(server: Server, cwd: &str, tool: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tools_hidden_from_apps_remain_unavailable() {
+        let list = json!({"tools":[{"name":"agent","_meta":{"ui":{"visibility":["model"]}}},{"name":"app","_meta":{"ui":{"visibility":["app"]}}}]});
+        assert!(!listed_for_app(&list, "agent"));
+        assert!(!listed_for_app(&list, "missing"));
+        assert!(listed_for_app(&list, "app"));
+    }
     #[test]
     fn known_tool_names_are_resolved_without_executing_them() {
         assert_eq!(

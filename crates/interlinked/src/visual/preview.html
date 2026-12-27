@@ -19,6 +19,7 @@ function send(message) {
   frame.contentWindow.postMessage({jsonrpc: "2.0", ...message}, "*");
 }
 if (payload.app) {
+  const tools=__TOOLS__;
   let initialized = false;
   addEventListener("message", event => {
     const m = event.data;
@@ -32,7 +33,12 @@ if (payload.app) {
     if (m.method === "ui/initialize") {
       initialized = true;
       send({id:m.id,result:{protocolVersion:"2026-01-26",hostInfo:{name:"Interlinked",version:"0.1.0"},
-        hostCapabilities:{sandbox:{csp:{}}},hostContext:context}});
+        hostCapabilities:{sandbox:{csp:{}},...(tools ? {serverTools:{}} : {})},hostContext:context}});
+    } else if (m.method === "tools/call" && initialized && tools) {
+      tools.postMessage(JSON.stringify(m.params)).then(
+        reply => send({id:m.id,result:JSON.parse(reply)}),
+        () => send({id:m.id,error:{code:-32000,message:"Tool unavailable or declined."}})
+      );
     } else if (m.method === "ping") {
       send({id:m.id,result:{}});
     } else {
