@@ -55,10 +55,19 @@ struct Checkpoint {
     restore: Changes,
 }
 
+struct HeldLock(File);
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        // A concurrent fork can keep a descriptor alive past the end of a preview.
+        let _ = self.0.unlock();
+    }
+}
+
 struct Worktree {
     root: PathBuf,
     storage: PathBuf,
-    _lock: File,
+    _lock: HeldLock,
 }
 
 pub(crate) struct Recording {
@@ -235,7 +244,7 @@ impl Worktree {
         Ok(Self {
             root,
             storage,
-            _lock: lock,
+            _lock: HeldLock(lock),
         })
     }
 
@@ -573,7 +582,7 @@ impl Worktree {
 pub fn execute(history: &AgentHistory, req: Request) -> Result<Preview> {
     let meta = crate::transfer::resolve(history, &req.key, &req.cwd)?;
     ensure!(history.blocker(&meta).is_none(), IN_USE);
-    let _guard = history.lock_turn(&meta)?;
+    let _guard = HeldLock(history.lock_turn(&meta)?);
     let tree = Worktree::open(history.data_dir(), Path::new(&req.cwd), true)?;
     ensure!(!tree.records()?.is_empty(), UNAVAILABLE);
     for other in history.list_sessions(None) {
@@ -731,7 +740,11 @@ mod tests {
         }
         assert!(Worktree::open(dir.path(), &tree.root, false).is_err());
         let root = tree.root.clone();
+        #[cfg(unix)]
+        let _inherited = tree._lock.0.try_clone().unwrap();
         drop(tree);
+        let preview = Worktree::open(dir.path(), &root, true).unwrap();
+        drop(preview);
         let _turn = Worktree::open(dir.path(), &root, false).unwrap();
         assert!(Worktree::open(dir.path(), &root, true).is_err());
     }
