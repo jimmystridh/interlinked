@@ -9,6 +9,29 @@ use crate::state::App;
 use crate::workers::Message;
 use crate::workspace::{Kind, Panel, Relation};
 
+pub(crate) fn fetch(
+    history: &agent_history_lib::AgentHistory,
+    host: Option<&crate::computers::Route>,
+    req: rewind::Request,
+) -> Result<Preview> {
+    let restoring = req.confirm.is_some();
+    let preview = if let Some(route) = host {
+        let Event::Rewind(reply) =
+            crate::computers::ssh::fetch(&route.host.destination, Request::Rewind(req))?
+        else {
+            bail!("Update interlinked-host for file restore.");
+        };
+        reply
+    } else {
+        rewind::execute(history, req)?
+    };
+    ensure!(
+        preview.backup.is_some() == restoring,
+        "Unexpected checkpoint response"
+    );
+    Ok(preview)
+}
+
 pub struct Editor {
     id: Uuid,
     turn: String,
@@ -119,29 +142,7 @@ impl App {
         let out = self.workers.outbox();
         let id = edit.id;
         std::thread::spawn(move || {
-            let fetch = || -> Result<Preview> {
-                if let Some(route) = host {
-                    let Event::Rewind(reply) = crate::computers::ssh::fetch(
-                        &route.host.destination,
-                        Request::Rewind(req),
-                    )?
-                    else {
-                        bail!("Update interlinked-host for file restore.");
-                    };
-                    Ok(reply)
-                } else {
-                    rewind::execute(&history, req)
-                }
-            };
-            let result = fetch()
-                .and_then(|p| {
-                    ensure!(
-                        p.backup.is_some() == restoring,
-                        "Unexpected checkpoint response"
-                    );
-                    Ok(p)
-                })
-                .map_err(|e| e.to_string());
+            let result = fetch(&history, host.as_ref(), req).map_err(|e| e.to_string());
             out.send(Message::Rewind(id, restoring, result));
         });
         Ok(())

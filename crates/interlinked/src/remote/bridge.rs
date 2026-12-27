@@ -68,6 +68,8 @@ pub(super) struct Row {
     pub mode: Mode,
     pub snooze: Option<i64>,
     pub visited: Option<i64>,
+    pub opened: Option<i64>,
+    pub notice: Option<super::controls::Notice>,
     pub running: bool,
     pub external: Option<agent_history_lib::Activity>,
     pub run: Option<String>,
@@ -177,7 +179,9 @@ pub(super) fn row(app: &App, entry: &Entry) -> Row {
         held: composer.is_none_or(|c| c.paused),
         uploads: Vec::new(),
         group: computer_group(app, entry),
-        visited: app.remote.visits.get(&id).copied(),
+        notice: app.remote.controls.notice(&id),
+        visited: record.and_then(|r| r.reading.as_ref()?.visited),
+        opened: record.and_then(|r| r.reading.as_ref()?.opened()),
         id,
         entry: entry.clone(),
         choice,
@@ -188,7 +192,7 @@ pub(super) fn row(app: &App, entry: &Entry) -> Row {
         started,
         snooze: app.snoozes.until(&key),
         error: composer.and_then(|c| c.error.clone()),
-        pending,
+        pending: pending.or_else(|| app.remote.controls.question(&thread_id(app, &key))),
     }
 }
 
@@ -249,6 +253,7 @@ pub(super) enum Read {
     Diff { from: usize, to: usize },
     Family,
     Seed,
+    Reader(Option<String>),
 }
 
 impl Desktop {
@@ -262,7 +267,9 @@ impl Desktop {
                     app.models.errors.contains_key(&h),
                 )
             });
-            Ok(wire::config(env, providers))
+            let mut config = wire::config(env, providers);
+            config["settings"]["enablePreviewTunnel"] = Value::Bool(app.remote.terminal);
+            Ok(config)
         })
         .await
     }
@@ -578,6 +585,7 @@ impl Desktop {
                         info.queue.clear();
                         info.uploads.clear();
                         info.pending = None;
+                        info.notice = None;
                         info.error = None;
                         info.external = None;
                         preview = None;
@@ -599,6 +607,7 @@ impl Desktop {
                     .detail(parent_call.as_deref(), call)
             };
             match read {
+                Read::Reader(anchor) => Ok(super::reader::document(&info, &transcript, anchor)),
                 Read::Page(cursor) => {
                     wire::thread(run, info, &transcript, preview.as_ref(), cursor)
                 }
@@ -1109,11 +1118,21 @@ pub(super) fn execute(app: &mut App, cmd: &Value, launch: bool, hash: [u8; 32]) 
     let key = if kind == "thread.create" {
         if let Some(message) = first {
             text(message)?;
+            ensure!(
+                !super::controls::is_control(message["text"].as_str().unwrap_or_default()),
+                "Send phone actions in an existing session."
+            );
         }
         create(app, &id, cmd)?
     } else {
         lookup(app, &id)?
     };
+    if !launch && super::controls::dispatch(app, &key, &id, kind, cmd)? {
+        app.remote
+            .commands
+            .remember(command.to_owned(), hash, id.clone());
+        return Ok(id);
+    }
     app.ensure_composer(&key);
     ensure!(app.composers.contains_key(&key), "Session unavailable");
     match kind {
@@ -1185,10 +1204,15 @@ pub(super) fn execute(app: &mut App, cmd: &Value, launch: bool, hash: [u8; 32]) 
             if cmd["runtimeMode"] == wire::mode(app.composers[&key].record.mode) => {}
         "thread.interaction-mode.set" if cmd["interactionMode"] == "default" => {}
         "thread.visit" => {
-            app.remote.visits.insert(id.clone(), app.now_ms());
+            let at = cmd["visitedAt"]
+                .as_str()
+                .map(DateTime::parse_from_rfc3339)
+                .transpose()?
+                .map_or_else(|| app.now_ms(), |date| date.timestamp_millis());
+            super::reader::visit(app, &key, at, cmd["opened"] == true);
         }
         "thread.mark-unread" => {
-            app.remote.visits.remove(&id);
+            super::reader::unread(app, &key);
         }
         _ => bail!("This action is unavailable over T3 Remote. Use the Mac."),
     }

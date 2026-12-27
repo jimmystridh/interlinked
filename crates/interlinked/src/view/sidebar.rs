@@ -539,6 +539,20 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         sidebar = sidebar.footer(labels_section);
     }
     if !archive {
+        if let Some(key) = crate::remote::reader::from_phone(s) {
+            if let Some(entry) = s.catalog.get(&key) {
+                sidebar = sidebar.header(
+                    SidebarRow::new(format!("From phone · {}", entry.title))
+                        .icon(&icons::MONITOR)
+                        .height(30.)
+                        .on_select(move |s: &mut App, tx: &mut Tx| {
+                            crate::remote::reader::resume(s, &key, tx)
+                        })
+                        .build(k)
+                        .key("continue-phone"),
+                );
+            }
+        }
         let showing = s.snoozes.showing;
         sidebar = sidebar.footer(
             SidebarRow::new(if showing {
@@ -678,6 +692,8 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
                     .map_or_else(|| c.status.clone(), |a| a.prompt.notice().into())
             } else if let Some((native, owner)) = owner {
                 owner.label(native.harness)
+            } else if crate::remote::reader::unseen(s, key, entry.activity_ms) {
+                format!("Unread · {subtitle}")
             } else {
                 subtitle
             };

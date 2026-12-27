@@ -41,7 +41,7 @@ pub fn view(s: &App, k: &'static Kit, second: bool) -> El {
             .child(Spinner::new().build(k));
     }
     let rows = open.blocks.len() + usize::from(super::composer::pending(s, open).is_some());
-    col()
+    let viewport = col()
         .key(format!("transcript-scroll/{}", open.key.row_key()))
         .w_full()
         .grow(1.0)
@@ -68,7 +68,8 @@ pub fn view(s: &App, k: &'static Kit, second: bool) -> El {
                     },
                     move |s: &App, i| block_row(s, i, k, second),
                 ),
-        )
+        );
+    open.reading.track(viewport, &open.key)
 }
 
 fn empty(k: &Kit, message: &str) -> El {
@@ -120,7 +121,7 @@ fn block_row(s: &App, i: usize, k: &'static Kit, second: bool) -> El {
         child_version,
         (open.toggled.len(), open.detail_revision),
     );
-    memo(block.key.clone(), version, || {
+    let content = memo(block.key.clone(), version, || {
         let ctx = Ctx {
             app: s,
             open,
@@ -231,7 +232,8 @@ fn block_row(s: &App, i: usize, k: &'static Kit, second: bool) -> El {
                 Transition::opacity().combined(Transition::offset(0.0, 6.0)),
                 Transition::identity(),
             ))
-    })
+    });
+    open.reading.observe(content, &open.key, &block.key)
 }
 
 fn child_version(open: &OpenSession, transcript: &Transcript, block: &Block) -> u8 {

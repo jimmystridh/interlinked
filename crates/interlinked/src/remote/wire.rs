@@ -138,7 +138,7 @@ impl Pending {
             return json!({"type":"user_input_request","requestId":self.id,"questions":[{"id":self.prompt.question_id(),
                 "header":if self.title.trim().is_empty() {"Question"} else {self.title.trim()},
                 "question":if self.detail.trim().is_empty() {"Enter an answer"} else {self.detail.trim()},
-                "options":options,"allowCustomAnswer":true,"required":true}]});
+                "options":options,"allowCustomAnswer":!self.id.starts_with("rewind-"),"required":true}]});
         }
         let mut options = vec![
             json!({"decision":"accept","label":"Allow once"}),
@@ -188,7 +188,7 @@ impl Row {
             "branch":self.branch,"worktreePath":self.root.as_ref().map(|_|path),"activeProviderThreadId":null,"forkedFrom":null,
             "lineage":{"rootThreadId":self.parent.as_ref().unwrap_or(&self.id),"parentThreadId":self.parent,"relationshipToParent":self.parent.as_ref().map(|_|"subagent")},
             "createdAt":created,"updatedAt":updated,"archivedAt":self.entry.meta.archived.then_some(&updated),"deletedAt":null,"settledAt":null,
-            "settledOverride":null,"snoozedUntil":self.snooze.map(date),"lastVisitedAt":self.visited.map(date)})
+            "settledOverride":null,"snoozedUntil":self.snooze.map(date),"lastVisitedAt":self.visited.map(date),"opens":self.opened.map(|at|json!({"openedAt":at,"score":1,"picks":[]}))})
     }
 
     fn shell(&self) -> Value {
@@ -413,6 +413,25 @@ fn history<'a>(
             live: false,
             review: None,
         });
+    }
+    if let Some(notice) = &info.notice {
+        for (id, role, body) in [
+            (notice.message.clone(), Role::User, notice.prompt.clone()),
+            (
+                format!("control-{}", notice.message),
+                Role::Assistant,
+                notice.reply.clone(),
+            ),
+        ] {
+            rows.push(HistoryRow {
+                id,
+                role,
+                content: Content::Text(body),
+                at: notice.at,
+                live: false,
+                review: None,
+            });
+        }
     }
     rows
 }

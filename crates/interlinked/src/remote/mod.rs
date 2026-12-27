@@ -2,13 +2,16 @@
 mod attachments;
 pub(crate) use attachments::Upload;
 mod bridge;
+mod controls;
 pub(crate) mod direct;
 pub mod external;
 mod protocol;
+pub(crate) mod reader;
 mod review;
 mod server;
 mod source;
 mod terminals;
+mod tunnel;
 mod wire;
 
 use anyhow::{bail, Context, Result};
@@ -100,7 +103,9 @@ pub struct Remote {
     _stop: Option<oneshot::Sender<()>>,
     commands: bridge::Commands,
     archive: Option<(std::time::Instant, Vec<crate::catalog::Entry>)>,
-    visits: std::collections::HashMap<String, i64>,
+    controls: controls::Controls,
+    previews: tunnel::Forwards,
+    readers: reader::Readers,
 }
 
 pub struct Event {
@@ -132,13 +137,23 @@ impl Desktop {
         &self,
         work: impl FnOnce(&mut App) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        self.run_request(false, work).await
+    }
+
+    async fn run_request<T: Send + 'static>(
+        &self,
+        redraw: bool,
+        work: impl FnOnce(&mut App) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let (send, receive) = oneshot::channel();
         self.post(move |app| {
             if send.is_closed() {
                 return false;
             }
-            let _ = send.send(work(app));
-            false
+            let result = work(app);
+            let changed = redraw && result.is_ok();
+            let _ = send.send(result);
+            changed
         });
         tokio::time::timeout(std::time::Duration::from_secs(10), receive).await??
     }

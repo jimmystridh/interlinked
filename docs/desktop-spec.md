@@ -388,13 +388,21 @@ runs. New Sessions use Supervised mode. A phone cannot raise permissions.
 Use the Mac for secret answers and for changing permission modes. Mobile
 messages and attachments use the Mac's persistent queue. Upload and preview
 URLs grant temporary access to one attachment. The phone can archive idle
-Sessions and restore them while the Mac stays on the live list. Mobile access
-pauses while the Mac shows the archive.
+Sessions and restore them independently of the desktop view. The catalog
+worker keeps the live list current while the Mac displays Archived.
+
+The paired app shares visits and unread status. The [phone reading
+link](../README.md#continue-on-another-device) and the desktop save a
+transcript block key per Session. **From phone** resumes the most recent
+phone visit visible in the sidebar. Terminal access also enables localhost
+previews. T3 opens these with a short-lived media ticket. For a shared
+computer the preview uses an SSH connection to that computer’s loopback.
 
 The phone requests command output, recorded patches and Child Sessions by
 item or Session ID. The SSH helper resolves each against the original Session.
-Review presents recorded edits and cannot revert the workspace. Unsupported
-RPCs return an error.
+Review presents recorded edits. With Files and Git enabled, send `!rewind`
+to review a checkpoint and explicitly confirm a restore. Unsupported RPCs
+return an error.
 
 Direct Windows and Linux hosts use the [standalone service](direct-hosts.md).
 They accept a pairing request initiated locally or over the configured SSH

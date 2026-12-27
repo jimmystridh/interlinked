@@ -40,4 +40,6 @@ Each environment reads its own native session files. A Mac SSH connection and a 
 
 For the Mac environment use **Settings → T3 Remote → Allow phone terminal**. This also covers computers shared through the Mac. Reconnect in T3 to refresh permissions. Changing the setting ends existing phone shells. The terminal runs in the selected session's directory, independent of the harness sandbox. Windows uses PowerShell. Up to 16 phone terminals keep 512 KiB of in-memory scrollback each while the host runs. A phone WebSocket reconnect keeps them alive. Closing the terminal, losing its SSH session, unsharing the host, or restarting the host service ends the shell. Desktop terminal tabs are separate.
 
+[Phone actions](../README.md#continue-on-another-device) work in the paired environment. With terminal access, `!preview 3000` opens that host’s localhost port 3000. With Files and Git, `!rewind` reviews eligible checkpoint files before you confirm. Read status and saved positions belong to the paired environment. Use the Mac environment on your phone to continue where you left off on the Mac.
+
 To remove the service, revoke pairing first. On Linux, run `systemctl --user disable --now interlinked.service` and remove the user unit. On Windows, run `Stop-ScheduledTask -TaskName Interlinked-T3` followed by `Unregister-ScheduledTask -TaskName Interlinked-T3`.

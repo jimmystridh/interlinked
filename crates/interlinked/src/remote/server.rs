@@ -44,6 +44,7 @@ struct Credentials {
     store: Store,
     pairing: Option<([u8; 32], i64)>,
     tickets: Vec<([u8; 32], i64)>,
+    media: Vec<([u8; 32], i64)>,
 }
 
 pub(super) struct Host {
@@ -54,7 +55,8 @@ pub(super) struct Host {
     pub terminal: bool,
     pub environment: Uuid,
     pub files: super::attachments::Files,
-    addr: SocketAddr,
+    pub(super) addr: SocketAddr,
+    pub(super) tunnels: Arc<tokio::sync::Semaphore>,
     credentials: Mutex<Credentials>,
 }
 
@@ -92,10 +94,12 @@ pub(super) async fn serve(
         ),
         environment: store.environment,
         addr,
+        tunnels: Arc::new(tokio::sync::Semaphore::new(32)),
         credentials: Mutex::new(Credentials {
             store,
             pairing,
             tickets: vec![],
+            media: vec![],
         }),
     });
     if host.terminal {
@@ -107,6 +111,12 @@ pub(super) async fn serve(
         .route("/api/auth/session", get(session))
         .route("/api/auth/websocket-ticket", post(ticket))
         .route("/api/auth/websocket-ticket/rpc", post(ticket))
+        .route("/api/auth/websocket-ticket/media", post(media_ticket))
+        .route("/api/preview/tunnel", get(super::tunnel::upgrade))
+        .route("/read", get(super::reader::page))
+        .route("/api/read", post(super::reader::open))
+        .route("/api/read/page", post(super::reader::more))
+        .route("/api/read/position", post(super::reader::position))
         .route("/api/orchestration/shell", get(shell))
         .route("/api/orchestration/threads/{id}", get(thread))
         .route("/api/orchestration/threads/{id}/bounded", get(thread))
@@ -290,18 +300,46 @@ async fn session(State(host): State<Arc<Host>>, headers: HeaderMap) -> Json<Valu
     })
 }
 
+impl Host {
+    pub(super) async fn valid_media(&self, ticket: &str) -> bool {
+        let auth = self.credentials.lock().await;
+        let key = digest(ticket);
+        auth.store
+            .grant
+            .as_ref()
+            .is_some_and(|g| g.expires > now() && g.terminal)
+            && auth
+                .media
+                .iter()
+                .any(|(hash, expires)| *expires > now() && *hash == key)
+    }
+}
+
+async fn media_ticket(State(host): State<Arc<Host>>, headers: HeaderMap) -> Response {
+    issue_ticket(&host, &headers, true).await
+}
+
 async fn ticket(State(host): State<Arc<Host>>, headers: HeaderMap) -> Response {
+    issue_ticket(&host, &headers, false).await
+}
+
+async fn issue_ticket(host: &Host, headers: &HeaderMap, media: bool) -> Response {
     let mut auth = host.credentials.lock().await;
-    if auth.authorize(&headers).is_none() {
+    if auth.authorize(headers).is_none() || (media && !host.terminal) {
         return denied();
     }
     let token = secret();
-    let until = now() + 30;
-    auth.tickets.retain(|(_, expires)| *expires > now());
-    if auth.tickets.len() >= 16 {
-        auth.tickets.remove(0);
+    let until = now() + if media { 300 } else { 30 };
+    let tickets = if media {
+        &mut auth.media
+    } else {
+        &mut auth.tickets
+    };
+    tickets.retain(|(_, expires)| *expires > now());
+    if tickets.len() >= 16 {
+        tickets.remove(0);
     }
-    auth.tickets.push((digest(&token), until));
+    tickets.push((digest(&token), until));
     Json(json!({"ticket":token,"expiresAt":wire::date(until*1000)})).into_response()
 }
 

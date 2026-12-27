@@ -400,13 +400,43 @@ Attach up to 16 files totaling 8 MiB per message. Uploads stay in the Mac
 profile and are copied to the selected computer when the turn starts. While
 the agent works, queue a follow-up and edit, reorder or cancel it before it
 runs. Finish the turn and clear the queue before archiving. Open Archived
-in T3 Code to restore a session. Keep the Mac on its live list while using
-the phone.
+in T3 Code to restore a session. Browsing Archived on the Mac leaves the
+phone's live sessions available.
 
 Review shows recorded edits in order. Counts reflect the individual edits,
-including repeated changes to a file. Use the Mac to rewind from an eligible worktree checkpoint. Use the Mac to change permissions and
-answer secret questions. Browser previews, background push and T3 Connect
-relay features are unavailable over this local connection.
+including repeated changes to a file. Use the Mac to change permissions
+and answer secret questions. Background push and T3 Connect relay features
+are unavailable over this local connection.
+
+### Continue on another device
+
+Send one of these messages by itself in an existing live T3 conversation.
+Interlinked handles it locally and keeps it out of the agent's history.
+
+| Message | What happens |
+| --- | --- |
+| `!read` | Open **Continue reading** on the phone to return to the saved message in this conversation. |
+| `!resume` | Open the most recent shared conversation you viewed on the Mac in this environment. |
+| `!preview 3000` | Open the development server on port 3000 on the session computer. Substitute your port. Requires **Phone terminal**. |
+| `!rewind` | Review files that would change if you restored the checkpoint before the last prompt. Use `!rewind 2` for the preceding prompt, up to 20. Requires **Phone files and Git**. |
+
+T3 shares read and unread status. To share the exact message, use the
+reading link and scroll until **Place saved** appears. The native app
+only reports visits. Each link opens once within two minutes and gives
+one hour of access to that conversation. Keep it private. On the Mac,
+click **From phone** in the sidebar with that session in view, or reopen
+the session. Your place follows the message even if the screen size changes.
+
+A localhost link in T3 points to the paired computer. For Windows or Linux
+shared through your Mac, send `!preview` with the port in that computer's
+conversation. The Mac forwards the preview over SSH. The server stays on
+loopback. Ports 64000–64127 are reserved for these previews.
+
+For [rewind](docs/rewind.md), finish the turn and clear the queue in a
+saved, unlinked session in an eligible isolated worktree. Check the file
+list, then choose **Keep current files** or **Restore files** within five
+minutes. Interlinked checks for intervening edits and backs up the files
+on the session computer before restoring them. The conversation stays intact.
 
 **Phone files and Git** is optional. In **Settings → T3 Remote**, choose
 **Allow phone files and Git** and reconnect in T3. The phone can edit

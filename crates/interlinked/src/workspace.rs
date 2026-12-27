@@ -48,6 +48,8 @@ pub struct Relation {
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Record {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reading: Option<crate::remote::reader::Progress>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pulls: Vec<crate::pr_watch::Link>,
     pub goal: Option<crate::goal::Goal>,

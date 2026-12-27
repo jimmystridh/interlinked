@@ -99,6 +99,7 @@ pub struct OpenSession {
     pub children: HashMap<String, ChildState>,
     pub details: HashMap<String, Result<agent_history_lib::ToolCall, String>>,
     pub detail_revision: u64,
+    pub(crate) reading: crate::remote::reader::Viewport,
 }
 
 impl OpenSession {
@@ -1340,6 +1341,7 @@ impl App {
             children: HashMap::new(),
             details: HashMap::new(),
             detail_revision: 0,
+            reading: Default::default(),
         });
         #[cfg(target_os = "macos")]
         self.terminals.follow(&key);
@@ -1970,6 +1972,10 @@ pub fn block_text(open: &OpenSession, block: &Block) -> String {
     let Some(transcript) = &open.transcript else {
         return String::new();
     };
+    transcript_text(transcript, block)
+}
+
+pub(crate) fn transcript_text(transcript: &Transcript, block: &Block) -> String {
     let Some(turn) = transcript.turns.get(block.turn) else {
         return String::new();
     };

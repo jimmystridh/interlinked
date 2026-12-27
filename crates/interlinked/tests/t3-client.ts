@@ -208,6 +208,28 @@ await Effect.runPromise(
         threadId: waiting.id,
         ...fields,
       });
+    yield* dispatch("thread.visit", "open-phone", {
+      threadId: thread.id,
+      opened: true,
+      visitedAt: "2026-03-12T12:00:00.000Z",
+    });
+    const opened = yield* projection(thread.id);
+    assert(opened.thread.lastVisitedAt);
+    yield* dispatch("thread.mark-unread", "mark-unread", { threadId: thread.id });
+    assert.equal((yield* projection(thread.id)).thread.lastVisitedAt, null);
+    yield* dispatch("message.dispatch", "reader", {
+      threadId: thread.id,
+      messageId: "reader-request",
+      text: "!read",
+      createdBy: "user",
+      creationSource: "mobile",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+    });
+    const reader = yield* projection(thread.id);
+    assert.match(reader.messages.at(-1).text, /Continue reading/);
+    assert.equal(reader.messages.at(-2).id, "reader-request");
+    console.log("T3 read state and private reader link passed");
     const cwd = process.env.T3_TEST_PROJECT!;
     const mobileProject = shell.projects.find((p) => p.workspaceRoot === cwd);
     assert(mobileProject);
