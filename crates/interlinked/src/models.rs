@@ -677,11 +677,7 @@ impl App {
             return;
         }
         if !self.can_link(&key, choice.id.harness) {
-            self.toast(
-                "This session already links two harnesses",
-                Some("Start a side chat to use another harness.".into()),
-                true,
-            );
+            self.toast("Harness unavailable on this computer", None, true);
             return;
         }
         if let Some(c) = self.composers.get_mut(&key) {

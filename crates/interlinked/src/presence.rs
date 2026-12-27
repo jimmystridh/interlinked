@@ -117,12 +117,9 @@ fn remote_sample(host: Host, watching: Vec<(SessionKey, String)>) -> Sample {
 impl App {
     pub fn owner(&self, key: &SessionKey) -> Option<(&SessionKey, Owner)> {
         let get = |key| self.live.owners.get_key_value(key).map(|(k, o)| (k, *o));
-        let peer = self.pairs.pair(key).and_then(|p| get(&p.peer));
-        if self.pairs.active(key) == key.harness {
-            get(key).or(peer)
-        } else {
-            peer.or_else(|| get(key))
-        }
+        get(self.pairs.active_key(key))
+            .or_else(|| get(key))
+            .or_else(|| self.pairs.pair(key)?.peers().find_map(get))
     }
 
     pub fn native_blocker(&self, key: &SessionKey) -> Option<Blocker> {
@@ -157,7 +154,7 @@ impl App {
                 for open in self.open.iter().chain(self.split.other.iter()) {
                     keys.insert(open.key.clone());
                     if let Some(p) = self.pairs.pair(&open.key) {
-                        keys.insert(p.peer.clone());
+                        keys.extend(p.peers().cloned());
                     }
                 }
                 let targets: Vec<_> = keys

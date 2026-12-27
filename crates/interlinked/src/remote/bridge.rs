@@ -352,16 +352,7 @@ impl Desktop {
                     let destination = route.as_ref().map(|r| r.host.destination.clone());
                     let result = (|| -> Result<()> {
                         if let Some(route) = route {
-                            let peer = pair
-                                .as_ref()
-                                .map(|p| route.native_key(&p.peer))
-                                .transpose()?;
-                            let request = interlinked_host::protocol::Request::Archive {
-                                key: route.native.context("Missing remote session")?,
-                                cwd: route.cwd,
-                                peer,
-                                archive,
-                            };
+                            let request = route.archive_request(pair.as_ref(), archive)?;
                             ensure!(
                                 matches!(
                                     crate::computers::ssh::fetch(&route.host.destination, request)?,
@@ -494,28 +485,39 @@ impl Desktop {
                 }
                 let peer = app.paired_locator(&key).or_else(|| {
                     let pair = app.pairs.pair(&key)?;
-                    let other = archives.iter().find(|e| e.key() == pair.peer)?;
-                    Some((pair.clone(), other.meta.locator()))
+                    let locators = pair
+                        .peers()
+                        .map(|k| {
+                            archives
+                                .iter()
+                                .find(|e| e.key() == *k)
+                                .map(|e| e.meta.locator())
+                        })
+                        .collect::<Option<_>>()?;
+                    Some((pair.clone(), locators))
                 });
                 let history = app.workers.history.clone();
                 let local = app.work.local(&key);
                 let route = if entry.meta.archived {
                     let mut route = app.computers.route(entry, false)?;
                     if let (Some(r), Some((pair, _))) = (&mut route, &peer) {
-                        let k = &pair.peer;
-                        let other = archives
-                            .iter()
-                            .find(|e| e.key() == *k)
-                            .context("Paired session missing")?;
-                        let peer_route = app
-                            .computers
-                            .route(other, false)?
-                            .context("Missing computer")?;
-                        ensure!(
-                            peer_route.host.id == r.host.id && peer_route.cwd == r.cwd,
-                            "Paired session moved"
-                        );
-                        r.pair = Some((pair.clone(), Box::new(peer_route)));
+                        let mut routes = Vec::new();
+                        for k in pair.peers() {
+                            let other = archives
+                                .iter()
+                                .find(|e| e.key() == *k)
+                                .context("Paired session missing")?;
+                            let peer_route = app
+                                .computers
+                                .route(other, false)?
+                                .context("Missing computer")?;
+                            ensure!(
+                                peer_route.host.id == r.host.id && peer_route.cwd == r.cwd,
+                                "Paired session moved"
+                            );
+                            routes.push(peer_route);
+                        }
+                        r.pair = Some((pair.clone(), routes));
                     }
                     route
                 } else {
@@ -551,7 +553,7 @@ impl Desktop {
                             route.child(&call.key)?
                         } else {
                             let parent = peer.as_ref().and_then(|(p, _)| {
-                                Some(&p.peer).filter(|k| {
+                                p.peers().find(|k| {
                                     call.key.starts_with(&format!("{}/", k.harness.badge()))
                                 })
                             });

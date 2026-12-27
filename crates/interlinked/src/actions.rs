@@ -485,33 +485,20 @@ pub(crate) fn move_group(
     } else {
         SessionScope::Archive
     };
-    let peer = history
-        .list_sessions_in_scope(scope, Some(pair.peer.harness))
-        .into_iter()
-        .find(|meta| meta.id == pair.peer.id)
-        .ok_or_else(|| HistoryError::Unsupported("The linked session is unavailable".into()))?;
-    for meta in [root, &peer] {
-        if let Some(blocker) = history.blocker(meta) {
-            return Err(HistoryError::Unsupported(
-                blocker.reason("move both sessions"),
-            ));
-        }
+    let mut group = Vec::new();
+    for peer in pair.peers() {
+        group.push(
+            history
+                .list_sessions_in_scope(scope, Some(peer.harness))
+                .into_iter()
+                .find(|meta| meta.id == peer.id)
+                .ok_or_else(|| {
+                    HistoryError::Unsupported("The linked session is unavailable".into())
+                })?,
+        );
     }
-    let moved = change(&peer, archive)?;
-    if let Err(error) = change(root, archive) {
-        let previous = agent_history_lib::ConversationMeta {
-            file: moved.file,
-            archived: archive,
-            ..peer
-        };
-        if let Err(rollback) = change(&previous, !archive) {
-            return Err(HistoryError::Unsupported(format!(
-                "{error}. Couldn't move the linked session back. {rollback}"
-            )));
-        }
-        return Err(error);
-    }
-    Ok(())
+    group.push(root.clone());
+    interlinked_host::transfer::move_group(history, group, archive)
 }
 
 /// Reverses the archive or restore toast `id` (or the newest one) offers to
@@ -816,6 +803,47 @@ mod tests {
             archived.iter().any(|m| m.id == key.id),
             "and show up in the archive"
         );
+    }
+
+    #[test]
+    fn three_harnesses_share_one_row_and_archive_together() {
+        let mut rt = demo();
+        let root = key_titled(&rt, "Fix flaky webhook");
+        let claude = key_titled(&rt, "Retry billing client");
+        let s = &mut rt.state;
+        let agy = s
+            .catalog
+            .entries()
+            .find(|e| e.meta.harness == Harness::Antigravity)
+            .unwrap()
+            .key();
+        crate::scenes::open(s, "Fix flaky webhook");
+        for key in [&claude, &agy, &root, &agy] {
+            assert!(s.can_link(&root, key.harness));
+            s.pairs.activate(&s.settings, &root, key.clone()).unwrap();
+            assert_eq!(s.pairs.active_key(&root), key);
+        }
+        let peer = s.paired_locator(&root).unwrap();
+        let t =
+            crate::handoff::read(s.history(), &s.open.as_ref().unwrap().meta, Some(&peer)).unwrap();
+        for key in [&root, &claude, &agy] {
+            assert!(t
+                .turns
+                .iter()
+                .any(|t| t.key.starts_with(key.harness.badge())));
+        }
+        act(&mut rt, &root, "archive");
+        outcome(&mut rt);
+        let archived = fresh(&rt).list_archived_sessions(None);
+        for key in [&root, &claude, &agy] {
+            assert!(archived.iter().any(|m| SessionKey::of(m) == *key));
+        }
+        rt.update(|s, _| undo(s, None));
+        outcome(&mut rt);
+        let live = fresh(&rt).list_sessions(None);
+        for key in [&root, &claude, &agy] {
+            assert!(live.iter().any(|m| SessionKey::of(m) == *key));
+        }
     }
 
     #[test]

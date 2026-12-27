@@ -68,40 +68,72 @@ pub fn move_session(
     peer: Option<SessionKey>,
     archive: bool,
 ) -> Result<()> {
-    let root = resolve_in(history, &key, cwd, !archive)?;
+    move_linked(history, key, cwd, peer.into_iter().collect(), archive)
+}
+
+pub fn move_linked(
+    history: &AgentHistory,
+    key: SessionKey,
+    cwd: &str,
+    peers: Vec<SessionKey>,
+    archive: bool,
+) -> Result<()> {
+    let mut ids = std::collections::HashSet::from([key.harness]);
     ensure!(
-        peer.as_ref().is_none_or(|p| p.harness != key.harness),
+        peers.iter().all(|p| ids.insert(p.harness)),
         "Invalid linked session"
     );
-    let other = peer
-        .map(|p| resolve_in(history, &p, cwd, !archive))
-        .transpose()?;
-    for meta in std::iter::once(&root).chain(other.iter()) {
-        if let Some(b) = history.blocker(meta) {
-            anyhow::bail!("{}", b.reason("move this session"));
+    let group = peers
+        .iter()
+        .chain([&key])
+        .map(|k| resolve_in(history, k, cwd, !archive))
+        .collect::<Result<Vec<_>>>()?;
+    move_group(history, group, archive)?;
+    Ok(())
+}
+
+pub fn move_group(
+    history: &AgentHistory,
+    group: Vec<ConversationMeta>,
+    archive: bool,
+) -> agent_history_lib::Result<()> {
+    use agent_history_lib::HistoryError;
+    for m in &group {
+        if let Some(b) = history.blocker(m) {
+            return Err(HistoryError::Unsupported(b.reason("move linked sessions")));
         }
     }
-    let change = |meta: &ConversationMeta, archive: bool| {
-        if archive {
-            history.archive(meta)
+    let change = |m: &ConversationMeta, on: bool| {
+        if on {
+            history.archive(m)
         } else {
-            history.unarchive(meta)
+            history.unarchive(m)
         }
     };
-    let moved = other.as_ref().map(|m| change(m, archive)).transpose()?;
-    if let Err(e) = change(&root, archive) {
-        if let (Some(peer), Some(outcome)) = (other, moved) {
-            change(
-                &ConversationMeta {
-                    file: outcome.file,
-                    archived: archive,
-                    ..peer
-                },
-                !archive,
-            )
-            .with_context(|| format!("{e}. Cannot roll back linked session"))?;
+    let mut moved = Vec::new();
+    for meta in group {
+        match change(&meta, archive) {
+            Ok(outcome) => moved.push(ConversationMeta {
+                file: outcome.file,
+                archived: archive,
+                ..meta
+            }),
+            Err(e) => {
+                let errors = moved
+                    .iter()
+                    .rev()
+                    .filter_map(|m| change(m, !archive).err())
+                    .map(|e| e.to_string())
+                    .collect::<Vec<_>>();
+                if errors.is_empty() {
+                    return Err(e);
+                }
+                return Err(HistoryError::Unsupported(format!(
+                    "{e}. Cannot roll back linked sessions: {}",
+                    errors.join(", ")
+                )));
+            }
         }
-        return Err(e.into());
     }
     Ok(())
 }

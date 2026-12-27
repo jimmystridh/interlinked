@@ -145,9 +145,7 @@ impl App {
                 return false;
             }
         }
-        self.pairs
-            .pair(key)
-            .is_none_or(|p| h == key.harness || h == p.peer.harness)
+        crate::models::PROVIDERS.contains(&h)
     }
     pub fn running(&self, key: &SessionKey) -> bool {
         self.composers.get(key).is_some_and(Composer::running)
@@ -255,7 +253,7 @@ impl App {
             return;
         }
         if !self.can_link(key, choice.id.harness) {
-            self.toast("Use a side chat for a third harness", None, true);
+            self.toast("Harness unavailable on this computer", None, true);
             return;
         }
         if entry
@@ -308,19 +306,21 @@ impl App {
             );
             return;
         }
-        if let Some(pair) = self.pairs.pair(key) {
-            let Some(peer) = self.catalog.get(&pair.peer) else {
-                if !queued {
-                    self.toast("Linked session unavailable",Some("Refresh the session list or restore the missing session before sending.".into()),true);
-                    self.workers.refresh_catalog(self.scope);
+        if let Some(pair) = self.pairs.pair(key).cloned() {
+            for native in pair.peers() {
+                let Some(peer) = self.catalog.get(native) else {
+                    if !queued {
+                        self.toast("Linked session unavailable",Some("Refresh the session list or restore the missing session before sending.".into()),true);
+                        self.workers.refresh_catalog(self.scope);
+                    }
+                    return;
+                };
+                if pair.active == native.harness {
+                    source = peer.meta.clone();
                 }
-                return;
-            };
-            if pair.active == pair.peer.harness {
-                source = peer.meta.clone();
-            }
-            if choice.id.harness == pair.peer.harness {
-                target = Some(peer.meta.clone());
+                if choice.id.harness == native.harness {
+                    target = Some(peer.meta.clone());
+                }
             }
         }
         if compact && target.is_none() {
@@ -448,7 +448,16 @@ impl App {
         }
         .into();
         let usage = c.record.usage.get(&choice.id.harness).cloned();
+        let linked = self
+            .pairs
+            .pair(key)
+            .into_iter()
+            .flat_map(|p| p.keys())
+            .filter(|k| k.harness != source.harness && k.harness != choice.id.harness)
+            .cloned()
+            .collect();
         let spec = runner::RunSpec {
+            linked,
             settings: self.settings.clone(),
             source,
             target,
@@ -569,7 +578,10 @@ impl App {
             .filter_map(|entry| {
                 let key = entry.key();
                 let target = self.work.records.get(&key.row_key())?.linking.as_ref()?;
-                (self.pairs.pair(&key).is_none()
+                (self
+                    .pairs
+                    .pair(&key)
+                    .is_none_or(|p| p.member(target.harness).is_none())
                     && target.harness != key.harness
                     && self.catalog.get(target).is_some())
                 .then(|| (key, target.clone()))
@@ -579,7 +591,10 @@ impl App {
             return;
         }
         for (root, target) in ready {
-            if let Err(error) = self.pairs.link(&self.settings, &root, target, root.harness) {
+            if let Err(error) =
+                self.pairs
+                    .link(&self.settings, &root, target, self.pairs.active(&root))
+            {
                 self.toast("Couldn't save handoff", Some(error.to_string()), true);
                 continue;
             }
@@ -666,7 +681,12 @@ impl App {
                     harness: choice.id.harness,
                     id,
                 };
-                if native.harness != key.harness && self.pairs.pair(&key).is_none() {
+                if native.harness != key.harness
+                    && self
+                        .pairs
+                        .pair(&key)
+                        .is_none_or(|p| p.member(native.harness).is_none())
+                {
                     composer.record.linking = Some(native.clone());
                 }
                 composer.pending = Some((native, choice));
@@ -794,7 +814,10 @@ impl App {
                     .linking
                     .as_ref()
                     .is_some_and(|id| id.harness == Harness::Claude)
-                    && self.pairs.pair(&key).is_none()
+                    && self
+                        .pairs
+                        .pair(&key)
+                        .is_none_or(|p| p.member(Harness::Claude).is_none())
                     && result.is_err()
                 {
                     composer.record.linking = None;

@@ -73,11 +73,40 @@ pub struct Route {
     pub(crate) native: Option<SessionKey>,
     pub jobs: bool,
     pub archived: bool,
-    pub pair: Option<(crate::handoff::Pair, Box<Route>)>,
+    pub pair: Option<(crate::handoff::Pair, Vec<Route>)>,
     cache: Cache,
 }
 
 impl Route {
+    pub(crate) fn archive_request(
+        &self,
+        pair: Option<&crate::handoff::Pair>,
+        archive: bool,
+    ) -> Result<Request> {
+        let peers = pair
+            .into_iter()
+            .flat_map(|p| p.peers())
+            .map(|k| self.native_key(k))
+            .collect::<Result<Vec<_>>>()?;
+        let key = self.native.clone().context("Missing native session")?;
+        let cwd = self.cwd.clone();
+        Ok(if peers.len() > 1 {
+            Request::ArchiveGroup {
+                key,
+                cwd,
+                peers,
+                archive,
+            }
+        } else {
+            Request::Archive {
+                key,
+                cwd,
+                peer: peers.into_iter().next(),
+                archive,
+            }
+        })
+    }
+
     pub fn read(&self) -> Result<Arc<Transcript>> {
         Ok(self.snapshot()?.0)
     }
@@ -85,14 +114,18 @@ impl Route {
     pub fn snapshot(&self) -> Result<Snapshot> {
         let own = self.single()?;
         if let Some((pair, peer)) = &self.pair {
-            let other = peer.single()?;
+            let snapshots = peer.iter().map(Route::single).collect::<Result<Vec<_>>>()?;
+            let active = pair
+                .peers()
+                .position(|k| k.harness == pair.active)
+                .map_or(own.1, |i| snapshots[i].1);
             return Ok((
-                Arc::new(crate::handoff::merge(pair, &own.0, &other.0)),
-                if pair.active == pair.peer.harness {
-                    other.1
-                } else {
-                    own.1
-                },
+                Arc::new(crate::handoff::merge_all(
+                    pair,
+                    &own.0,
+                    snapshots.iter().map(|s| s.0.as_ref()),
+                )),
+                active,
             ));
         }
         Ok(own)
@@ -112,8 +145,7 @@ impl Route {
 
     fn source<'a>(&'a self, key: &'a str) -> (&'a Route, &'a str) {
         if let Some((pair, peer)) = &self.pair {
-            {
-                let (native, r) = (&pair.peer, peer.as_ref());
+            for (native, r) in pair.peers().zip(peer) {
                 if let Some(raw) = key.strip_prefix(&format!("{}/", native.harness.badge())) {
                     return (r, raw);
                 }
@@ -264,6 +296,11 @@ impl Route {
             }
         } else if source.harness != spec.choice.id.harness {
             Target::Switch {
+                linked: spec
+                    .linked
+                    .iter()
+                    .map(|k| self.native_key(k))
+                    .collect::<Result<_>>()?,
                 cwd,
                 source,
                 destination: destination.clone(),
@@ -625,7 +662,9 @@ impl App {
             return Ok(None);
         };
         if let Some(pair) = self.pairs.pair(key) {
-            if let Some(other) = self.catalog.get(&pair.peer) {
+            let mut routes = Vec::new();
+            for k in pair.peers() {
+                let other = self.catalog.get(k).context("Missing linked session")?;
                 let peer = self
                     .computers
                     .route(other, false)?
@@ -634,8 +673,9 @@ impl App {
                     peer.host.id == route.host.id && peer.cwd == route.cwd,
                     "Linked session moved"
                 );
-                route.pair = Some((pair.clone(), Box::new(peer)));
+                routes.push(peer);
             }
+            route.pair = Some((pair.clone(), routes));
         }
         Ok(Some(route))
     }
@@ -663,12 +703,7 @@ impl App {
         let Ok(Some(route)) = self.computers.route(entry, false) else {
             return;
         };
-        let Ok(peer) = self
-            .pairs
-            .pair(&key)
-            .map(|p| route.native_key(&p.peer))
-            .transpose()
-        else {
+        let Ok(request) = route.archive_request(self.pairs.pair(&key), archive) else {
             self.toast("Linked session belongs to another computer", None, true);
             return;
         };
@@ -679,12 +714,6 @@ impl App {
         let id = route.host.id;
         let out = self.workers.outbox();
         thread::spawn(move || {
-            let request = Request::Archive {
-                key: route.native.unwrap(),
-                cwd: route.cwd,
-                peer,
-                archive,
-            };
             let result = ssh::fetch(&name, request).and_then(|event| {
                 ensure!(
                     matches!(event, Event::Archived),

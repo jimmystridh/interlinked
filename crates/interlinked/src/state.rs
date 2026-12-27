@@ -87,7 +87,7 @@ pub struct Split {
 }
 
 pub struct OpenSession {
-    peer: Option<(crate::handoff::Pair, agent_history_lib::SessionLocator)>,
+    peer: Option<(crate::handoff::Pair, Vec<agent_history_lib::SessionLocator>)>,
     pub key: SessionKey,
     pub meta: ConversationMeta,
     pub generation: u64,
@@ -810,10 +810,13 @@ impl App {
     pub fn paired_locator(
         &self,
         key: &SessionKey,
-    ) -> Option<(crate::handoff::Pair, agent_history_lib::SessionLocator)> {
+    ) -> Option<(crate::handoff::Pair, Vec<agent_history_lib::SessionLocator>)> {
         let pair = self.pairs.pair(key)?;
-        let peer = self.catalog.get(&pair.peer)?;
-        Some((pair.clone(), peer.meta.locator()))
+        let locators = pair
+            .peers()
+            .map(|k| self.catalog.get(k).map(|e| e.meta.locator()))
+            .collect::<Option<_>>()?;
+        Some((pair.clone(), locators))
     }
 
     fn pane_generation(&mut self, generation: u64) -> Option<&mut OpenSession> {
@@ -1313,11 +1316,11 @@ impl App {
         let parent = self
             .pairs
             .pair(&open.key)
-            .filter(|pair| {
-                call.key
-                    .starts_with(&format!("{}/", pair.peer.harness.badge()))
+            .and_then(|p| {
+                p.peers()
+                    .find(|k| call.key.starts_with(&format!("{}/", k.harness.badge())))
             })
-            .and_then(|pair| self.catalog.get(&pair.peer))
+            .and_then(|k| self.catalog.get(k))
             .map_or(&open.meta, |e| &e.meta);
         match history.child_locator(parent, child) {
             Some(locator) => {
@@ -1483,8 +1486,10 @@ impl App {
                 let snippet = id_match(entry).or_else(|| {
                     self.pairs
                         .pair(&entry.key())
-                        .and_then(|p| self.catalog.get(&p.peer))
-                        .and_then(id_match)
+                        .into_iter()
+                        .flat_map(|p| p.peers())
+                        .filter_map(|k| self.catalog.get(k))
+                        .find_map(id_match)
                 });
                 let matches = needle.is_empty()
                     || snippet.is_some()
@@ -1627,7 +1632,8 @@ impl App {
         if self.work.local(key) || self.is_ssh(key) || self.running(key) {
             return;
         }
-        let keys = std::iter::once(key).chain(self.pairs.pair(key).map(|p| &p.peer));
+        let keys =
+            std::iter::once(key).chain(self.pairs.pair(key).into_iter().flat_map(|p| p.peers()));
         for native in keys {
             if let Some(entry) = self.catalog.get(native) {
                 if let Some(blocker) = self
@@ -1648,11 +1654,7 @@ impl App {
         let target = if harness == key.harness {
             key
         } else {
-            &self
-                .pairs
-                .pair(key)
-                .filter(|pair| pair.peer.harness == harness)?
-                .peer
+            self.pairs.pair(key)?.member(harness)?
         };
         self.native_blocker(target)
     }
@@ -1663,8 +1665,10 @@ impl App {
             return Some(Blocker::RunningIn("Interlinked"));
         }
         self.native_blocker(key).or_else(|| {
-            let peer = &self.pairs.pair(key)?.peer;
-            self.native_blocker(peer)
+            self.pairs
+                .pair(key)?
+                .peers()
+                .find_map(|k| self.native_blocker(k))
         })
     }
 

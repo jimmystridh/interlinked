@@ -345,6 +345,8 @@ pub enum Target {
         fork: Option<SessionKey>,
     },
     Switch {
+        #[serde(default)]
+        linked: Vec<SessionKey>,
         cwd: String,
         source: SessionKey,
         destination: Option<SessionKey>,
@@ -398,6 +400,12 @@ pub enum Request {
     },
     Follow {
         id: Uuid,
+    },
+    ArchiveGroup {
+        key: SessionKey,
+        cwd: String,
+        peers: Vec<SessionKey>,
+        archive: bool,
     },
     Archive {
         key: SessionKey,

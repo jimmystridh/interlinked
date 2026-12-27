@@ -237,7 +237,7 @@ connections in this profile and reconnects at launch.
   a side chat, fork, compact, archive or restore. Attachments are copied to
   a private turn folder on the host and removed on completion. Use skills
   installed on the host. The model picker shows the host's available agents.
-  Switching providers keeps both native sessions together on that computer.
+  Switching harnesses keeps all linked native sessions together on that computer.
 - Paired phones use the existing Interlinked environment. The Mac must be
   awake, signed in and connected to Tailscale. Turn on **Activity → Background
   service** for access after quitting Interlinked. If the desktop is open,
@@ -463,10 +463,10 @@ they support. **Refresh** repeats discovery. No prompt is sent during discovery.
   affect usage costs. Custom IDs require support from the selected CLI.
 
 Choosing a model keeps your draft. Sending to a different model in the same
-agent resumes the original session. **Sending to the other agent shares
-context with that service.** On the first switch, Interlinked starts one
+agent resumes the original session. **Sending to another agent shares
+context with that service.** On the first switch to each agent, Interlinked starts one
 session with the receiving agent in the same directory. Subsequent switches
-resume the matching native session. Both appear in one desktop row. The
+resume the matching native session. All three harnesses can share one desktop row. The
 terminal tools and each agent's own history still show the native sessions.
 
 The receiving agent gets a bounded excerpt of earlier messages and brief
@@ -484,7 +484,7 @@ a message. If the new session never appeared, another send can create a
 different session. Check for an existing copy first.
 
 The original row keeps its title, star, labels and snooze. Archive, Restore
-and Undo move both sessions. Export includes both histories. Terminal resume,
+and Undo move all linked sessions. Export includes all linked histories. Terminal resume,
 Copy ID and Reveal use the active agent. **Move to directory…** and
 **Duplicate** are unavailable for linked sessions. A failed resume never starts a replacement session.
 
@@ -530,8 +530,8 @@ session before continuing it.
 - Antigravity uses `agy acp --stdio` and your current `agy login`. Set
   `AGY_BINARY` to override the executable. Select a model listed by `agy models`
   or enter a custom ID. A failed resume never creates a replacement session.
-  Use the CLI for compaction. New forks use a context snapshot. Each linked
-  conversation supports two harnesses. Start a side chat to use a third.
+  Use the CLI for compaction. New forks use a context snapshot. Sessions linked to
+  Antigravity are ineligible for Copy or Move to computer.
 - All three agents use the local CLI's authentication. Sending a message can
   transmit session context to that agent's service, incur usage and change
   files. Review the project before running its agent. The app forwards

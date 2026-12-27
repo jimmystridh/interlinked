@@ -127,8 +127,8 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         let target = s
             .pairs
             .pair(key)
-            .filter(|p| p.peer.harness == harness)
-            .map_or(key, |p| &p.peer);
+            .and_then(|p| p.member(harness))
+            .unwrap_or(key);
         let attach = s.live.owners.get(target).is_some_and(|o| o.attach);
         let message = match busy {
             Blocker::OpenIn(app) | Blocker::RunningIn(app) if attach => {

@@ -166,8 +166,10 @@ fn prepare(
 ) -> Result<RunSpec> {
     let harness = choice.id.harness;
     ensure!(PROVIDERS.contains(&harness), "Unsupported provider");
+    let mut linked = Vec::new();
     let (source, target, start) = match target {
         Target::Switch {
+            linked: others,
             cwd,
             source,
             destination,
@@ -176,6 +178,7 @@ fn prepare(
                 source.harness != harness,
                 "Switch requires another provider"
             );
+            linked = others;
             let source = resolve(history, &source, &cwd)?;
             let target = destination
                 .map(|key| {
@@ -245,6 +248,7 @@ fn prepare(
     };
     let (_, steering) = tokio::sync::mpsc::unbounded_channel();
     Ok(RunSpec {
+        linked,
         settings: Settings::discover(),
         source,
         target,
@@ -332,6 +336,15 @@ fn serve() -> Result<()> {
             jobs::follow(&roots.data_dir, id, input, send)
         }
         Request::Follow { id } => jobs::follow(&roots.data_dir, id, input, send),
+        Request::ArchiveGroup {
+            key,
+            cwd,
+            peers,
+            archive,
+        } => {
+            interlinked_host::transfer::move_linked(&history, key, &cwd, peers, archive)?;
+            send(Event::Archived)
+        }
         Request::Archive {
             key,
             cwd,

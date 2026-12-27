@@ -426,16 +426,21 @@ impl App {
             return;
         }
         self.link_recorded_sessions();
-        if let Some(pair) = self.pairs.pair(key) {
-            let (codex, claude) = if key.harness == Harness::Codex {
-                (key, &pair.peer)
-            } else {
-                (&pair.peer, key)
-            };
+        if let Some(pair) = self.pairs.pair(key).filter(|_| {
+            self.composers
+                .get(key)
+                .is_none_or(|c| c.record.linking.is_none())
+        }) {
             let store = crate::handoff::ledger(self.history());
-            if let Err(e) = crate::handoff::retry(&store, codex, claude) {
-                self.toast("Could not recover context", Some(e.to_string()), true);
-                return;
+            if let Some(codex) = pair.member(Harness::Codex) {
+                let result = pair
+                    .keys()
+                    .filter(|k| *k != codex)
+                    .try_for_each(|k| crate::handoff::retry(&store, codex, k));
+                if let Err(e) = result {
+                    self.toast("Could not recover context", Some(e.to_string()), true);
+                    return;
+                }
             }
         } else if let Some(c) = self.composers.get_mut(key) {
             let pending = c

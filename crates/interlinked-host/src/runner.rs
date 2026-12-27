@@ -123,6 +123,7 @@ pub fn executable(harness: Harness) -> Result<(PathBuf, OsString)> {
 }
 
 pub struct RunSpec {
+    pub linked: Vec<crate::catalog::SessionKey>,
     pub settings: agent_history_lib::Settings,
     pub source: ConversationMeta,
     pub target: Option<ConversationMeta>,
@@ -137,6 +138,7 @@ pub struct RunSpec {
 
 pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()> {
     let RunSpec {
+        linked,
         settings,
         source,
         target,
@@ -200,6 +202,7 @@ pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()
             channel.working("Preparing handoff…");
             let packed = crate::handoff::prepare(
                 history,
+                &linked,
                 &source,
                 target.as_ref(),
                 prompt.clone(),

@@ -21,26 +21,29 @@ impl Pairs {
         pairs
     }
 
-    fn insert(&mut self, pair: Pair) {
-        if pair.root.harness == pair.peer.harness
-            || !crate::models::PROVIDERS.contains(&pair.root.harness)
-            || !crate::models::PROVIDERS.contains(&pair.peer.harness)
-            || self.aliases.contains_key(&pair.root)
-            || self.roots.contains_key(&pair.peer)
-            || (pair.active != pair.root.harness && pair.active != pair.peer.harness)
-            || self
+    fn valid(&self, pair: &Pair) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        !self.aliases.contains_key(&pair.root)
+            && pair
+                .keys()
+                .all(|k| crate::models::PROVIDERS.contains(&k.harness) && seen.insert(k.harness))
+            && pair.member(pair.active).is_some()
+            && self
                 .roots
                 .get(&pair.root)
-                .is_some_and(|existing| existing.peer != pair.peer)
-            || self
-                .aliases
-                .get(&pair.peer)
-                .is_some_and(|root| root != &pair.root)
-        {
-            return;
+                .is_none_or(|old| old.keys().all(|k| pair.member(k.harness) == Some(k)))
+            && pair.peers().all(|k| {
+                !self.roots.contains_key(k) && self.aliases.get(k).is_none_or(|r| r == &pair.root)
+            })
+    }
+
+    fn insert(&mut self, pair: Pair) {
+        if self.valid(&pair) {
+            for k in pair.peers() {
+                self.aliases.insert(k.clone(), pair.root.clone());
+            }
+            self.roots.insert(pair.root.clone(), pair);
         }
-        self.aliases.insert(pair.peer.clone(), pair.root.clone());
-        self.roots.insert(pair.root.clone(), pair);
     }
 
     pub fn pair(&self, root: &SessionKey) -> Option<&Pair> {
@@ -57,8 +60,8 @@ impl Pairs {
 
     pub fn active_key<'a>(&'a self, root: &'a SessionKey) -> &'a SessionKey {
         self.pair(root)
-            .filter(|pair| pair.peer.harness == pair.active)
-            .map_or(root, |pair| &pair.peer)
+            .and_then(|pair| pair.member(pair.active))
+            .unwrap_or(root)
     }
 
     pub fn active(&self, root: &SessionKey) -> Harness {
@@ -85,25 +88,24 @@ impl Pairs {
         if root == &target && self.pair(root).is_none() {
             return Ok(());
         }
-        let peer = self.pair(root).map_or(&target, |pair| &pair.peer);
-        ensure!(
-            root == &target || peer == &target,
-            "Unexpected native session"
-        );
-        let pair = Pair {
+        let mut pair = self.pair(root).cloned().unwrap_or_else(|| Pair {
             root: root.clone(),
-            peer: peer.clone(),
+            peer: target.clone(),
             active,
-        };
+            additional: Vec::new(),
+        });
+        if let Some(previous) = pair.member(target.harness) {
+            ensure!(previous == &target, "Unexpected native session");
+        } else {
+            pair.additional.push(target);
+        }
+        pair.active = active;
+        ensure!(self.valid(&pair), "Invalid or conflicting native session");
         let value = serde_json::to_value(&pair)?;
-        self.insert(pair.clone());
-        ensure!(
-            self.pair(root) == Some(&pair),
-            "Invalid or conflicting native session"
-        );
         settings.update_section(LINKS, |links| {
             links.insert(root.row_key(), value);
         })?;
+        self.insert(pair);
         Ok(())
     }
 
@@ -118,11 +120,49 @@ impl Pairs {
                     .get(&entry.key())
                     .map(|key| (key, entry.activity_ms))
             })
-            .collect();
+            .fold(HashMap::new(), |mut times, (k, t)| {
+                times
+                    .entry(k)
+                    .and_modify(|v: &mut i64| *v = (*v).max(t))
+                    .or_insert(t);
+                times
+            });
         for entry in entries {
             if let Some(time) = peers.get(&entry.key()) {
                 entry.activity_ms = entry.activity_ms.max(*time);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn legacy_pair_grows_without_losing_native_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings::at(dir.path().join("test.json"));
+        let [a, b, c] = crate::models::PROVIDERS.map(|harness| SessionKey {
+            harness,
+            id: harness.label().into(),
+        });
+        let mut pairs = Pairs::default();
+        pairs.activate(&settings, &a, b.clone()).unwrap();
+        assert!(settings.section(LINKS)[&a.row_key()]
+            .get("additional")
+            .is_none());
+        let mut pairs = Pairs::load(&settings);
+        for key in [&c, &a, &b, &c] {
+            pairs.activate(&settings, &a, key.clone()).unwrap();
+            pairs = Pairs::load(&settings);
+            assert_eq!(pairs.active_key(&a), key);
+            assert_eq!(pairs.root(&b), &a);
+            assert_eq!(pairs.root(&c), &a);
+            assert_eq!(pairs.pair(&a).unwrap().keys().count(), 3);
+        }
+        let mut duplicate = b.clone();
+        duplicate.id = "wrong".into();
+        assert!(pairs.activate(&settings, &a, duplicate).is_err());
+        assert_eq!(Pairs::load(&settings).active_key(&a), &c);
     }
 }

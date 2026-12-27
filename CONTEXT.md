@@ -22,9 +22,9 @@ _Avoid_: Conversation, thread, chat
 
 **Logical Session**
 
-One desktop row linking a Codex Session and a Claude Code Session after the
-first cross-Harness send. The original Session owns the row. The active
-Harness receives the next turn unless the user chooses another one.
+One desktop row linking one native Session per Harness after the first
+cross-Harness send. The original Session owns the row. The active Harness
+receives the next turn unless the user chooses another one.
 
 **Handoff**
 

@@ -113,6 +113,10 @@ impl Editor {
 
 fn origin(s: &App, key: &SessionKey) -> Result<(Computer, Source)> {
     let entry = s.catalog.get(key).context("Missing session")?;
+    ensure!(
+        s.pairs.pair(key).is_none_or(|p| p.additional.is_empty()),
+        "Only Codex and Claude Code sessions can be transferred"
+    );
     let peer = s.pairs.pair(key).map(|p| p.peer.clone());
     for k in std::iter::once(key).chain(peer.iter()) {
         let m = &s.catalog.get(k).context("Missing linked session")?.meta;

@@ -263,10 +263,14 @@ impl Drop for Workers {
 
 fn combined(
     root: &TranscriptTail,
-    peer: &Option<(crate::handoff::Pair, TranscriptTail)>,
+    peer: &Option<(crate::handoff::Pair, Vec<TranscriptTail>)>,
 ) -> Arc<Transcript> {
     Arc::new(match peer {
-        Some((pair, stream)) => crate::handoff::merge(pair, root.transcript(), stream.transcript()),
+        Some((pair, stream)) => crate::handoff::merge_all(
+            pair,
+            root.transcript(),
+            stream.iter().map(|t| t.transcript()),
+        ),
         None => crate::handoff::clean(root.transcript().clone()),
     })
 }
@@ -625,7 +629,7 @@ impl Workers {
         &self,
         companion: bool,
         locator: SessionLocator,
-        peer: Option<(crate::handoff::Pair, SessionLocator)>,
+        peer: Option<(crate::handoff::Pair, Vec<SessionLocator>)>,
     ) -> u64 {
         let current = self.tail_generation[usize::from(companion)].clone();
         let generation = current.fetch_add(2, Ordering::SeqCst) + 2;
@@ -646,7 +650,11 @@ impl Workers {
                     }
                 };
                 let mut other = match peer {
-                    Some((pair, locator)) => match history.tail(&locator) {
+                    Some((pair, locators)) => match locators
+                        .iter()
+                        .map(|l| history.tail(l))
+                        .collect::<agent_history_lib::Result<Vec<_>>>()
+                    {
                         Ok(stream) => Some((pair, stream)),
                         Err(error) => {
                             outbox.send(Message::TranscriptFailed {
@@ -670,7 +678,7 @@ impl Workers {
                         return;
                     }
                     let change = tail.poll(&history).and_then(|own| {
-                        if let Some((_, stream)) = &mut other {
+                        for stream in other.iter_mut().flat_map(|(_, streams)| streams.iter_mut()) {
                             let theirs = stream.poll(&history)?;
                             if theirs != TailChange::Unchanged {
                                 return Ok(theirs);

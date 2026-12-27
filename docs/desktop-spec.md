@@ -226,8 +226,8 @@ ordering and restoring models. A Project default includes Harness, model,
 reasoning effort and service tier for new Sessions.
 
 The draft belongs to the original Session. A same-Harness send uses the
-original native ID. The first cross-Harness send creates a peer in the same
-Working directory. Once recorded, the two IDs and active Harness live under
+original native ID. The first send to each new Harness creates a peer in the same
+Working directory. All native IDs and the active Harness live under
 `paired_sessions` in the desktop settings file. `models` stores model
 preferences and `model_selections` stores choices for individual rows.
 The app never creates a Logical Session just for browsing or selecting models.
@@ -243,12 +243,12 @@ budget for context, reduced if the receiving context window has less room.
 The new prompt is kept intact. The SDKs receive no
 reasoning blocks or raw tool results from the other Harness.
 
-Both Transcripts are followed in the same view. Harness-specific keys keep
+All linked Transcripts are followed in the same view. Harness-specific keys keep
 Parts distinct. Search results point to the original row. The active Harness
-owns terminal Resume, Copy ID, Reveal and usage. Export combines both
+owns terminal Resume, Copy ID, Reveal and usage. Export combines all linked
 Transcripts. Rename, Star, Labels and Snooze use the original row. Archive,
-Restore and Undo move both Sessions and try to reverse a partial move if the
-second operation fails. Move to directory and Duplicate apply only to unlinked Sessions.
+Restore and Undo move every linked Session and try to reverse a partial move if any
+operation fails. Move to directory and Duplicate apply only to unlinked Sessions.
 
 ### Windows and Linux computers
 
@@ -280,7 +280,7 @@ ID, Harness and Working directory before continuing or moving a Session.
 The Mac scopes keys by computer UUID, including new drafts. A first
 provider switch links the new native Session to the original on that
 computer. Further switches resume the existing IDs. Archive and restore
-move the pair together, rolling back the first move if the second fails.
+move the entire group together, attempting to roll back any partial move.
 
 Copy to computer and Move to computer appear in the actions menu for idle
 live Codex and Claude Code Sessions. The Mac coordinates both ends, including
@@ -332,7 +332,7 @@ The server supplies the T3 environment descriptor, OAuth token exchange,
 session state, one-use 30-second WebSocket tickets, HTTP shell and history
 snapshots and Effect JSON RPC over `/ws` for orchestration protocol 2.
 It publishes model discovery, lifecycle, project and Session changes. Each
-continuable live Session gets one thread, including a linked pair. Projects
+continuable live Session gets one thread, including a linked group. Projects
 map to recorded working directories. Each shared SSH computer has one
 collapsible T3 thread group keyed by the saved computer ID. Its name is the
 operating system, with the SSH destination added if needed to distinguish

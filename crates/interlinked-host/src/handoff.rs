@@ -1,4 +1,4 @@
-//! The original row owns the two native sessions. The peer's recorded user
+//! The original row owns the linked native sessions. The peer's recorded user
 //! messages and acknowledged injections are the delivery receipts.
 
 use agent_history_lib::{
@@ -21,6 +21,20 @@ pub struct Pair {
     pub root: SessionKey,
     pub peer: SessionKey,
     pub active: Harness,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional: Vec<SessionKey>,
+}
+
+impl Pair {
+    pub fn peers(&self) -> impl Iterator<Item = &SessionKey> {
+        std::iter::once(&self.peer).chain(&self.additional)
+    }
+    pub fn keys(&self) -> impl Iterator<Item = &SessionKey> {
+        std::iter::once(&self.root).chain(self.peers())
+    }
+    pub fn member(&self, h: Harness) -> Option<&SessionKey> {
+        self.keys().find(|k| k.harness == h)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -273,12 +287,29 @@ impl<'a> Injection<'a> {
 
 pub fn prepare(
     history: &AgentHistory,
+    linked: &[SessionKey],
     source: &ConversationMeta,
     target: Option<&ConversationMeta>,
     prompt: String,
     usage: Option<&crate::workspace::ContextUsage>,
 ) -> Result<String> {
-    let from = history.get_transcript_for(&source.locator())?;
+    let mut from = history.get_transcript_for(&source.locator())?;
+    for key in linked {
+        ensure!(
+            key.harness != source.harness && target.is_none_or(|t| t.harness != key.harness),
+            "Invalid handoff group"
+        );
+        let cwd = source
+            .path
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("Missing working directory"))?;
+        let meta = crate::transfer::resolve(history, key, cwd)?;
+        let other = history.get_transcript_for(&meta.locator())?;
+        from.turns.extend(other.turns);
+    }
+    if !linked.is_empty() {
+        from.turns.sort_by_key(|t| t.timestamp_ms);
+    }
     let to = target
         .map(|m| history.get_transcript_for(&m.locator()))
         .transpose()?
@@ -310,11 +341,17 @@ pub fn prepare(
 pub fn read(
     history: &AgentHistory,
     root: &ConversationMeta,
-    peer: Option<&(Pair, agent_history_lib::SessionLocator)>,
+    peer: Option<&(Pair, Vec<agent_history_lib::SessionLocator>)>,
 ) -> agent_history_lib::Result<Transcript> {
     let own = history.get_transcript_for(&root.locator())?;
     match peer {
-        Some((pair, locator)) => Ok(merge(pair, &own, &history.get_transcript_for(locator)?)),
+        Some((pair, locators)) => {
+            let peers = locators
+                .iter()
+                .map(|l| history.get_transcript_for(l))
+                .collect::<agent_history_lib::Result<Vec<_>>>()?;
+            Ok(merge_all(pair, &own, peers.iter()))
+        }
         None => Ok(clean(own)),
     }
 }
@@ -338,12 +375,29 @@ pub fn clean(mut transcript: Transcript) -> Transcript {
 }
 
 pub fn merge(pair: &Pair, root: &Transcript, peer: &Transcript) -> Transcript {
-    let mut events = Vec::with_capacity(root.turns.len() + peer.turns.len());
-    for (key, transcript) in [(&pair.root, root), (&pair.peer, peer)] {
+    merge_all(pair, root, [peer])
+}
+
+pub fn merge_all<'a>(
+    pair: &'a Pair,
+    root: &'a Transcript,
+    peers: impl IntoIterator<Item = &'a Transcript>,
+) -> Transcript {
+    let mut events = Vec::new();
+    let mut usage = None;
+    let stride = pair.keys().count();
+    for (position, (key, transcript)) in pair
+        .keys()
+        .zip(std::iter::once(root).chain(peers))
+        .enumerate()
+    {
+        if key.harness == pair.active {
+            usage = transcript.usage;
+        }
         let mut time = 0;
         // A handoff can share a timestamp with the preceding reply. Keep the
         // alternating runs in order even when neither CLI recorded a clock.
-        let mut run = usize::from(key == &pair.peer);
+        let mut run = position;
         for (index, turn) in transcript.turns.iter().enumerate() {
             if index > 0
                 && turn.role == Role::User
@@ -352,7 +406,7 @@ pub fn merge(pair: &Pair, root: &Transcript, peer: &Transcript) -> Transcript {
                     .iter()
                     .any(|part| matches!(part,Part::Text{text,..} if handoff_body(text).is_some()))
             {
-                run += 2;
+                run += stride;
             }
             time = time.max(turn.timestamp_ms.unwrap_or(time));
             events.push(((time, run), key, turn));
@@ -390,14 +444,7 @@ pub fn merge(pair: &Pair, root: &Transcript, peer: &Transcript) -> Transcript {
         }
         turns.push(turn);
     }
-    clean(Transcript {
-        turns,
-        usage: if pair.active == pair.root.harness {
-            root.usage
-        } else {
-            peer.usage
-        },
-    })
+    clean(Transcript { turns, usage })
 }
 
 #[cfg(test)]
@@ -505,6 +552,7 @@ mod tests {
         let pair = Pair {
             root: a,
             peer: b,
+            additional: vec![],
             active: Harness::Claude,
         };
         for turn in left.turns.iter_mut().chain(&mut right.turns) {
