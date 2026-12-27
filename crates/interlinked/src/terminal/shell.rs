@@ -19,6 +19,7 @@ pub enum Output {
 pub struct Shell {
     input: Sender<Input>,
     output: Receiver<Output>,
+    #[cfg(target_os = "macos")]
     wake: Option<Waker>,
 }
 
@@ -39,16 +40,24 @@ impl Sink {
     }
 }
 
+#[cfg(target_os = "macos")]
+use crate::terminal::{HEIGHT, INITIAL, WIDTH};
+#[cfg(not(target_os = "macos"))]
+const WIDTH: f32 = 8.;
+#[cfg(not(target_os = "macos"))]
+const HEIGHT: f32 = 17.;
+#[cfg(not(target_os = "macos"))]
+const INITIAL: (u16, u16) = (100, 24);
 fn size((cols, rows): (u16, u16)) -> PtySize {
     PtySize {
         cols,
         rows,
-        pixel_width: cols * super::WIDTH.round() as u16,
-        pixel_height: rows * super::HEIGHT as u16,
+        pixel_width: cols * WIDTH.round() as u16,
+        pixel_height: rows * HEIGHT as u16,
     }
 }
 
-pub(super) fn remote(route: &crate::computers::Route) -> Result<CommandBuilder> {
+pub(crate) fn remote(route: &crate::computers::Route) -> Result<CommandBuilder> {
     use crate::computers::ssh;
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     let destination = &route.host.destination;
@@ -78,17 +87,29 @@ impl Shell {
                 std::path::Path::new(&cwd).is_dir(),
                 "Working directory unavailable: {cwd}"
             );
-            let program = std::env::var_os("SHELL")
-                .filter(|p| std::path::Path::new(p).is_absolute())
-                .unwrap_or_else(|| "/bin/zsh".into());
-            let mut command = CommandBuilder::new(program);
-            command.arg("-l");
+            #[cfg(windows)]
+            let mut command = CommandBuilder::new("powershell.exe");
+            #[cfg(not(windows))]
+            let mut command = {
+                let program = std::env::var_os("SHELL")
+                    .filter(|p| std::path::Path::new(p).is_absolute())
+                    .unwrap_or_else(|| {
+                        if cfg!(target_os = "macos") {
+                            "/bin/zsh".into()
+                        } else {
+                            "/bin/sh".into()
+                        }
+                    });
+                let mut command = CommandBuilder::new(program);
+                command.arg("-l");
+                command
+            };
             command.cwd(cwd);
             Ok(command)
         })
     }
 
-    pub(super) fn spawn(
+    pub(crate) fn spawn(
         wake: Option<Waker>,
         build: impl FnOnce() -> Result<CommandBuilder> + Send + 'static,
     ) -> Self {
@@ -108,6 +129,7 @@ impl Shell {
         Self {
             input,
             output,
+            #[cfg(target_os = "macos")]
             wake,
         }
     }
@@ -118,6 +140,7 @@ impl Shell {
     pub fn read(&self) -> Option<Output> {
         self.output.try_recv().ok()
     }
+    #[cfg(target_os = "macos")]
     pub fn reschedule(&self) {
         if let Some(wake) = &self.wake {
             wake();
@@ -129,7 +152,7 @@ fn run(mut command: CommandBuilder, input: Receiver<Input>, sink: Sink) -> Resul
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
     command.env("TERM_PROGRAM", "Interlinked");
-    let pair = native_pty_system().openpty(size(super::INITIAL))?;
+    let pair = native_pty_system().openpty(size(INITIAL))?;
     let mut reader = pair.master.try_clone_reader()?;
     let mut writer = pair.master.take_writer()?;
     let mut child = pair

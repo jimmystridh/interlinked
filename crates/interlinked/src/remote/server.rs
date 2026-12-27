@@ -25,6 +25,14 @@ const SUBJECT: &str = "urn:t3:params:oauth:token-type:environment-bootstrap";
 const ACCESS: &str = "urn:ietf:params:oauth:token-type:access_token";
 const SCOPES: [&str; 2] = ["orchestration:read", "orchestration:operate"];
 
+fn scopes(terminal: bool) -> Vec<&'static str> {
+    let mut list = SCOPES.to_vec();
+    if terminal {
+        list.extend(["terminal:read", "terminal:operate"]);
+    }
+    list
+}
+
 struct Credentials {
     store: Store,
     pairing: Option<([u8; 32], i64)>,
@@ -33,6 +41,8 @@ struct Credentials {
 
 pub(super) struct Host {
     pub desktop: Desktop,
+    pub shells: super::terminals::Manager,
+    pub terminal: bool,
     pub environment: Uuid,
     pub files: super::attachments::Files,
     addr: SocketAddr,
@@ -53,10 +63,17 @@ pub(super) async fn serve(
         .await
         .with_context(|| format!("Cannot listen on {addr}"))?;
     let addr = listener.local_addr()?;
-    let code = store.grant.is_none().then(secret);
-    let pairing = code.as_ref().map(|c| (digest(c), now() + PAIR_SECONDS));
+    let code = (store.grant.is_none() && store.bootstrap.is_none()).then(secret);
+    let pairing = store
+        .bootstrap
+        .as_ref()
+        .map(|b| (b.digest, b.until))
+        .or_else(|| code.as_ref().map(|c| (digest(c), now() + PAIR_SECONDS)));
     let host = Arc::new(Host {
+        terminal: store.grant.as_ref().is_some_and(|g| g.terminal)
+            || store.bootstrap.as_ref().is_some_and(|b| b.terminal),
         desktop: desktop.clone(),
+        shells: Default::default(),
         files: super::attachments::Files::new(
             desktop
                 .request(|app| Ok(app.roots.data_dir.clone()))
@@ -70,6 +87,9 @@ pub(super) async fn serve(
             tickets: vec![],
         }),
     });
+    if host.terminal {
+        super::terminals::monitor(&host);
+    }
     let app = Router::new()
         .route("/.well-known/t3/environment", get(descriptor))
         .route("/oauth/token", post(exchange))
@@ -194,6 +214,7 @@ async fn exchange(
     }
     let token = secret();
     let grant = Grant {
+        terminal: host.terminal,
         digest: digest(&token),
         expires: now() + ACCESS_SECONDS,
         session: Uuid::new_v4(),
@@ -203,6 +224,7 @@ async fn exchange(
         .desktop
         .request(move |app| {
             let store = Store {
+                bootstrap: None,
                 environment,
                 grant: Some(grant),
             };
@@ -223,7 +245,7 @@ async fn exchange(
     });
     Json(
         json!({"access_token":token,"issued_token_type":ACCESS,"token_type":"Bearer",
-        "expires_in":ACCESS_SECONDS,"scope":SCOPES.join(" ")}),
+        "expires_in":ACCESS_SECONDS,"scope":scopes(host.terminal).join(" ")}),
     )
     .into_response()
 }
@@ -249,7 +271,7 @@ async fn session(State(host): State<Arc<Host>>, headers: HeaderMap) -> Json<Valu
     Json(match auth.authorize(&headers) {
         Some(grant) => {
             json!({"authenticated":true,"auth":wire::auth(),"sessionMethod":"bearer-access-token",
-            "sessionId":grant.session.to_string(),"scopes":SCOPES,"expiresAt":wire::date(grant.expires*1000)})
+            "sessionId":grant.session.to_string(),"scopes":scopes(host.terminal),"expiresAt":wire::date(grant.expires*1000)})
         }
         None => json!({"authenticated":false,"auth":wire::auth()}),
     })

@@ -1,0 +1,37 @@
+# Connect T3 Code directly to Windows or Linux
+
+A direct host runs under your own account. Your phone talks to the computer over Tailscale, including while your Mac sleeps. Each machine has a separate T3 environment and a separate phone grant. The existing SSH helper is still used for sessions you open on the Mac.
+
+## Install on each computer
+
+Download the matching `interlinked-service-*` artifact from the [Interlinked workflow](https://github.com/jimmystridh/interlinked/actions/workflows/ci.yml). Keep the matching `interlinked-host-*` SSH helper installed alongside it. Use the same user and CLI login as the helper.
+
+On **Linux**, extract the service executable, then run these commands from the repository. The systemd user unit starts at login. To start at boot without a login the user manager needs lingering enabled. If your CLIs use another directory, add it to the service's PATH in a systemd user override.
+
+```sh
+install -Dm755 /path/to/interlinked "$HOME/.local/bin/interlinked"
+install -Dm644 packaging/interlinked.service "$HOME/.config/systemd/user/interlinked.service"
+systemctl --user daemon-reload
+systemctl --user enable --now interlinked.service
+systemctl --user status interlinked.service
+```
+
+On **Windows**, place `interlinked.exe` in `$HOME\.local\bin`. Run `packaging\install-service.ps1` under the account that owns the sessions. It creates a limited scheduled task named `Interlinked-T3` at boot and login. The task stores no password. Windows policy may require an elevated PowerShell to register it. The task's local account token cannot use network credentials or encrypted files that require an interactive login.
+
+For manual use, run `interlinked --serve` in a terminal and keep it open. Only one host process may own the profile. A new host waits for a pairing request before opening a listener. The service uses the default profile and binds TCP 3774 on its Tailscale IPv4 address. Allow connections from your phone on the tailnet. Avoid exposing this port to the public internet.
+
+## Pair an iPhone
+
+1. On the Mac, open **Settings → Computers**. Under the connected host, click **Pair phone directly…**. Choose **Sessions only** or **Sessions and terminal**. A paired phone can send prompts, approve actions and read live and archived sessions. Terminal access also permits unrestricted shell commands as the host user.
+2. In T3 Code on the phone, choose **Add environment → Scan QR code**. Scan within five minutes. Repeat for the next computer.
+3. Pick the new environment in T3 Code. Turn off **Share with T3** for that host on your Mac to remove duplicate listings from the Mac environment. This leaves the direct pairing intact.
+
+Alternatively, on the host run `interlinked --pair` or `interlinked --pair --terminal` in a second terminal and scan the printed QR code. Keep the one-time pairing link private. The phone grant expires in 30 days. Run `interlinked --forget-phone` on that host to revoke it before pairing another phone or changing direct terminal access.
+
+## What follows you
+
+Each environment reads its own native session files. A Mac SSH connection and a direct connection see the same underlying histories. Drafts, queues, logical session links, live approval requests and terminal tabs belong to the environment where you started them. Use that environment to answer requests. Avoid sending from two environments at once.
+
+For the Mac environment use **Settings → T3 Remote → Allow phone terminal**. This also covers computers shared through the Mac. Reconnect in T3 to refresh permissions. Changing the setting ends existing phone shells. The terminal runs in the selected session's directory, independent of the harness sandbox. Windows uses PowerShell. Up to 16 phone terminals keep 512 KiB of in-memory scrollback each while the host runs. A phone WebSocket reconnect keeps them alive. Closing the terminal, losing its SSH session, unsharing the host, or restarting the host service ends the shell. Desktop terminal tabs are separate.
+
+To remove the service, revoke pairing first. On Linux, run `systemctl --user disable --now interlinked.service` and remove the user unit. On Windows, run `Stop-ScheduledTask -TaskName Interlinked-T3` followed by `Unregister-ScheduledTask -TaskName Interlinked-T3`.

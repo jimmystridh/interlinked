@@ -65,6 +65,7 @@ pub enum Message {
     Usage(Vec<crate::dashboard::Sample>, bool),
     Picture(std::path::PathBuf, Option<crate::visual::Bitmap>),
     Remote(crate::remote::Event),
+    DirectPair(String, Result<String, String>),
     Health {
         harness: agent_history_lib::Harness,
         result: Result<crate::providers::Health, String>,

@@ -62,7 +62,15 @@ pub fn launch(history: &AgentHistory, id: Uuid, spec: RunSpec, channel: Channel)
 fn worker(id: Uuid) -> Result<()> {
     let (roots, settings) = profile();
     let history = AgentHistory::with_roots(roots);
-    jobs::worker(history.data_dir(), id, |channel, steering, _| {
+    jobs::worker(history.data_dir(), id, |channel, steering, _dir| {
+        #[cfg(windows)]
+        let task: LocalTurn = {
+            let path = _dir.join("request");
+            let input = protocol::read(&mut BufReader::new(File::open(&path)?));
+            fs::remove_file(path)?;
+            input?
+        };
+        #[cfg(not(windows))]
         let task: LocalTurn = protocol::read(&mut io::stdin().lock())?;
         ensure!(
             task.profile == history.data_dir(),
@@ -177,6 +185,16 @@ pub fn command() -> Option<Result<()>> {
         ),
         "--follow-turn" => Some(follow()),
         "--background-service" => Some(serve()),
+        "--serve" => Some(crate::remote::direct::serve()),
+        "--pair" => Some(crate::remote::direct::pair(
+            args.next().as_deref() == Some("--terminal"),
+            false,
+        )),
+        "--pair-url" => Some(crate::remote::direct::pair(
+            args.next().as_deref() == Some("--terminal"),
+            true,
+        )),
+        "--forget-phone" => Some(crate::remote::direct::revoke()),
         _ => None,
     }
 }

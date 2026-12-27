@@ -325,6 +325,7 @@ The QR embeds the host and a one-time credential in a URL fragment. A device
 can exchange it within five minutes for a bearer token. Only the token digest,
 expiration and session and environment IDs persist in the active profile's
 `t3-remote.json`. One paired phone per profile can reconnect for 30 days.
+The grant also stores whether the owner enabled unrestricted terminal access.
 Forgetting it stops the listener and removes the grant. Changing profiles or handing off to the background service closes the
 sockets. The phone reconnects with its existing grant for that profile.
 
@@ -359,6 +360,14 @@ The phone requests command output, recorded patches and Child Sessions by
 item or Session ID. The SSH helper resolves each against the original Session.
 Review presents recorded edits and cannot revert the workspace. Unsupported
 RPCs return an error.
+
+Direct Windows and Linux hosts use the [standalone service](direct-hosts.md).
+They accept a pairing request initiated locally or over the configured SSH
+connection. Each host owns an independent grant. Terminal access is off by
+default. Granting it adds T3 terminal read and operate scopes. Shells use
+the host-resolved Session directory and remain open across socket reconnects.
+Restarting the service, revoking the grant or losing the underlying SSH
+connection closes those shells.
 
 ### Snooze and archive
 

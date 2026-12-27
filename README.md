@@ -165,7 +165,9 @@ their original CLI. These settings apply to Mac sessions started from T3 Remote.
 ## Work on Windows and Linux computers
 
 Interlinked on your Mac can start and resume sessions on another computer
-over SSH. Your paired T3 Code app reaches the same sessions through the Mac.
+over SSH. Your paired T3 Code app can reach them through the Mac. You can
+also [pair your phone directly with each computer](docs/direct-hosts.md)
+to work while the Mac sleeps.
 The host runs the agent in its own project folder with its own CLI login and
 MCP configuration. You don't need a second checkout on the Mac.
 
@@ -298,6 +300,13 @@ the provider default if a model is unavailable on a host.
 
 ## Connect the T3 Code iPhone app over Tailscale
 
+For a standalone Windows or Linux host, install the [direct host service](docs/direct-hosts.md).
+Then open **Settings → Computers → Pair phone directly…** and choose the
+access to grant. Scan each host's code in T3 Code. Each computer has its
+own drafts, queues, session links and approvals.
+
+To use the Mac as your environment, follow these steps.
+
 1. Connect the Mac and iPhone to the same tailnet. Keep Interlinked open
    on the Mac with the live session list selected and the Mac awake.
 2. Open **Settings → T3 Remote → Pair phone**. If macOS asks, allow incoming
@@ -341,8 +350,15 @@ the phone.
 Review shows recorded edits in order. Counts reflect the individual edits,
 including repeated changes to a file. Interlinked does not take Git snapshots
 or support reverting from the phone. Use the Mac to change permissions and
-answer secret questions. T3 terminal, Git, browser, background push and
-T3 Connect relay features are unavailable over this local connection.
+answer secret questions. Git actions, browser previews, background push
+and T3 Connect relay features are unavailable over this local connection.
+
+**Phone terminal** is optional. In **Settings → T3 Remote**, choose **Allow
+phone terminal** and reconnect in T3. It grants the paired phone full
+shell access on the Mac and computers shared through it. Direct hosts
+have their own **Sessions and terminal** pairing option. Each phone shell
+starts in the selected session's folder and keeps up to 512 KiB of output
+across phone reconnects while the host stays running.
 
 ## Activity, goals and usage
 

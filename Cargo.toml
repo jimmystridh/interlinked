@@ -26,3 +26,8 @@ accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "140be42c
 accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9ae3aa843d7301fd3a12ea32cbaf43" }
 accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9ae3aa843d7301fd3a12ea32cbaf43" }
 accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9ae3aa843d7301fd3a12ea32cbaf43" }
+
+[profile.service]
+inherits = "release"
+opt-level = 1
+strip = "symbols"

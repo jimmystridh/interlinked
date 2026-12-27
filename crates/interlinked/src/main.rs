@@ -26,6 +26,8 @@ use interlinked_host::runner;
 mod scenes;
 mod semantic;
 mod service;
+#[path = "terminal/shell.rs"]
+mod shell;
 mod shortcuts;
 mod snooze;
 mod state;

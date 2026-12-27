@@ -1,7 +1,7 @@
 //! PTY I/O runs off the window thread. Each tab owns its Ghostty state and
 //! bounded output queue so one noisy shell cannot fill the app inbox.
 mod attach;
-mod shell;
+use crate::shell;
 pub use attach::loaded_threads;
 
 use std::cell::RefCell;
@@ -23,7 +23,7 @@ use shell::{Input, Output, Shell};
 pub const WIDTH: f32 = 7.8;
 pub const HEIGHT: f32 = 17.;
 pub const SCREEN: &str = "terminal-screen";
-const INITIAL: (u16, u16) = (100, 12);
+pub(crate) const INITIAL: (u16, u16) = (100, 12);
 
 #[derive(Default)]
 pub struct Terminals {

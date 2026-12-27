@@ -341,11 +341,8 @@ impl App {
         let out = self.workers.outbox();
         let key = key.clone();
         std::thread::spawn(move || {
-            use std::os::unix::fs::DirBuilderExt;
             let file = dir.join(format!("{}.png", uuid::Uuid::new_v4()));
-            let result = std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
+            let result = crate::workspace::private_dir()
                 .create(dir)
                 .and_then(|_| std::fs::write(&file, bytes));
             out.send(match result {

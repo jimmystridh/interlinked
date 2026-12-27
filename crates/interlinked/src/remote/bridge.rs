@@ -115,7 +115,7 @@ fn exposed(app: &App, entry: &Entry) -> bool {
         }
 }
 
-fn lookup(app: &App, id: &str) -> Result<SessionKey> {
+pub(super) fn lookup(app: &App, id: &str) -> Result<SessionKey> {
     ensure!(
         app.scope == SessionScope::Live,
         "Return to live sessions on the Mac."

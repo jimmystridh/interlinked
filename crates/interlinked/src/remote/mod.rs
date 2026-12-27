@@ -2,9 +2,11 @@
 mod attachments;
 pub(crate) use attachments::Upload;
 mod bridge;
+pub(crate) mod direct;
 mod protocol;
 mod review;
 mod server;
+mod terminals;
 mod wire;
 
 use anyhow::{bail, Context, Result};
@@ -21,12 +23,21 @@ use crate::state::App;
 use crate::workers::{Message, Outbox};
 
 const PORT: u16 = 3774;
+fn port() -> u16 {
+    std::env::var("INTERLINKED_T3_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|p| *p > 1024)
+        .unwrap_or(PORT)
+}
 const PAIR_SECONDS: i64 = 300;
 const ACCESS_SECONDS: i64 = 30 * 86400;
 const FILE: &str = "t3-remote.json";
 
 #[derive(Serialize, Deserialize)]
 struct Grant {
+    #[serde(default)]
+    terminal: bool,
     digest: [u8; 32],
     expires: i64,
     session: Uuid,
@@ -34,6 +45,8 @@ struct Grant {
 
 #[derive(Serialize, Deserialize)]
 struct Store {
+    #[serde(skip)]
+    bootstrap: Option<direct::Pairing>,
     environment: Uuid,
     grant: Option<Grant>,
 }
@@ -43,6 +56,7 @@ impl Store {
         match std::fs::read(dir.join(FILE)) {
             Ok(data) => Ok(serde_json::from_slice(&data)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self {
+                bootstrap: None,
                 environment: Uuid::new_v4(),
                 grant: None,
             }),
@@ -61,6 +75,7 @@ impl Store {
 
 #[derive(Default)]
 pub struct Remote {
+    pub terminal: bool,
     #[cfg(test)]
     pairing_url: Option<String>,
     changes: Option<tokio::sync::watch::Sender<u64>>,
@@ -210,6 +225,10 @@ impl App {
             }
         };
         store.grant = store.grant.filter(|g| g.expires > Utc::now().timestamp());
+        self.listen(store, pairing);
+    }
+
+    fn listen(&mut self, store: Store, pairing: bool) {
         if !pairing && store.grant.is_none() {
             return;
         }
@@ -223,13 +242,15 @@ impl App {
             started_ms: self.now_ms(),
             _stop: Some(stop),
             paired: store.grant.is_some(),
+            terminal: store.grant.as_ref().is_some_and(|g| g.terminal)
+                || store.bootstrap.as_ref().is_some_and(|b| b.terminal),
             ..Default::default()
         };
         self.refresh_models(false);
         self.load_shared_models();
         std::thread::spawn(move || {
             let start = || -> Result<()> {
-                let addr = SocketAddr::from((tailscale_ip()?, PORT));
+                let addr = SocketAddr::from((tailscale_ip()?, port()));
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?
@@ -246,6 +267,29 @@ impl App {
                 });
             }
         });
+    }
+
+    pub fn toggle_phone_terminal(&mut self) {
+        if self.demo.is_some() || !self.remote.paired {
+            return;
+        }
+        let result = Store::load(&self.roots.data_dir).and_then(|mut s| {
+            s.grant.as_mut().context("No paired phone")?.terminal = !self.remote.terminal;
+            s.save(&self.roots.data_dir)
+        });
+        if let Err(e) = result {
+            self.toast(
+                "Could not change terminal access",
+                Some(e.to_string()),
+                true,
+            );
+            return;
+        }
+        self.remote = Remote {
+            paired: true,
+            ..Remote::default()
+        };
+        self.start_remote(false);
     }
 
     pub fn stop_remote(&mut self) {

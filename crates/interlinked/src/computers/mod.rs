@@ -527,6 +527,7 @@ pub struct Computers {
     pub filter: Option<Uuid>,
     pub discovering: bool,
     pub hosts: BTreeMap<String, Computer>,
+    pub direct: Option<crate::remote::direct::Card>,
     pub address: TextEdit,
     pub error: Option<String>,
     pub new_on: Option<String>,

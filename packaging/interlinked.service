@@ -1,0 +1,14 @@
+[Unit]
+Description=Interlinked direct T3 host
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/interlinked --serve
+Environment="PATH=%h/.local/bin:%h/.cargo/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin"
+Restart=on-failure
+RestartSec=10
+UMask=0077
+
+[Install]
+WantedBy=default.target

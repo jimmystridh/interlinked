@@ -566,6 +566,10 @@ impl App {
                 true
             }
             Message::Remote(event) => event.handle(self),
+            Message::DirectPair(name, result) => {
+                self.show_direct(name, result);
+                true
+            }
             Message::Health { harness, result } => {
                 self.providers.loading.remove(&harness);
                 self.providers.checks.insert(harness, result);

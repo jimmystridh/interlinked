@@ -16,7 +16,7 @@ jobs:
   host:
     name: Remote host on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -25,10 +25,12 @@ jobs:
             artifact: linux-x86_64
             target: x86_64-unknown-linux-musl
             binary: interlinked-host
+            service: interlinked
           - os: windows-latest
             artifact: windows-x86_64
             target: x86_64-pc-windows-msvc
             binary: interlinked-host.exe
+            service: interlinked.exe
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -44,6 +46,14 @@ jobs:
         with:
           name: interlinked-host-${{ matrix.artifact }}
           path: target/${{ matrix.target }}/release/${{ matrix.binary }}
+          if-no-files-found: error
+
+      - name: Build independent T3 host
+        run: cargo build --locked --profile service -p interlinked --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: interlinked-service-${{ matrix.artifact }}
+          path: target/${{ matrix.target }}/service/${{ matrix.service }}
           if-no-files-found: error
 
   desktop:

@@ -119,7 +119,41 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 move |s| s.disconnect_computer(&target, remove),
             ));
         }
-        body = body.child(item.child(controls));
+        if c.online() && s.demo.is_none() {
+            let dest = name.clone();
+            item = item
+                .child(controls)
+                .child(action(k, "Pair phone directly…", move |s| {
+                    s.prepare_direct(&dest)
+                }));
+            if let Some(card) = machines.direct.as_ref().filter(|v| v.name == *name) {
+                let mut buttons = line();
+                if !card.busy && card.qr.is_none() {
+                    let dest = name.clone();
+                    buttons = buttons.child(action(k, "Sessions only", move |s| {
+                        s.request_direct(&dest, false)
+                    }));
+                    let dest = name.clone();
+                    buttons = buttons.child(action(k, "Sessions and terminal", move |s| {
+                        s.request_direct(&dest, true)
+                    }));
+                }
+                buttons = buttons.child(action(k, "Close", |s| s.computers.direct = None));
+                item = item.child(note(k, &card.message));
+                if let Some(qr) = &card.qr {
+                    item = item.child(
+                        row()
+                            .w_full()
+                            .justify_center()
+                            .child(rune::el().size(245., 245.).pixels(qr)),
+                    );
+                }
+                item = item.child(buttons);
+            }
+            body = body.child(item);
+        } else {
+            body = body.child(item.child(controls));
+        }
     }
     body
 }

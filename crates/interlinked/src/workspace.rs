@@ -154,7 +154,6 @@ impl Workspace {
             .collect();
         let (tx, rx) = mpsc::channel::<Write>();
         let thread = thread::spawn(move || {
-            use std::os::unix::fs::DirBuilderExt;
             let mut dirty = HashMap::new();
             while let Ok(first) = rx.recv() {
                 let mut flush = None;
@@ -178,10 +177,7 @@ impl Workspace {
                     if dirty.is_empty() {
                         return Ok(());
                     }
-                    std::fs::DirBuilder::new()
-                        .recursive(true)
-                        .mode(0o700)
-                        .create(&dir)?;
+                    crate::workspace::private_dir().create(&dir)?;
                     store.update_section("sessions", |rows| {
                         for (key, value) in &dirty {
                             if let Some(record) = value {
@@ -650,6 +646,17 @@ impl Composer {
             ..Default::default()
         }
     }
+}
+
+pub fn private_dir() -> std::fs::DirBuilder {
+    let mut dir = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        dir.mode(0o700);
+    }
+    dir.recursive(true);
+    dir
 }
 
 #[cfg(test)]
