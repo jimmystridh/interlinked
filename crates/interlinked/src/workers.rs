@@ -102,6 +102,7 @@ pub enum Message {
         generation: u64,
         update: crate::runner::Update,
     },
+    LiveCatalog(Vec<Entry>),
     Catalog {
         scope: SessionScope,
         entries: Vec<Entry>,
@@ -374,6 +375,13 @@ impl Workers {
                         labels,
                     }) {
                         return;
+                    }
+                    if scope == SessionScope::Archive {
+                        let entries =
+                            catalog::load(&history, &resolver, &mut previews, SessionScope::Live);
+                        if !outbox.send(Message::LiveCatalog(entries)) {
+                            return;
+                        }
                     }
                     changed_since = changed_since.filter(|at| *at > loaded_at);
                     loop {

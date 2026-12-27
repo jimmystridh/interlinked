@@ -344,6 +344,31 @@ fn the_phone_cannot_answer_private_questions_or_reply_to_the_wrong_id() {
 }
 
 #[test]
+fn phone_keeps_live_sessions_and_drafts_while_desktop_browses_the_archive() {
+    use agent_history_lib::SessionScope;
+    let mut app = fixture();
+    let live = app.selected.clone().unwrap();
+    let id = bridge::thread_id(&app, &live);
+    let path = app.selected_entry().unwrap().meta.path.clone().unwrap();
+    app.set_scope(SessionScope::Archive);
+    app.reload_catalog_now();
+    let archived = app.selected.clone();
+    assert!(app.catalog.get(&live).is_none());
+    assert_eq!(bridge::lookup(&app, &id).unwrap(), live);
+    assert!(app.can_send(&live));
+    let new = json!({"commandId":"create","threadId":"phone","projectId":wire::project_id(&path),
+        "modelSelection":{"instanceId":"codex","model":wire::DEFAULT},"runtimeMode":"approval-required","interactionMode":"default"});
+    bridge::execute(&mut app, &new, true, [1; 32]).unwrap();
+    let draft = bridge::lookup(&app, "phone").unwrap();
+    assert!(app.catalog.get(&draft).is_none());
+    assert_eq!(app.scope, SessionScope::Archive);
+    assert_eq!(app.selected, archived);
+    app.set_scope(SessionScope::Live);
+    assert!(app.catalog.get(&draft).is_some());
+    assert!(app.catalog.get(&live).is_some());
+}
+
+#[test]
 fn the_phone_loses_access_to_existing_threads_and_projects_when_sharing_stops() {
     let mut app = fixture();
     crate::computers::demo(&mut app);

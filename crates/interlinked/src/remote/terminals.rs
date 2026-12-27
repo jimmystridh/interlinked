@@ -257,7 +257,7 @@ pub(super) async fn command(host: &Host, tag: &str, p: &Value) -> Result<Value> 
         .request(move |s| {
             ensure!(s.demo.is_none(), "No shell in demo mode");
             let key = bridge::lookup(s, &id)?;
-            let entry = s.catalog.get(&key).context("Missing session")?;
+            let entry = s.catalog.live().get(&key).context("Missing session")?;
             ensure!(!entry.meta.archived, "Restore the session first");
             Ok((
                 entry.meta.path.clone().context("Missing directory")?,

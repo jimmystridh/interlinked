@@ -555,6 +555,13 @@ impl App {
         changed
     }
 
+    fn prepare_live(&mut self, entries: &mut Vec<Entry>) {
+        self.computers.include(entries, false);
+        self.promote(entries);
+        self.work.include(entries);
+        entries.retain(|e| self.computers.visible(e, false));
+    }
+
     fn apply(&mut self, message: Message) -> bool {
         match message {
             Message::PullUpdate(event) => {
@@ -680,6 +687,18 @@ impl App {
                 generation,
                 update,
             } => self.turn_update(key, generation, update),
+            Message::LiveCatalog(mut entries) => {
+                if self.scope != SessionScope::Archive {
+                    return false;
+                }
+                self.prepare_live(&mut entries);
+                self.pairs.sync_activity(&mut entries);
+                let changed = self.catalog.live_mut().merge(entries);
+                self.rejoin_turns();
+                self.link_recorded_sessions();
+                self.drain_queues();
+                changed
+            }
             Message::Catalog {
                 scope,
                 mut entries,
@@ -689,19 +708,19 @@ impl App {
                 if scope != self.scope {
                     return false;
                 }
+                if scope == SessionScope::Live {
+                    self.prepare_live(&mut entries);
+                } else {
+                    self.computers.include(&mut entries, true);
+                    for entry in &mut entries {
+                        entry.meta.archived = true;
+                    }
+                }
                 let stars_changed = stars != self.stars;
                 self.stars = stars;
                 let stars_changed = self.set_labels(labels) | stars_changed;
                 let first_load = !self.catalog.is_loaded();
                 let selected_at = self.selected_position();
-                if self.scope == SessionScope::Live {
-                    self.computers.include(&mut entries, false);
-                    self.promote(&entries);
-                    self.work.include(&mut entries);
-                    entries.retain(|e| self.computers.visible(e, false));
-                } else {
-                    self.computers.include(&mut entries, true);
-                }
                 self.pairs.sync_activity(&mut entries);
                 let changed = self.catalog.merge(entries);
                 self.rejoin_turns();
@@ -879,7 +898,7 @@ impl App {
         let pair = self.pairs.pair(key)?;
         let locators = pair
             .peers()
-            .map(|k| self.catalog.get(k).map(|e| e.meta.locator()))
+            .map(|k| self.catalog.any(k).map(|e| e.meta.locator()))
             .collect::<Option<_>>()?;
         Some((pair.clone(), locators))
     }
@@ -1236,7 +1255,7 @@ impl App {
         self.models.picker = None;
         self.snoozes.showing = false;
         self.scope = scope;
-        self.catalog = Catalog::ordered_by(order_for(self.mode, self.recent_order));
+        self.catalog.switch(scope);
         self.items.clear();
         self.tabs.clear();
         self.selected = None;
@@ -1246,6 +1265,9 @@ impl App {
         #[cfg(target_os = "macos")]
         {
             self.terminals.visible = None;
+        }
+        if self.catalog.is_loaded() {
+            self.rebuild_items();
         }
         self.workers.refresh_catalog(scope);
     }
@@ -1740,7 +1762,7 @@ impl App {
         let keys =
             std::iter::once(key).chain(self.pairs.pair(key).into_iter().flat_map(|p| p.peers()));
         for native in keys {
-            if let Some(entry) = self.catalog.get(native) {
+            if let Some(entry) = self.catalog.any(native) {
                 if let Some(blocker) = self
                     .workers
                     .check_blocker(native.clone(), entry.meta.clone())
@@ -1895,7 +1917,7 @@ impl App {
 
     pub fn supports(&self, key: &SessionKey, operation: SessionOperation) -> bool {
         if self.is_ssh(key) {
-            let Some(entry) = self.catalog.get(key) else {
+            let Some(entry) = self.catalog.any(key) else {
                 return false;
             };
             let local = self.work.local(key);
@@ -1921,7 +1943,7 @@ impl App {
             return false;
         }
         self.catalog
-            .get(key)
+            .any(key)
             .is_some_and(|entry| self.history().supports(&entry.meta, operation))
     }
 

@@ -17,6 +17,7 @@ pub(super) fn supports(tag: &str) -> bool {
 
 fn projects(app: &App) -> BTreeSet<String> {
     app.catalog
+        .live()
         .entries()
         .filter(|e| bridge::exposed(app, e))
         .filter_map(|e| e.meta.path.clone())
@@ -58,6 +59,7 @@ fn resolve(app: &App, tag: &str, p: &Value) -> Result<String> {
     if mobile::writes(tag) {
         for e in app
             .catalog
+            .live()
             .entries()
             .filter(|e| e.meta.path.as_deref() == Some(&path))
         {
@@ -105,6 +107,7 @@ async fn one(desktop: &super::Desktop, tag: &str, mut payload: Value) -> Result<
                     app.remote.checkouts.get(&target) == Some(&cwd)
                         && !app
                             .catalog
+                            .live()
                             .entries()
                             .any(|e| e.meta.path.as_deref() == Some(&target)),
                     "Only unused worktrees created by this phone can be removed"
@@ -309,7 +312,7 @@ pub(super) async fn command(host: &Host, tag: &str, p: &Value) -> Result<Value> 
             host.desktop.request(move|app|{
                 let mut threads=vec![];
                 let root=resolve(app,"pullRequests.linkedThreads",&p)?;
-                for e in app.catalog.entries().filter(|e|e.meta.path.as_deref()==Some(&root)&&bridge::exposed(app,e)){
+                for e in app.catalog.live().entries().filter(|e|e.meta.path.as_deref()==Some(&root)&&bridge::exposed(app,e)){
                     if app.pull_links(&e.key()).iter().any(|l|p["repository"]==l.repo&&p["number"]==l.number){
                         threads.push(json!({"id":bridge::thread_id(app,&e.key()),"projectId":p["projectId"],"title":e.title,"archivedAt":null}))
                     }
@@ -338,7 +341,7 @@ pub(super) fn metadata(
             && cmd["title"].is_null(),
         "Only idle branch and worktree changes are supported"
     );
-    let entry = app.catalog.get(key).context("Session missing")?;
+    let entry = app.catalog.live().get(key).context("Session missing")?;
     let cwd = entry.meta.path.as_deref().context("Missing checkout")?;
     let c = &app.composers[key];
     let root = c.record.phone_root.as_deref().unwrap_or(cwd);
@@ -384,8 +387,8 @@ pub(super) fn metadata(
         c.record.phone_root = Some(root);
         c.record.phone_branch = branch;
         let new = c.record.entry().context("Missing draft")?;
-        app.catalog.remove_local(key);
-        app.catalog.insert_local(new);
+        app.catalog.live_mut().remove_local(key);
+        app.catalog.live_mut().insert_local(new);
         app.save_draft(key);
     } else {
         let choice = app.choice(key);
@@ -427,7 +430,7 @@ pub(super) fn metadata(
         let original = uuid::Uuid::new_v4().to_string();
         app.composers.get_mut(key).unwrap().record.remote_id = Some(original);
         app.save_draft(key);
-        app.catalog.insert_local(record.entry().unwrap());
+        app.catalog.live_mut().insert_local(record.entry().unwrap());
         app.work.set(&draft, Some(record));
     }
     app.rebuild_items();

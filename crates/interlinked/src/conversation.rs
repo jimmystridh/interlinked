@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::thread;
 
-use agent_history_lib::{Harness, Part, Role, SessionOperation, SessionScope, Transcript};
+use agent_history_lib::{Harness, Part, Role, SessionOperation, Transcript};
 use rune::TextEdit;
 use tokio::sync::watch;
 
@@ -129,6 +129,7 @@ impl App {
         if self.is_ssh(key) {
             let Some(name) = self
                 .catalog
+                .live()
                 .get(key)
                 .and_then(|e| e.meta.path.as_deref())
                 .and_then(crate::computers::split)
@@ -188,7 +189,7 @@ impl App {
 
     pub(crate) fn can_send(&self, key: &SessionKey) -> bool {
         self.computers.transferring.as_ref() != Some(key)
-            && self.scope == SessionScope::Live
+            && self.catalog.live().get(key).is_some()
             && self.supports(key, SessionOperation::Continue)
             && self.snoozes.until(key).is_none()
     }
@@ -227,7 +228,7 @@ impl App {
         if !self.can_send(key) || self.running(key) {
             return;
         }
-        let Some(entry) = self.catalog.get(key) else {
+        let Some(entry) = self.catalog.live().get(key) else {
             return;
         };
         let choice = self
@@ -308,7 +309,7 @@ impl App {
         }
         if let Some(pair) = self.pairs.pair(key).cloned() {
             for native in pair.peers() {
-                let Some(peer) = self.catalog.get(native) else {
+                let Some(peer) = self.catalog.live().get(native) else {
                     if !queued {
                         self.toast("Linked session unavailable",Some("Refresh the session list or restore the missing session before sending.".into()),true);
                         self.workers.refresh_catalog(self.scope);
@@ -338,6 +339,7 @@ impl App {
         {
             if self
                 .catalog
+                .live()
                 .get(parent)
                 .is_none_or(|e| e.meta.path != source.path)
             {
@@ -508,11 +510,12 @@ impl App {
     }
 
     pub fn rejoin_turns(&mut self) {
-        if self.demo.is_some() || self.scope != SessionScope::Live {
+        if self.demo.is_some() {
             return;
         }
         let pending: Vec<_> = self
             .catalog
+            .live()
             .entries()
             .filter_map(|entry| {
                 let key = entry.key();
@@ -568,13 +571,12 @@ impl App {
     }
 
     pub fn link_recorded_sessions(&mut self) {
-        if self.scope != SessionScope::Live
-            || !self.work.records.values().any(|r| r.linking.is_some())
-        {
+        if !self.work.records.values().any(|r| r.linking.is_some()) {
             return;
         }
         let ready: Vec<_> = self
             .catalog
+            .live()
             .entries()
             .filter_map(|entry| {
                 let key = entry.key();
@@ -584,7 +586,7 @@ impl App {
                     .pair(&key)
                     .is_none_or(|p| p.member(target.harness).is_none())
                     && target.harness != key.harness
-                    && self.catalog.get(target).is_some())
+                    && self.catalog.live().get(target).is_some())
                 .then(|| (key, target.clone()))
             })
             .collect();
@@ -760,7 +762,10 @@ impl App {
                 if self.selected.as_ref() != Some(&key) {
                     self.toast(
                         notice,
-                        self.catalog.get(&key).map(|entry| entry.title.clone()),
+                        self.catalog
+                            .live()
+                            .get(&key)
+                            .map(|entry| entry.title.clone()),
                         false,
                     );
                 }
@@ -855,6 +860,7 @@ impl App {
                 self.check_blocker(&key);
                 if let Some(name) = self
                     .catalog
+                    .live()
                     .get(&key)
                     .and_then(|e| e.meta.path.as_deref())
                     .and_then(crate::computers::split)

@@ -98,7 +98,7 @@ impl App {
         }
         let now = self.now_ms();
         if let Some(until) = until {
-            if self.scope != SessionScope::Live
+            if self.catalog.live().get(key).is_none()
                 || until <= now
                 || self
                     .composers
@@ -150,7 +150,7 @@ impl App {
             return false;
         }
         if self.service.alerts {
-            for entry in self.catalog.entries() {
+            for entry in self.catalog.live().entries() {
                 let key = entry.key();
                 if self.snoozes.until(&key).is_some_and(|ms| ms <= now) {
                     self.notify_session(&key, "Snooze ended");

@@ -136,6 +136,8 @@ impl SidebarItem {
 
 #[derive(Default)]
 pub struct Catalog {
+    // When the sidebar shows the archive, turns and phone commands still own live sessions.
+    background: Option<Box<Catalog>>,
     entries: HashMap<SessionKey, Entry>,
     /// Shown order, most recent first; changes only in `resort` or `replace`.
     order: Vec<SessionKey>,
@@ -151,6 +153,35 @@ impl Catalog {
             order_by,
             ..Self::default()
         }
+    }
+
+    pub fn switch(&mut self, scope: SessionScope) {
+        let order = self.order_by;
+        match scope {
+            SessionScope::Archive => {
+                let live = std::mem::replace(self, Self::ordered_by(order));
+                self.background = Some(Box::new(live));
+            }
+            SessionScope::Live => {
+                *self = self.background.take().map(|c| *c).unwrap_or_default();
+                self.set_order_by(order);
+            }
+        }
+    }
+
+    pub fn live(&self) -> &Self {
+        self.background.as_deref().unwrap_or(self)
+    }
+
+    pub fn live_mut(&mut self) -> &mut Self {
+        match self.background {
+            Some(ref mut live) => live,
+            None => self,
+        }
+    }
+
+    pub fn any(&self, key: &SessionKey) -> Option<&Entry> {
+        self.get(key).or_else(|| self.background.as_ref()?.get(key))
     }
 
     pub fn order_by(&self) -> RecentOrder {
@@ -204,7 +235,10 @@ impl Catalog {
         self.order.retain(|k| k != key);
         self.rerank();
     }
-    pub fn retain(&mut self, keep: impl Fn(&Entry) -> bool) {
+    pub fn retain(&mut self, keep: impl Fn(&Entry) -> bool + Copy) {
+        if let Some(live) = &mut self.background {
+            live.retain(keep);
+        }
         self.entries.retain(|_, entry| keep(entry));
         self.order.retain(|key| self.entries.contains_key(key));
         self.rerank();

@@ -363,8 +363,8 @@ own drafts, queues, session links and approvals.
 
 To use the Mac as your environment, follow these steps.
 
-1. Connect the Mac and iPhone to the same tailnet. Keep Interlinked open
-   on the Mac with the live session list selected and the Mac awake.
+1. Connect the Mac and iPhone to the same tailnet. Keep the Mac awake
+   and Interlinked running.
 2. Open **Settings → T3 Remote → Pair phone**. If macOS asks, allow incoming
    connections for **Interlinked**.
 3. In [T3 Code from the App Store](https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824),

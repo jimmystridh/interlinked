@@ -663,20 +663,20 @@ impl Computers {
 impl App {
     pub fn is_ssh(&self, key: &SessionKey) -> bool {
         self.catalog
-            .get(key)
+            .any(key)
             .and_then(|e| e.meta.path.as_deref())
             .is_some_and(|p| p.starts_with(SCHEME))
     }
 
     pub fn session_route(&self, key: &SessionKey) -> Result<Option<Route>> {
-        let entry = self.catalog.get(key).context("Missing session")?;
+        let entry = self.catalog.any(key).context("Missing session")?;
         let Some(mut route) = self.computers.route(entry, self.work.local(key))? else {
             return Ok(None);
         };
         if let Some(pair) = self.pairs.pair(key) {
             let mut routes = Vec::new();
             for k in pair.peers() {
-                let other = self.catalog.get(k).context("Missing linked session")?;
+                let other = self.catalog.any(k).context("Missing linked session")?;
                 let peer = self
                     .computers
                     .route(other, false)?

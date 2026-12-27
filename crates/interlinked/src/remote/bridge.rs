@@ -93,8 +93,7 @@ pub(super) fn thread_id(app: &App, key: &SessionKey) -> String {
 
 pub(super) fn exposed(app: &App, entry: &Entry) -> bool {
     let key = entry.key();
-    app.scope == SessionScope::Live
-        && PROVIDERS.contains(&key.harness)
+    PROVIDERS.contains(&key.harness)
         && entry
             .meta
             .path
@@ -118,11 +117,8 @@ pub(super) fn exposed(app: &App, entry: &Entry) -> bool {
 }
 
 pub(super) fn lookup(app: &App, id: &str) -> Result<SessionKey> {
-    ensure!(
-        app.scope == SessionScope::Live,
-        "Return to live sessions on the Mac."
-    );
     app.catalog
+        .live()
         .entries()
         .find(|e| thread_id(app, &e.key()) == id && exposed(app, e))
         .map(Entry::key)
@@ -174,7 +170,7 @@ pub(super) fn row(app: &App, entry: &Entry) -> Row {
         parent: record
             .and_then(|r| r.relation.as_ref())
             .filter(|r| r.kind == crate::workspace::Kind::Delegate)
-            .and_then(|r| app.catalog.get(&r.parent))
+            .and_then(|r| app.catalog.live().get(&r.parent))
             .filter(|e| exposed(app, e))
             .map(|e| thread_id(app, &e.key())),
         queue: VecDeque::new(),
@@ -240,6 +236,7 @@ fn archive_entries(app: &App) -> Vec<Entry> {
 
 fn shared_rows(app: &App) -> Vec<Row> {
     app.catalog
+        .live()
         .entries()
         .filter(|e| exposed(app, e))
         .map(|e| row(app, e))
@@ -327,7 +324,7 @@ impl Desktop {
                         app.supports(&key, SessionOperation::Archive),
                         "This session cannot be archived"
                     );
-                    app.catalog.get(&key).cloned()
+                    app.catalog.live().get(&key).cloned()
                 } else {
                     archive_entries(app)
                         .into_iter()
@@ -425,10 +422,7 @@ impl Desktop {
     pub async fn shell(&self) -> Result<Value> {
         let rows = self
             .request(|app| {
-                ensure!(
-                    app.scope == SessionScope::Live && app.catalog.is_loaded(),
-                    "Live sessions loading"
-                );
+                ensure!(app.catalog.live().is_loaded(), "Live sessions loading");
                 Ok(shared_rows(app))
             })
             .await?;
@@ -469,7 +463,7 @@ impl Desktop {
                 }
                 let root = root.as_str();
                 let entry = if let Ok(key) = lookup(app, root) {
-                    app.catalog.get(&key).context("Missing session")?
+                    app.catalog.live().get(&key).context("Missing session")?
                 } else {
                     archives = archive_entries(app);
                     archives
@@ -630,10 +624,7 @@ impl Desktop {
             let token = field(&command, "commandId")?.to_owned();
             let previous = self
                 .request(move |app| {
-                    ensure!(
-                        app.remote.source && app.scope == SessionScope::Live,
-                        "Enable phone files and Git first"
-                    );
+                    ensure!(app.remote.source, "Enable phone files and Git first");
                     Ok(app
                         .remote
                         .commands
@@ -858,11 +849,10 @@ fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
         "Invalid thread ID"
     );
     ensure!(
-        app.scope == SessionScope::Live
-            && !app
-                .catalog
-                .entries()
-                .any(|e| thread_id(app, &e.key()) == id),
+        !app.catalog
+            .live()
+            .entries()
+            .any(|e| thread_id(app, &e.key()) == id),
         "Thread already exists or workspace unavailable"
     );
     ensure!(
@@ -879,6 +869,7 @@ fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
     let project = field(cmd, "projectId")?;
     let cwd = app
         .catalog
+        .live()
         .entries()
         .filter(|e| exposed(app, e))
         .filter_map(|e| e.meta.path.as_ref())
@@ -930,7 +921,7 @@ fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
             .map(str::to_owned),
         ..Default::default()
     };
-    app.catalog.insert_local(record.entry().unwrap());
+    app.catalog.live_mut().insert_local(record.entry().unwrap());
     app.work.set(&key, Some(record));
     app.rebuild_items();
     Ok(key)
