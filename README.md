@@ -71,9 +71,16 @@ the list and leaves its local data and CLI login intact.
 ## Continue a session
 
 On the Mac, click the folder beside search to filter by project. Search by
-name or path and click a star to pin or unpin a project. Use the arrow keys
-and Return to choose a project, or choose **All projects** to clear it.
-Interlinked remembers the computer, project and pins when you reopen the profile.
+folder, path or computer. Enter several words in any order to narrow the list.
+Use ↑, ↓ and Return to choose, or Escape to cancel. The × in the search
+field clears your typing. **All projects** removes the filter. Click a star
+to pin a project. Interlinked remembers the computer, project and pins.
+
+Use **Session group → New group…** on a session to name a group. Drag a row
+by its grip to change its position or move it into a group. Click a group
+heading to collapse it. Its **•••** menu can star, unstar, snooze, wake or
+ungroup its sessions. T3 shares names, order and stars with the paired Mac.
+A star appears as a pin in T3.
 
 1. Select a row or use **⌘K** to find a session by title, project, message,
    ID, remote operating system or SSH destination.
@@ -152,6 +159,18 @@ Open **Session browser** from the command palette or type
 isolated WebKit window. For a remote session, Interlinked tunnels the
 preview from that computer over SSH.
 
+- **+ Tab** opens another tab for the same session. Use the size menu to
+  check phone and tablet widths. **Profile…** on macOS 14 or later opens
+  a persistent browser profile. SSH previews always use private storage.
+- On an HTTPS site, **Import cookies…** accepts a Netscape cookies.txt
+  export up to 2 MiB. It imports cookies matching the current host. Protect
+  the export like a password and remove it when finished.
+- With **Allow phone terminal** enabled, choose **Share to phone…** on the
+  Mac. In the paired Mac environment in T3, open the session's browser to
+  watch the tab. Signed-in content is visible. This view is read-only.
+  Choose **Stop sharing** to end it. Leaving the site or closing the tab
+  ends it too.
+
 - **Pick** selects an element, **Annotate** marks a region and **Capture**
   takes a screenshot. Add a note and review the attachment in the draft.
 - **Record** captures a silent animated GIF of up to 15 seconds and 8 MiB.
@@ -187,6 +206,12 @@ layout icon in the focused pane. Repeat the active layout shortcut to keep
 only the focused pane. Closing a pane leaves its running turn alone.
 
 ## Manage MCP servers
+
+With a remote session open, use **Settings → MCP servers → Remote** to
+copy a global server to that project. Copies start disabled. Check the
+command and variables on the destination before enabling it. For OAuth,
+sign in using the provider CLI in the integrated terminal. The selected
+computer keeps its own credentials.
 
 Open **Settings → MCP servers → Add server**. Choose a local command or an
 HTTP endpoint, then select one or all harnesses. **Current folder**
@@ -283,7 +308,7 @@ connections in this profile and reconnects at launch.
 - **Terminal** opens an SSH shell in the selected session's working directory
   using the integrated Ghostty terminal. Windows uses PowerShell. A shell
   ends when its connection closes.
-- You can attach up to 16 files totaling 8 MiB per turn, paste images, start
+- You can attach up to 16 files totaling 32 MiB per turn, paste images, start
   a side chat, fork, compact, archive or restore. Attachments are copied to
   a private turn folder on the host and removed on completion. Use skills
   installed on the host. The model picker shows the host's available agents.
@@ -396,7 +421,7 @@ port 3774. Your tailnet must allow the phone to reach that port. The QR uses
 HTTP over Tailscale. No public URL, separate T3 server or T3 Connect account
 is required. Paired profiles retry automatically when Tailscale returns. The demo has no listener.
 
-Attach up to 16 files totaling 8 MiB per message. Uploads stay in the Mac
+Attach up to 16 files totaling 32 MiB per message. Uploads stay in the Mac
 profile and are copied to the selected computer when the turn starts. While
 the agent works, queue a follow-up and edit, reorder or cancel it before it
 runs. Finish the turn and clear the queue before archiving. Open Archived
@@ -404,8 +429,14 @@ in T3 Code to restore a session. Browsing Archived on the Mac leaves the
 phone's live sessions available.
 
 Review shows recorded edits in order. Counts reflect the individual edits,
-including repeated changes to a file. Use the Mac to change permissions
-and answer secret questions. Background push and T3 Connect relay features
+including repeated changes to a file. Answer secret questions on the Mac.
+**Settings → T3 Remote → Allow phone agent settings** is off by default.
+Enabling it lets the paired phone change permissions, including full
+access, on idle sessions with empty queues. It also lets the phone
+configure global MCP commands on the Mac. Those commands can run as your
+Mac user. Keep credentials and project-specific settings on the host.
+Reconnect T3 after changing access. Available model controls include
+reasoning effort and service tier when supported by the provider. Background push and T3 Connect relay features
 are unavailable over this local connection.
 
 ### Continue on another device
@@ -490,11 +521,17 @@ Review each proposed send on the Mac. See [client setup and tools](docs/usage-ap
    the current token from this Mac.
 3. Search by key, text, or a query such as `jql: project = API ORDER BY updated DESC`.
    An empty query shows unfinished issues assigned to you. You can also
-   type **/jira API-142** in a session. The search shows up to 20 issues.
+   type **/jira API-142** in a session. Browse 20 issues per page.
+   **Save search** keeps a query with this account. Use **Account** to
+   switch between saved sites and users.
 4. Choose **View** and **Add to draft** to include the link, status,
    assignee and description as context. Review the draft before sending it.
    **Review comment…** and **Change status…** require confirmation before
    posting. Use **Open in Jira** for transitions that require other fields.
+5. **New issue…** creates an issue after review. On an existing issue,
+   edit the summary, find an assignee, unassign it or read recent comments.
+   **Link to session** saves a shortcut in this session without writing
+   to Jira or adding issue text to a prompt.
 
 ## Notifications and voice
 
@@ -510,6 +547,15 @@ process the audio. Choose **Finish dictation** or wait up to one minute.
 Review the text in the original draft and press Return to send. Cancel
 discards the recording. **Read aloud** speaks the latest reply, up to 20,000
 characters. Demo mode never uses these system services.
+
+In **Voice settings…**, leave the model blank for Apple Speech or install
+whisper-cli and enter an absolute path to a whisper.cpp model for local
+transcription. Enter vocabulary as comma-separated terms. To clean up
+drafts, enter an installed Ollama model. Interlinked sends the transcript
+to the local Ollama server on port 11434 and keeps the original text if
+cleanup fails. Set a letter to hold **Control + Option + letter** to talk
+while Interlinked is active. Release the keys to transcribe. Save your
+settings before dictating.
 
 ## Visual replies
 

@@ -340,7 +340,7 @@ read the worker's event log. Reconnecting only follows the saved ID. A lost
 observer leaves approvals pending. A Stop is an explicit control message.
 The Mac stores the ID with the draft before sending and remembers recent
 phone submissions across restarts. Up to 16 individual files totaling
-8 MiB can accompany a turn. Remote branch requests carry the context
+32 MiB can accompany a turn. Remote branch requests carry the context
 excerpt and, for native forks, the validated parent ID.
 
 Share with T3 is off by default for each computer. The Mac filters the phone's
@@ -384,8 +384,10 @@ native work items in transcript order. Older helpers return plain text.
 Commands use the same composer, SDK workers, approval IDs and stop channel
 as the Mac. They leave desktop selection and unsent drafts intact. Repeated
 command IDs are deduplicated for the most recent 1,024 commands while the host
-runs. New Sessions use Supervised mode. A phone cannot raise permissions.
-Use the Mac for secret answers and for changing permission modes. Mobile
+runs. New Sessions default to Supervised mode. The agent settings grant
+allows mode changes while idle with an empty queue, within delegation limits.
+It also permits managing unscoped Mac MCP servers without credential fields.
+Use the Mac for secret answers. Mobile
 messages and attachments use the Mac's persistent queue. Upload and preview
 URLs grant temporary access to one attachment. The phone can archive idle
 Sessions and restore them independently of the desktop view. The catalog
@@ -444,8 +446,9 @@ Sessions and propose new work. Each send requires review in Activity.
 The transcript and live preview render local Markdown images, simple
 Mermaid paths and bar charts in fenced visual JSON. Self-contained HTML
 and MCP Apps open on request in a separate sandboxed WebKit window.
-The [interactive preview](interactive-tools.md) can render saved tool data
-but cannot call tools or access the network.
+The [interactive preview](interactive-tools.md) renders saved data offline.
+Only a freshly loaded managed app can request another tool on its bound
+server, with a separate confirmation for each call.
 
 ## Session browser
 
@@ -454,6 +457,11 @@ a preview. Loopback previews on an SSH computer use a local SSH forward
 that ends when the window closes. Element selections, marked regions,
 screenshots and silent GIF clips go to the owning Session’s unsent draft.
 Selecting a different Session does not move a capture or grant.
+
+The Mac streams explicitly shared tabs using T3 media tickets. The viewer
+is read-only and sharing ends on a change of origin. Tabs support width
+presets and zoom. Persistent profiles and explicit cookie import apply to
+local browsing. SSH previews always stay private.
 
 The window’s Allow agent action binds access to one Session and origin.
 A subsequent non-read-only turn receives the browser MCP tools. A remote
@@ -467,9 +475,11 @@ Activity contains the opt-in notification switch, Voice and Jira Cloud.
 Alerts identify the session and event. Dictation is an explicit action,
 ends after one minute and inserts into the originating session without
 sending. The microphone stops when the voice panel or window closes.
+Voice settings offer an optional local whisper.cpp model, vocabulary,
+a foreground hold-to-talk shortcut and local Ollama cleanup.
 The app can also read the latest assistant reply aloud.
 
-Jira Cloud uses the configured Atlassian site, email and a profile-specific
-Keychain credential. Search and insert leave Jira unchanged. A comment or
-status transition needs a separate confirmation showing the target issue.
+Jira Cloud keeps accounts, saved queries and Keychain credentials by profile.
+Linking an issue saves a Session shortcut locally. Creating, editing,
+assigning, commenting or changing status requires confirmation.
 Demo mode never accesses Jira, Keychain, notifications or audio hardware.
