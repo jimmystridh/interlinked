@@ -1,4 +1,5 @@
 //! Profile-owned additions to the harnesses' own MCP configurations.
+pub mod catalog;
 use std::collections::{BTreeMap, HashMap};
 
 use agent_history_lib::{Harness, Settings};

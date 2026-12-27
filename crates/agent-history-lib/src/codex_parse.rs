@@ -223,9 +223,10 @@ impl CodexParser {
                 let name = format!("{}.{}", text("server"), text("tool"));
                 let input = item.get("arguments").cloned().unwrap_or(Value::Null);
                 let mut call = ToolCall::new(&id, name, input).with_kind(ToolKind::Other);
-                let output = item
-                    .get("result")
-                    .map(|result| content_text(result.get("content")));
+                let output = item.get("result").map(|result| {
+                    crate::transcript::app_output(result)
+                        .unwrap_or_else(|| content_text(result.get("content")))
+                });
                 call.finish(output, text("status") != "completed");
                 self.items
                     .push(&turn_key, Role::Assistant, assistant, Part::ToolCall(call));
@@ -576,6 +577,9 @@ fn file_change_edits(changes: Option<&Value>) -> Vec<FileEdit> {
 }
 
 fn call_output(output: Option<&Value>) -> (String, Option<i64>, Option<i64>) {
+    if let Some(app) = output.and_then(crate::transcript::app_output) {
+        return (app, None, None);
+    }
     let Some(raw) = output.and_then(Value::as_str) else {
         return (content_text(output), None, None);
     };

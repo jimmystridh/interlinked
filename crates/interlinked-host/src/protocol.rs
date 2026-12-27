@@ -379,6 +379,10 @@ pub struct Attachment {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
+    ProjectTools {
+        cwd: String,
+        toggle: Option<(String, bool)>,
+    },
     Rewind(crate::rewind::Request),
     UsageReport,
     AccountLimits,
@@ -479,6 +483,7 @@ impl Busy {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Event {
+    ProjectTools(Box<crate::mcp::catalog::Catalog>),
     Rewind(crate::rewind::Preview),
     UsageReport(Vec<crate::usage::Sample>),
     AccountLimits(Vec<crate::usage::Quota>),

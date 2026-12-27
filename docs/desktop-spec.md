@@ -172,6 +172,11 @@ TOML overrides. Claude Code receives a private temporary JSON file for the
 life of the turn, including any resolved environment variables. No CLI
 settings files are edited. Existing tool approvals still apply.
 
+**From CLIs** discovers configured servers on the Session’s computer.
+Local HTTP sign-in delegates OAuth to the selected CLI. **Project skills**
+stores overrides for the exact Working directory on the owning computer.
+See [MCP tools and sign-in](interactive-tools.md) for per-Harness support.
+
 ### Drafts, accounts and related work
 
 ⌘N opens a local draft in a chosen directory. A draft can be discarded
@@ -402,7 +407,10 @@ exclude unknown prices. Limits deduplicate identified accounts per harness.
 An optional [stdio MCP server](usage-api.md) lets local clients read active
 Sessions and propose new work. Each send requires review in Activity.
 The transcript and live preview render local Markdown images, simple
-Mermaid paths and bar charts in fenced visual JSON.
+Mermaid paths and bar charts in fenced visual JSON. Self-contained HTML
+and MCP Apps open on request in a separate sandboxed WebKit window.
+The [interactive preview](interactive-tools.md) can render saved tool data
+but cannot call tools or access the network.
 
 ## Mac integrations
 

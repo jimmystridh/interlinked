@@ -389,6 +389,14 @@ fn serve() -> Result<()> {
             before,
             structured,
         } => send(transcript(&history, key, &cwd, before, true, structured)?),
+        Request::ProjectTools { cwd, toggle } => send(Event::ProjectTools(Box::new(
+            interlinked_host::mcp::catalog::Catalog::load(
+                &roots,
+                &Settings::discover(),
+                Some(&cwd),
+                toggle,
+            )?,
+        ))),
         Request::UsageReport => send(Event::UsageReport(interlinked_host::usage::collect(
             &history,
         ))),

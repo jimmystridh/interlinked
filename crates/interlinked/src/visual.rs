@@ -1,4 +1,7 @@
-//! Native visual replies. Never execute agent HTML or fetch a remote image.
+//! Native charts and images, with opt-in WebKit previews for interactive replies.
+mod interactive;
+pub mod resource;
+pub use interactive::tool_preview;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
@@ -14,7 +17,7 @@ use crate::workers::Message;
 
 pub fn request(prompt: &str) -> String {
     format!(
-        r#"Give a visual reply. Include either a fenced visual JSON block in the form {{"title":"Build time (seconds)","bars":[["Before",32],["After",18]]}} or a fenced mermaid flowchart using simple A --> B edges. Use real values only. You may also embed local project images using Markdown.
+        r#"Give a visual reply. For an interactive chart, mockup or other rich illustration, return one complete fenced html block with inline CSS and JavaScript. It runs offline in a sandbox without external URLs, files, storage or network access. For simpler visuals, use fenced visual JSON like {{"title":"Build time (seconds)","bars":[["Before",32],["After",18]]}} or a fenced mermaid flowchart with simple A --> B edges. Use real values only. Markdown can also embed local project images.
 
 {prompt}"#
     )
@@ -294,7 +297,10 @@ fn markdown(open: &OpenSession, source: &str, k: &'static Kit) -> El {
 
 pub fn reply(s: &App, open: &OpenSession, source: &str, k: &'static Kit) -> El {
     if source.len() > 512 * 1024
-        || !(source.contains("![") || source.contains("visual") || source.contains("mermaid"))
+        || !(source.contains("![")
+            || source.contains("visual")
+            || source.contains("mermaid")
+            || source.contains("html"))
     {
         return markdown(open, source, k);
     }
@@ -308,7 +314,7 @@ pub fn reply(s: &App, open: &OpenSession, source: &str, k: &'static Kit) -> El {
         let visual = match event {
             Event::Start(Tag::Image { dest_url, .. }) => s.pictures.image(s, open, &dest_url, k),
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(lang)))
-                if matches!(lang.as_ref(), "visual" | "mermaid") =>
+                if matches!(lang.as_ref(), "visual" | "mermaid" | "html" | "visual-html") =>
             {
                 let Some((header, body)) = source[span.clone()].split_once('\n') else {
                     continue;
@@ -319,8 +325,10 @@ pub fn reply(s: &App, open: &OpenSession, source: &str, k: &'static Kit) -> El {
                 };
                 if lang.as_ref() == "visual" {
                     chart(body.trim(), k)
-                } else {
+                } else if lang.as_ref() == "mermaid" {
                     diagram(body.trim(), k)
+                } else {
+                    interactive::html_preview(open, body, &source[span.clone()], span.start, k)
                 }
             }
             _ => None,

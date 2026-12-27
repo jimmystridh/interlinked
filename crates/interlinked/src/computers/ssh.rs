@@ -173,6 +173,7 @@ async fn transfer(
                 return Ok(result);
             }
             data @ (Event::Presence { .. }
+            | Event::ProjectTools(_)
             | Event::Rewind(_)
             | Event::UsageReport(_)
             | Event::AccountLimits(_)

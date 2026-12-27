@@ -521,11 +521,17 @@ impl Ctx<'_> {
 
     fn output(&self, call: &ToolCall) -> El {
         let k = self.k;
+        if let Some(preview) = crate::visual::tool_preview(self.open, call, k) {
+            return preview;
+        }
         let body = match call.output.as_deref().map(str::trim_end) {
             Some("") | None => "No output".to_string(),
             Some(output) => output.to_owned(),
         };
         let mut column = col().w_full().pl(22.0).pt(2.0).pb(8.0);
+        if let Some(button) = crate::visual::resource::button(self.app, self.open, call, k) {
+            column = column.child(button);
+        }
         if let Some(command) = call
             .command()
             .or_else(|| (call.kind == ToolKind::Command).then(|| call.target.clone()))

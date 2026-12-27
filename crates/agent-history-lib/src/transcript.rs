@@ -4,6 +4,23 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 
+/// Keep an embedded MCP App alongside its original tool result. Converting
+/// every content item to plain text loses the resource before a UI can use it.
+pub(crate) fn app_output(result: &Value) -> Option<String> {
+    let items = result.get("content").unwrap_or(result).as_array()?;
+    let embedded = items.iter().any(|item| {
+        let resource = &item["resource"];
+        item["type"] == "resource"
+            && resource["uri"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("ui://"))
+            && resource["mimeType"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("text/html"))
+    });
+    embedded.then(|| result.to_string())
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Transcript {
     pub turns: Vec<Turn>,

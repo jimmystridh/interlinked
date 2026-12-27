@@ -250,7 +250,10 @@ impl ClaudeParser {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 let failed = block.get("is_error").and_then(Value::as_bool) == Some(true);
-                let output = tool_result_text(block.get("content"))
+                let output = block
+                    .get("content")
+                    .and_then(crate::transcript::app_output)
+                    .or_else(|| tool_result_text(block.get("content")))
                     .or_else(|| tool_use_result.and_then(stdout_and_stderr));
                 let child = tool_use_result.and_then(|r| self.child_ref(r));
                 let duration_ms = tool_use_result

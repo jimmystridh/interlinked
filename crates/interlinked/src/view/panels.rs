@@ -3,6 +3,7 @@ mod computers;
 mod external;
 mod jira;
 mod rewind;
+mod tools;
 mod transfer;
 mod usage;
 
@@ -868,7 +869,11 @@ fn mcp(s: &App, k: &'static Kit, m: &crate::mcp::Manager) -> El {
         );
     }
     let Some(editor) = &m.edit else {
-        body=body.child(note(k,"Servers added here apply to the next turn in this profile. Each CLI also loads its own configuration."))
+        body = body.child(tools::tabs(k, m));
+        if m.page != crate::mcp::Page::Managed {
+            return tools::catalog(s, k, m, body);
+        }
+        body=body.child(note(k,"Managed servers apply to the next turn on this Mac. Each CLI also loads its own configuration."))
             .child(line().justify_between().child(title(k,format!("Managed servers · {}",m.servers.len())))
                 .child(submit(k,"Add server",|s|s.update_mcp(|m,_|{m.begin(None);Ok(())})).key("add-mcp")));
         for (i, server) in m.servers.iter().enumerate() {
@@ -943,7 +948,11 @@ fn mcp(s: &App, k: &'static Kit, m: &crate::mcp::Manager) -> El {
                             )),
                     )
                     .child(note(k, summary))
-                    .child(controls),
+                    .child(if m.confirm.is_some() {
+                        controls
+                    } else {
+                        tools::managed(k, server, controls)
+                    }),
             );
         }
         return body;
@@ -1009,7 +1018,12 @@ fn mcp(s: &App, k: &'static Kit, m: &crate::mcp::Manager) -> El {
         editor.folder.is_none(),
         Box::new(|e| e.folder = None),
     ));
-    if let Some(path) = s.open.as_ref().and_then(|o| o.meta.path.clone()) {
+    if let Some(path) = s
+        .open
+        .as_ref()
+        .and_then(|o| o.meta.path.clone())
+        .filter(|p| crate::computers::split(p).is_none())
+    {
         scope = scope.child(choice(
             "Current folder",
             editor.folder.as_ref() == Some(&path),

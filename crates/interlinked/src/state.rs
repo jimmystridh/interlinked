@@ -560,6 +560,8 @@ impl App {
                 self.jira_update(result);
                 true
             }
+            Message::Mcp(event) => event.apply(self),
+            Message::McpApp(event) => event.apply(self),
             Message::Native(event) => {
                 self.native_event(event);
                 true

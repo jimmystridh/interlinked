@@ -7,6 +7,9 @@ use interlinked_host::mcp::{read, SECTION};
 pub use interlinked_host::mcp::{Server, Transport};
 use rune::TextEdit;
 use serde_json::json;
+mod tools;
+use interlinked_host::mcp::catalog::Catalog;
+pub use tools::{Event, Page};
 pub struct Editor {
     pub index: Option<usize>,
     pub harness: Option<Harness>,
@@ -88,6 +91,10 @@ pub struct Manager {
     pub edit: Option<Editor>,
     pub confirm: Option<usize>,
     pub error: Option<String>,
+    pub page: Page,
+    pub catalog: Option<Box<Catalog>>,
+    pub loading: Option<uuid::Uuid>,
+    pub feedback: Option<String>,
 }
 
 impl Manager {

@@ -601,3 +601,25 @@ fn usage_over_ssh_sends_measurements_without_prompt_text() {
     let tokens = sample.tokens.unwrap();
     assert_eq!((tokens.input, tokens.output, tokens.cached), (40, 7, 60));
 }
+
+#[test]
+fn project_tools_returns_local_servers_without_secrets() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(dir.join(".mcp.json"), r#"{"mcpServers":{"fixture":{"type":"http","url":"https://example.test/mcp?token=private-value"}}}"#).unwrap();
+    let events = invoke(
+        dir,
+        Request::ProjectTools {
+            cwd: dir.display().to_string(),
+            toggle: None,
+        },
+    );
+    let [Event::ProjectTools(catalog), Event::Done(Ok(()))] = &events[..] else {
+        panic!("missing catalog")
+    };
+    assert!(catalog.servers.iter().any(|server| server.name == "fixture"
+        && server.origin.as_deref() == Some("https://example.test")));
+    assert!(!serde_json::to_string(catalog)
+        .unwrap()
+        .contains("private-value"));
+}

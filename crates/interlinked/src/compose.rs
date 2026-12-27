@@ -20,6 +20,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("activity", "Background work"),
     ("external", "Review external agent requests"),
     ("accounts", "Accounts and limits"),
+    ("mcp", "Manage servers and project skills"),
     ("context", "Context usage"),
     ("visual", "Ask for a visual reply"),
     ("compact", "Compact this provider’s session"),
@@ -105,7 +106,11 @@ fn files(cwd: &Path, query: &str) -> Vec<Suggestion> {
     rows
 }
 
-fn skills(roots: Vec<PathBuf>, query: &str) -> Vec<Suggestion> {
+fn skills(
+    roots: Vec<PathBuf>,
+    query: &str,
+    hidden: &std::collections::BTreeSet<String>,
+) -> Vec<Suggestion> {
     let mut result = Vec::new();
     for dir in roots {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -114,7 +119,7 @@ fn skills(roots: Vec<PathBuf>, query: &str) -> Vec<Suggestion> {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
             let path = entry.path().join("SKILL.md");
-            if name.to_lowercase().contains(query) && path.is_file() {
+            if !hidden.contains(&name) && name.to_lowercase().contains(query) && path.is_file() {
                 result.push(Suggestion::Skill(name, path));
             }
             if result.len() >= 8 {
@@ -202,27 +207,19 @@ impl App {
             }
             refs.retain(|r| r.label().to_lowercase().contains(&query));
         }
-        let mut dirs = vec![
-            cwd.join(".agents/skills"),
-            cwd.join(".claude/skills"),
-            cwd.join(".codex/skills"),
-        ];
-        if self.demo.is_none() {
-            if let Some(home) = dirs::home_dir() {
-                dirs.push(home.join(".agents/skills"));
-            }
-            for h in [Harness::Codex, Harness::Claude] {
-                dirs.push(crate::providers::home(&self.roots, h).join("skills"));
-            }
-        } else {
+        if self.demo.is_some() {
             self.receive_suggestions(key.clone(), request, refs);
             return;
         }
+        let roots = self.roots.clone();
+        let settings = self.settings.clone();
         let key = key.clone();
         let out = self.workers.outbox();
         std::thread::spawn(move || {
             let mut rows = if marker == b'$' {
-                skills(dirs, &query)
+                use interlinked_host::mcp::catalog::{hidden, skill_roots};
+                let dirs = skill_roots(&roots, dirs::home_dir().as_deref(), &cwd);
+                skills(dirs, &query, &hidden(&settings, &cwd.to_string_lossy()))
             } else {
                 files(&cwd, &query)
             };
@@ -508,6 +505,7 @@ impl App {
             "activity" => self.panel = Some(Panel::Activity),
             "external" => self.show_external(),
             "accounts" => self.show_providers(),
+            "mcp" => self.show_mcp(),
             "context" => self.panel = Some(Panel::Context),
             "compact" => self.compact(key),
             "queue" => self.panel = Some(Panel::Queue),
@@ -546,7 +544,21 @@ mod tests {
             std::fs::write(root.join(file), "example").unwrap();
         }
         assert_eq!(files(root, "thing").len(), 1);
-        assert_eq!(skills(vec![root.join(".agents/skills")], "che").len(), 1);
+        assert_eq!(
+            skills(
+                vec![root.join(".agents/skills")],
+                "che",
+                &Default::default()
+            )
+            .len(),
+            1
+        );
+        assert!(skills(
+            vec![root.join(".agents/skills")],
+            "che",
+            &["check".to_owned()].into()
+        )
+        .is_empty());
     }
     #[test]
     fn suggestions_replace_the_token_and_ignore_stale_searches() {

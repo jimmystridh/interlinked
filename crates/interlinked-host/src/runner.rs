@@ -83,6 +83,7 @@ impl Channel {
 
 struct Request {
     servers: Vec<crate::mcp::Server>,
+    hidden_skills: std::collections::BTreeSet<String>,
     new_session: bool,
     fork: Option<String>,
     choice: Choice,
@@ -233,6 +234,11 @@ pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()
         dir.is_absolute() && dir.is_dir(),
         "Working directory is unavailable: {cwd}"
     );
+    let hidden_skills = crate::mcp::catalog::hidden(&settings, &cwd);
+    ensure!(
+        draft.skills.iter().all(|(name,_)| !hidden_skills.contains(name)),
+        "A skill in the draft is disabled for this project. Remove it or enable the skill before sending."
+    );
     let (binary, path) = executable(harness)?;
     let home = match harness {
         Harness::Antigravity => dir,
@@ -261,6 +267,7 @@ pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()
     };
     let request = Request {
         servers: crate::mcp::enabled(&settings, harness, &cwd)?,
+        hidden_skills,
         new_session,
         fork,
         choice,
@@ -314,7 +321,9 @@ async fn codex(mut req: Request, ui: &Channel) -> Result<()> {
     let identity = Arc::new(OnceLock::<String>::new());
     let thread_id = identity.clone();
     let config = CodexConfig {
-        config_overrides: req.servers.iter().map(crate::mcp::Server::codex).collect(),
+        config_overrides: req.servers.iter().map(crate::mcp::Server::codex)
+            .chain(crate::mcp::catalog::codex_skills(&req.hidden_skills))
+            .collect(),
         codex_bin: Some(req.binary),
         cwd: Some(req.cwd.clone().into()),
         env: [
@@ -565,6 +574,7 @@ async fn claude(mut req: Request, ui: &Channel) -> Result<()> {
     };
     let mcp_file = crate::mcp::claude_file(&req.servers)?;
     let options = ClaudeAgentOptions {
+        settings: crate::mcp::catalog::claude_skills(&req.hidden_skills),
         mcp_servers: mcp_file
             .as_ref()
             .map(|f| claude_agents_sdk::McpServersConfig::Path(f.path().to_owned()))
@@ -1015,6 +1025,7 @@ mod tests {
             dir,
             Request {
                 servers: Vec::new(),
+                hidden_skills: Default::default(),
                 new_session: false,
                 fork: None,
                 choice: Choice::default_for(harness),
@@ -1165,6 +1176,7 @@ mod tests {
         use crate::mcp::{Server, Transport};
         for h in [Harness::Codex, Harness::Claude] {
             let (dir, mut req) = fixture(h);
+            req.hidden_skills.insert("hidden-here".into());
             req.servers.push(Server {
                 name: "example".into(),
                 enabled: true,
@@ -1188,6 +1200,7 @@ mod tests {
             .unwrap()
             .unwrap();
             let args = fs::read_to_string(dir.path().join("args")).unwrap();
+            assert!(args.contains("hidden-here"));
             if h == Harness::Codex {
                 let line = args
                     .lines()

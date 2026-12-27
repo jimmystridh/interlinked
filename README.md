@@ -135,7 +135,7 @@ profiles. Scroll with the trackpad and use **⌘V** to paste. The terminal asks
 before pasting multiple lines or control characters.
 
 Shell commands run as your Mac user, independently of agent permissions.
-The terminal is local to the Mac. The demo shows sample output only.
+Choose an SSH session to run a shell on that computer. The demo shows sample output only.
 **⌘R** still resumes a session in the configured external terminal.
 
 ## Work in two sessions
@@ -168,6 +168,11 @@ entry with the same name overrides an all-folders entry, even when disabled.
 This list belongs to the active Interlinked profile. It supplements the
 configuration that each CLI loads on its own. Manage those entries in
 their original CLI. These settings apply to Mac sessions started from T3 Remote.
+
+Choose **From CLIs** to see servers configured by the session’s host,
+or **Project skills** to hide or enable skills for that folder. For
+[OAuth sign-in](docs/interactive-tools.md), use the matching CLI on the
+computer that owns the session.
 
 ## Work on Windows and Linux computers
 
@@ -433,6 +438,11 @@ JSON such as `{"title":"Build time (s)","bars":[["Before",32],["After",18]]}`.
 Markdown images can reference files inside the session folder. External
 images are never fetched automatically. Unsupported diagrams stay readable
 as source.
+
+For a self-contained HTML reply or a supported MCP app, select **Open preview**
+to interact with it in a separate Mac window. You can also expand a tool call
+and choose **Load MCP app** to request a visual from a managed server.
+[See how previews work and what they can access](docs/interactive-tools.md).
 
 ## Work from the composer
 

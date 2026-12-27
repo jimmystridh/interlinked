@@ -67,6 +67,8 @@ pub enum Message {
     },
     Jira(Result<crate::jira::Response, String>),
     Native(crate::native::Event),
+    Mcp(crate::mcp::Event),
+    McpApp(Box<crate::visual::resource::Event>),
     Usage(crate::dashboard::Update),
     Picture(std::path::PathBuf, Option<crate::visual::Bitmap>),
     Remote(crate::remote::Event),
