@@ -14,7 +14,7 @@ use crate::workspace::{ContextUsage, Mode};
 use uuid::Uuid;
 
 pub const VERSION: u32 = 1;
-pub const MAX_FRAME: usize = 16 * 1024 * 1024;
+pub const MAX_FRAME: usize = 48 * 1024 * 1024;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Session {

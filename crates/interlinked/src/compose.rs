@@ -311,7 +311,7 @@ impl App {
         tx.open_files(
             rune::FileDialogOptions {
                 title: if remote {
-                    "Send files to remote computer · 8 MiB total"
+                    "Send files to remote computer · 32 MiB total"
                 } else {
                     "Attach files or folders"
                 }

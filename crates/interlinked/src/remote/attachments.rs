@@ -17,7 +17,7 @@ use std::{
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-pub(super) const LIMIT: usize = 8 * 1024 * 1024;
+pub(super) const LIMIT: usize = 32 * 1024 * 1024;
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Upload {
     pub message: String,
@@ -96,7 +96,7 @@ pub(super) fn paths(root: &FsPath, attachments: &[Value]) -> Result<Vec<PathBuf>
                 .context("Invalid file name")?;
             budget = budget
                 .checked_sub(a["sizeBytes"].as_u64().context("Missing attachment size")?)
-                .context("Attachments exceed 8 MiB")?;
+                .context("Attachments exceed 32 MiB")?;
             Ok(root.join("phone-files").join(id(&a["id"])?).join(name))
         })
         .collect()
@@ -141,7 +141,7 @@ impl Files {
         let size = p["sizeBytes"]
             .as_u64()
             .filter(|n| (1..=LIMIT as u64).contains(n))
-            .context("Attach a file up to 8 MiB")?;
+            .context("Attach a file up to 32 MiB")?;
         let mime = p["mimeType"]
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= 100 && !s.chars().any(char::is_control))

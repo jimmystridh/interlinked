@@ -355,7 +355,7 @@ fn pack(paths: &[std::path::PathBuf]) -> Result<Vec<interlinked_host::protocol::
     use base64::{engine::general_purpose::STANDARD, Engine};
     use std::io::Read;
     ensure!(paths.len() <= 16, "Attach up to 16 files");
-    let mut left = 8 * 1024 * 1024;
+    let mut left = 32 * 1024 * 1024;
     paths
         .iter()
         .map(|p| {
@@ -374,7 +374,7 @@ fn pack(paths: &[std::path::PathBuf]) -> Result<Vec<interlinked_host::protocol::
                 .read_to_end(&mut bytes)?;
             left = left
                 .checked_sub(bytes.len() as u64)
-                .context("Attachments exceed 8 MiB")?;
+                .context("Attachments exceed 32 MiB")?;
             Ok(interlinked_host::protocol::Attachment {
                 name,
                 base64: STANDARD.encode(bytes),

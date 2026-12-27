@@ -484,7 +484,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
             IconButton::new(&icons::PLUS)
                 .variant(IconButtonVariant::GhostMuted)
                 .help(if computer.is_some() {
-                    "Send files to remote computer · 8 MiB total"
+                    "Send files to remote computer · 32 MiB total"
                 } else {
                     "Attach files or folders"
                 })

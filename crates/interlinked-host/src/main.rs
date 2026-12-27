@@ -556,7 +556,7 @@ fn unpack(dir: &Path, files: Vec<protocol::Attachment>) -> Result<Vec<PathBuf>> 
         );
         let bytes = STANDARD.decode(&file.base64)?;
         total += bytes.len();
-        ensure!(total <= 8 * 1024 * 1024, "Attachments exceed 8 MiB");
+        ensure!(total <= 32 * 1024 * 1024, "Attachments exceed 32 MiB");
         let folder = dir.join(format!("attachment-{i}"));
         std::fs::create_dir(&folder)?;
         let path = folder.join(name);
