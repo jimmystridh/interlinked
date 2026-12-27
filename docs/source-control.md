@@ -35,3 +35,22 @@ Sign in with `gh auth login --hostname github.com` on the checkout computer. The
 4. To stack a change, set the base to the branch below it. **Based on** and **Next** navigate linked requests. To manage a local stack, install the official extension with `gh extension install github/gh-stack` if `gh stack` is missing. **Stack** initializes two or more existing local branches in bottom-to-top order. You can rebase, resolve conflicts and continue or abort. **Publish stack** uses `gh stack submit --auto` to push branches, update bases and create draft PRs. Local stack operations require a single remote named `origin`.
 
 If a network operation times out, check the repository or GitHub before retrying.
+
+## Link a pull request to a Session
+
+Open `/pr`, select a pull request and choose **Link to this session**.
+This saves the link without sending anything. The panel’s **Watch checks**
+control only refreshes the open view.
+
+Choose **Enable 5 agent wakes** to monitor new comments, reviews, failing
+checks and merge conflicts every two minutes. Interlinked groups changes
+into one follow-up per poll and stops after five turns or when the PR closes.
+It sends a fixed description of the event. The agent must inspect the PR
+itself and treat its contents as untrusted.
+
+Automatic turns wait for a live, awake, idle Session in Supervised or Read
+only mode with a clear draft and queue. A paused queue, active goal, offline
+computer or another client using the Session prevents dispatch. **Activity**
+shows linked PRs and retry errors. **Stop waking** keeps the link. **Unlink**
+removes it. Enable the Mac background service to keep checking after quitting
+while the Mac is awake.

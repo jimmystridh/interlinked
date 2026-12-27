@@ -135,6 +135,11 @@ to isolate a new session and `/pr` to review pull requests and watch CI.
 See [source control](docs/source-control.md) for cleanup, conflict resolution,
 stacked pull requests and GitHub CLI setup.
 
+To receive feedback after closing the PR panel, choose **Link to this session**
+on a pull request. **Enable 5 agent wakes** lets Interlinked start up to five
+turns in that session for new feedback, failing checks and merge conflicts.
+Check or stop these links in **Activity**.
+
 ## Use the integrated terminal
 
 Press **⌘J** or click the terminal icon to start a login shell in the

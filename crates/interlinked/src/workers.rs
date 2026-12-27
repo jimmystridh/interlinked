@@ -39,6 +39,7 @@ const SEMANTIC_INTERVAL: Duration = Duration::from_secs(120);
 const SEARCH_HITS: usize = 50;
 
 pub enum Message {
+    PullUpdate(Box<crate::pr_watch::Update>),
     Source(Box<crate::source::ResultEvent>),
     Rewind(
         uuid::Uuid,

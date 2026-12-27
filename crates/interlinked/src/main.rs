@@ -25,6 +25,7 @@ mod remote;
 mod rewind;
 use interlinked_host::runner;
 mod scenes;
+mod pr_watch;
 mod semantic;
 mod service;
 #[path = "terminal/shell.rs"]
@@ -98,7 +99,7 @@ fn setup(s: &mut App, waker: rune::Waker) {
 fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let changed = s.drain();
     let ticked = s.tick(clock);
-    if s.poll_source(clock) {
+    if s.poll_source(clock) || s.watches.active {
         tx.wake_after(Duration::from_secs(5));
     }
     if let Some(delay) = s.poll_blocker(clock) {

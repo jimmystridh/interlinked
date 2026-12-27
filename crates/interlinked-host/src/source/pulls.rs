@@ -81,6 +81,10 @@ pub struct Detail {
     pub merge_state: String,
     pub checks: Vec<(String, String)>,
     pub comments: Vec<(String, String)>,
+    #[serde(default)]
+    pub feedback_ids: Vec<String>,
+    #[serde(default)]
+    pub failed_runs: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -125,9 +129,14 @@ fn slug(url: &str) -> Result<String> {
 fn detail(v: Value) -> Result<Detail> {
     let text = |v: &Value| v.as_str().unwrap_or("").to_string();
     let mut comments = Vec::new();
+    let mut feedback_ids = Vec::new();
+    let mut failed_runs = Vec::new();
     for field in ["comments", "reviews"] {
         for item in v[field].as_array().into_iter().flatten() {
             let body = text(&item["body"]);
+            if let Some(id) = item["id"].as_str() {
+                feedback_ids.push(format!("{field}/{id}/{}", text(&item["state"])));
+            }
             if !body.is_empty() {
                 comments.push((text(&item["author"]["login"]), body));
             }
@@ -145,10 +154,18 @@ fn detail(v: Value) -> Result<Detail> {
                     .unwrap_or("Unknown")
                     .to_owned()
             };
-            (
-                first(&["name", "context"]),
-                first(&["conclusion", "status", "state"]),
-            )
+            let label = first(&["name", "context"]);
+            let result = first(&["conclusion", "status", "state"]);
+            if matches!(
+                result.as_str(),
+                "FAILURE" | "ERROR" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
+            ) {
+                failed_runs.push(format!(
+                    "{label}/{}",
+                    first(&["detailsUrl", "targetUrl", "completedAt"])
+                ));
+            }
+            (label, result)
         })
         .collect();
     Ok(Detail {
@@ -157,11 +174,13 @@ fn detail(v: Value) -> Result<Detail> {
         merge_state: text(&v["mergeStateStatus"]),
         checks,
         comments,
+        feedback_ids,
+        failed_runs,
         pull: serde_json::from_value(v)?,
     })
 }
 
-pub fn execute(repo: &Repo, expected: &str, request: Request) -> Result<Response> {
+pub(super) fn repository(repo: &Repo) -> Result<(String, String)> {
     let remotes = repo.git(&["remote"])?;
     let remote = if remotes.lines().any(|r| r == "origin") {
         "origin"
@@ -173,11 +192,15 @@ pub fn execute(repo: &Repo, expected: &str, request: Request) -> Result<Response
         remotes.trim()
     };
     let name = slug(&repo.git(&["remote", "get-url", "--", remote])?)?;
+    Ok((name, remote.to_string()))
+}
+pub fn execute(repo: &Repo, expected: &str, request: Request) -> Result<Response> {
+    let (name, remote) = repository(repo)?;
     ensure!(
         matches!(request, Request::List) || name == expected,
         "Repository changed. Refresh the list of pull requests."
     );
-    dispatch(repo, &name, remote, request, |args| repo.gh(args))
+    dispatch(repo, &name, &remote, request, |args| repo.gh(args))
 }
 
 fn dispatch(

@@ -75,7 +75,7 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         return;
     };
     let (heading, contents) = match panel {
-        Panel::Source(w) => return source::view(w, k, layer),
+        Panel::Source(w) => return source::view(s, w, k, layer),
         Panel::Rewind(edit) => ("Edit from here", rewind::view(edit, k)),
         Panel::New { path, harness } => ("New session", new_session(s, k, path, *harness)),
         Panel::Jira => ("Jira Cloud", jira::view(s, k)),

@@ -9,6 +9,25 @@ fn choice(k: &'static Kit, label: &str, selected: bool, run: impl Fn(&mut App) +
     }
 }
 
+pub fn pull_controls(k: &'static Kit, key: SessionKey, p: &crate::pr_watch::Link) -> El {
+    let id = p.id;
+    let remove = key.clone();
+    let mut bar = line().child(note(k, p.status()).grow(1.));
+    if !p.closed() {
+        bar = bar.child(action(
+            k,
+            if p.remaining > 0 {
+                "Stop waking"
+            } else {
+                "Enable 5 agent wakes"
+            },
+            move |s| s.configure_pull(&key, id, false),
+        ));
+    }
+    col().gap(4.).w_full().child(bar.child(action(k,"Unlink",move|s|s.configure_pull(&remove,id,true))))
+        .child(note(k,"Wake on new comments, reviews, failing checks or conflicts. Requires Supervised or Read only."))
+}
+
 pub fn overview(s: &App, k: &'static Kit) -> El {
     let mut body=col().w_full().gap(12.)
         .child(line()
@@ -23,6 +42,31 @@ pub fn overview(s: &App, k: &'static Kit) -> El {
                 .child(action(k,if s.service.configuring {"Updating…"}else if s.service.background {"Turn off"} else {"Turn on"}, App::toggle_background)))
             .child(line().justify_between().child(title(k,"Mac notifications")).child(action(k,if s.service.requesting {"Waiting…"} else if s.service.alerts {"Disable alerts"} else {"Enable alerts"}, App::toggle_alerts)))
             .child(note(k,"Keep turns and T3 Remote available after quitting. Runs at login while this Mac is awake.")));
+    for entry in s.catalog.entries() {
+        let key = entry.key();
+        for link in s.pull_links(&key) {
+            let root = key.clone();
+            body = body.child(
+                card(k)
+                    .child(
+                        line()
+                            .child(
+                                title(
+                                    k,
+                                    format!("{}  #{}  ·  {}", link.repo, link.number, entry.title),
+                                )
+                                .grow(1.)
+                                .min_w(0.),
+                            )
+                            .child(action(k, "Open", move |s| {
+                                s.panel = None;
+                                s.select(root.clone());
+                            })),
+                    )
+                    .child(pull_controls(k, key.clone(), link)),
+            );
+        }
+    }
     let pending = s.external.pending.iter().filter(|r| !r.expired()).count();
     let button = if pending > 0 {
         format!("Review {pending}")

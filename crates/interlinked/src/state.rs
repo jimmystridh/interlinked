@@ -205,6 +205,7 @@ pub struct App {
     pub models: crate::models::Models,
     pub pairs: crate::handoff::Pairs,
     pub composers: HashMap<SessionKey, crate::conversation::Composer>,
+    pub watches: crate::pr_watch::Watches,
     pub snoozes: crate::snooze::Snoozes,
     pub workers: Workers,
     pub roots: HistoryRoots,
@@ -357,6 +358,7 @@ impl App {
             pairs: crate::handoff::Pairs::load(&settings),
             models: crate::models::Models::load(&settings, demo.is_some()),
             composers: HashMap::new(),
+            watches: Default::default(),
             snoozes: crate::snooze::Snoozes::load(
                 &settings,
                 fixed_now_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
@@ -520,6 +522,10 @@ impl App {
 
     fn apply(&mut self, message: Message) -> bool {
         match message {
+            Message::PullUpdate(event) => {
+                self.pull_update(*event);
+                true
+            }
             Message::Source(event) => {
                 self.source_result(*event);
                 true
@@ -1148,7 +1154,7 @@ impl App {
     /// Re-sorts the sidebar if it has been idle long enough. Returns whether rows moved.
     pub fn tick(&mut self, clock: f64) -> bool {
         self.clock = clock;
-        let mut changed = self.wake_due();
+        let mut changed = self.wake_due() | self.poll_pulls();
         if !self.sidebar_is_busy() && self.catalog.needs_resort() {
             self.catalog.resort();
             self.rebuild_items();

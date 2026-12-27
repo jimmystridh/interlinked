@@ -1,7 +1,7 @@
 use super::*;
 use pulls::{Action, Detail, Method, Pull, Request as Pr, Stack};
 
-pub fn view(w: &Window, k: &'static Kit, st: &git::Status) -> El {
+pub fn view(s: &App, w: &Window, k: &'static Kit, st: &git::Status) -> El {
     if w.repo.is_empty() {
         return note(k,"Pull requests use GitHub CLI on the checkout computer. Sign in with gh auth login there and refresh.");
     }
@@ -72,7 +72,7 @@ pub fn view(w: &Window, k: &'static Kit, st: &git::Status) -> El {
     } else if w.stack {
         stack(w, k, st)
     } else if let Some(d) = w.detail.as_ref() {
-        detail(w, k, d)
+        detail(s, w, k, d)
     } else {
         card(k).child(title(k, "Review a pull request")).child(note(
             k,
@@ -169,7 +169,7 @@ fn related(w: &Window, k: &'static Kit, p: &Pull) -> El {
     links
 }
 
-fn detail(w: &Window, k: &'static Kit, d: &Detail) -> El {
+fn detail(s: &App, w: &Window, k: &'static Kit, d: &Detail) -> El {
     let p = &d.pull;
     let number = p.number;
     let mut bar = line().child(
@@ -202,7 +202,19 @@ fn detail(w: &Window, k: &'static Kit, d: &Detail) -> El {
                 },
             ),
         ));
-    let mut content = list(386.)
+    let mut content = list(386.);
+    if let Some(key) = w.key.clone().filter(|key| !s.work.local(key)) {
+        if let Some(link) = s
+            .pull_links(&key)
+            .iter()
+            .find(|l| l.repo == w.repo && l.number == number)
+        {
+            content = content.child(super::super::activity::pull_controls(k, key, link));
+        } else {
+            content = content.child(action(k, "Link to this session", App::link_pull));
+        }
+    }
+    content = content
         .child(note(
             k,
             format!(

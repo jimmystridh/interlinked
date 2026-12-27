@@ -286,7 +286,7 @@ pub struct ResultEvent {
     result: Result<Response, String>,
 }
 
-fn run(
+pub(crate) fn run(
     history: &agent_history_lib::AgentHistory,
     location: &str,
     request: Request,

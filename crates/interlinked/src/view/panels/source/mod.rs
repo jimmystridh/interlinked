@@ -86,7 +86,7 @@ fn list(height: f32) -> El {
         .gap(3.)
 }
 
-pub fn view(w: &Window, k: &'static Kit, layer: &mut Vec<El>) {
+pub fn view(s: &App, w: &Window, k: &'static Kit, layer: &mut Vec<El>) {
     let mut body = col()
         .w_full()
         .gap(10.)
@@ -194,7 +194,7 @@ pub fn view(w: &Window, k: &'static Kit, layer: &mut Vec<El>) {
                 Tab::Files => files::browser(w, k),
                 Tab::History => files::history(w, k),
                 Tab::Worktrees => worktrees(w, k),
-                Tab::Pulls => github::view(w, k, st),
+                Tab::Pulls => github::view(s, w, k, st),
             },
         }
     };
