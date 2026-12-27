@@ -77,7 +77,10 @@ const runtime = process.env.T3_CLIENT_RUNTIME;
 if (runtime) {
   const { buildThreadListItems } = await import(runtime + "/src/state/threadListLayout.ts");
   const { toggleThreadGroupCollapse } = await import(runtime + "/src/state/threadGroups.ts");
-  const { scopeThreadShell } = await import(runtime + "/src/state/models.ts");
+  const { scopeProject, scopeThreadShell } = await import(runtime + "/src/state/models.ts");
+  const { buildHomeProjectScopes, resolveHomeProjectFilterScope } = await import(
+    runtime + "/src/state/homeProjectScopes.ts"
+  );
   const environmentId = descriptor.environmentId;
   const copies = (row, count) =>
     Array.from({ length: count }, (_, n) =>
@@ -94,6 +97,19 @@ if (runtime) {
     projectTitleByKey: new Map(shell.projects.map((p) => [environmentId + ":" + p.id, p.title])),
     now: new Date().toISOString(),
   };
+  const projects = shell.projects.map((p) => scopeProject(environmentId, p));
+  const projectGroupingMode = "repository";
+  const scopes = buildHomeProjectScopes({ environmentId, projects, projectGroupingMode });
+  const selectedProjectKey = scopes.find((s) =>
+    s.projects.some((p) => p.id === linux.projectId)
+  ).key;
+  const scope = resolveHomeProjectFilterScope(scopes, projects, {
+    selectedProjectKey, projectGroupingMode,
+  });
+  const filtered = buildThreadListItems({ ...input, projectRefs: scope.projectRefs });
+  assert.equal(filtered.items.length, 4);
+  assert(filtered.items.every((item) => item.thread.projectId === linux.projectId));
+  console.log("T3 mobile project picker isolates same-named folders on different computers");
   const collapsed = buildThreadListItems({
     ...input,
     toggledGroupKeys: new Set(toggleThreadGroupCollapse([], "active", thread.group.id)),

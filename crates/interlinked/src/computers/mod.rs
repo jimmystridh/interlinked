@@ -751,6 +751,19 @@ impl App {
 
     pub fn filter_computer(&mut self, filter: Option<Uuid>) {
         self.computers.filter = filter;
+        if let (Some(id), Some(project)) = (filter, self.project_filter.as_deref()) {
+            let compatible = match split(project) {
+                Some((name, _)) => self
+                    .computers
+                    .hosts
+                    .get(name)
+                    .is_some_and(|c| c.host.id == id),
+                None => id.is_nil(),
+            };
+            if !compatible {
+                self.project_filter = None;
+            }
+        }
         self.rebuild_items();
         if self
             .selected
@@ -986,6 +999,14 @@ impl App {
         }
         if self.computers.filter == Some(c.host.id) {
             self.computers.filter = None;
+        }
+        if self
+            .project_filter
+            .as_deref()
+            .and_then(split)
+            .is_some_and(|(host, _)| host == name)
+        {
+            self.project_filter = None;
         }
         self.live.disconnect(c.host.id);
         self.models.remote.retain(|(id, _), _| *id != c.host.id);

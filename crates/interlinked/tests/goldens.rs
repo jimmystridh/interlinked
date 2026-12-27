@@ -156,6 +156,7 @@ mod scenes_match_their_goldens {
     scene!(handoff, "handoff");
     scene!(approval, "approval");
     scene!(question, "question");
+    scene!(project_filter, "project-filter");
     scene!(snoozed, "snoozed");
     scene!(antigravity, "antigravity");
     scene!(palette, "palette");

@@ -207,6 +207,9 @@ impl App {
             .filter_map(|hit| {
                 let entry = self.catalog.find_id(hit.harness, &hit.id)?;
                 let key = self.row_for(&entry.key()).clone();
+                if !self.matches_location(self.catalog.get(&key)?) {
+                    return None;
+                }
                 seen.insert(key.clone()).then(|| PaletteHit {
                     key,
                     snippet: Some((hit.snippet, Vec::new())),

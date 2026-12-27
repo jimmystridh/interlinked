@@ -28,6 +28,13 @@ impl Entry {
         SessionKey::of(&self.meta)
     }
 
+    pub fn project_key(&self) -> std::borrow::Cow<'_, str> {
+        self.project
+            .path()
+            .map(|p| p.to_string_lossy())
+            .unwrap_or("unknown".into())
+    }
+
     /// What ran the Session: its Harness, or the Claude desktop app (its Code
     /// tab or Cowork).
     pub fn source_label(&self) -> &'static str {
@@ -289,7 +296,11 @@ impl Catalog {
                 continue;
             }
             let (key, title) = match mode {
-                SidebarMode::ByProject => project_group(&entry.project),
+                SidebarMode::ByProject => {
+                    let key = entry.project_key();
+                    let title = project_title(&key);
+                    (key.into_owned(), title)
+                }
                 SidebarMode::ByDate => date_group(entry.time_ms(self.order_by), now_ms),
             };
             let index = *group_index.entry(key.clone()).or_insert_with(|| {
@@ -353,13 +364,17 @@ fn same_row(a: &Entry, b: &Entry) -> bool {
         && a.meta.model == b.meta.model
 }
 
-fn project_group(project: &Project) -> (String, String) {
-    let key = match project.path() {
-        Some(path) => path.display().to_string(),
-        None => "unknown".to_string(),
-    };
-    let title = crate::computers::project_title(&key).unwrap_or_else(|| project.name());
-    (key, title)
+pub fn project_title(key: &str) -> String {
+    if key == "unknown" {
+        return Project::Unknown.name();
+    }
+    crate::computers::project_title(key).unwrap_or_else(|| {
+        std::path::Path::new(key)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(key)
+            .to_owned()
+    })
 }
 
 /// The group key of the Starred section, kept apart from Project paths

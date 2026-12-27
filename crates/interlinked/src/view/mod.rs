@@ -82,6 +82,7 @@ fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
         }
         return toolbar;
     };
+    let project = entry.project_key().into_owned();
     let title = row()
         .key("breadcrumb")
         .gap(6.0)
@@ -97,7 +98,13 @@ fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
                     .unwrap_or_else(|| entry.project.name()),
             )
             .font(k.ty.ui)
-            .color(k.c.text_muted),
+            .color(k.c.text_muted)
+            .key("filter-current-project")
+            .role("button")
+            .label("Show only this project")
+            .help("Show only this project")
+            .cursor(rune::Cursor::Pointer)
+            .on_press(move |s: &mut App| s.filter_project(Some(project.clone()))),
         )
         .child(text("/").font(k.ty.ui).color(k.c.text_faint))
         .child(

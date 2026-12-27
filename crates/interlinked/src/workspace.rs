@@ -463,7 +463,15 @@ impl App {
         self.snoozes.showing = false;
         self.filter = None;
         self.label_filter.names.clear();
-        self.catalog.insert_local(record.entry().unwrap());
+        let entry = record.entry().unwrap();
+        if self
+            .project_filter
+            .as_deref()
+            .is_some_and(|project| entry.project_key() != project)
+        {
+            self.project_filter = None;
+        }
+        self.catalog.insert_local(entry);
         self.work.set(&key, Some(record));
         self.rebuild_items();
         self.select(key.clone());

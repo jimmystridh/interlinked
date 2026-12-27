@@ -224,6 +224,7 @@ pub struct App {
     /// What the Recent list goes by; By Project always shows latest activity.
     pub recent_order: RecentOrder,
     pub filter: Option<Harness>,
+    pub project_filter: Option<String>,
     pub collapsed: HashSet<String>,
     pub sidebar: PaneState,
     pub sidebar_busy_until: f64,
@@ -370,6 +371,7 @@ impl App {
             mode,
             recent_order,
             filter,
+            project_filter: None,
             collapsed: HashSet::new(),
             sidebar: PaneState::new(300.0).range(220.0, 520.0),
             sidebar_busy_until: 0.0,
@@ -986,7 +988,18 @@ impl App {
     // ----- sidebar -----
 
     pub fn items(&self) -> &[SidebarItem] {
-        &self.items
+        match self.items.as_slice() {
+            [SidebarItem::Group {
+                key,
+                collapsed: false,
+                ..
+            }, sessions @ ..]
+                if self.project_filter.as_ref() == Some(key) =>
+            {
+                sessions
+            }
+            items => items,
+        }
     }
 
     pub fn row_for<'a>(&'a self, key: &'a SessionKey) -> &'a SessionKey {
@@ -995,6 +1008,33 @@ impl App {
             return key;
         }
         root
+    }
+
+    pub(crate) fn matches_location(&self, entry: &Entry) -> bool {
+        self.computers.matches_filter(&entry.key())
+            && self
+                .project_filter
+                .as_deref()
+                .is_none_or(|key| entry.project_key() == key)
+    }
+
+    pub fn filter_project(&mut self, project: Option<String>) {
+        if let Some(key) = &project {
+            self.collapsed.remove(key);
+        }
+        self.project_filter = project;
+        self.rebuild_items();
+        if self.first_visible().is_none() && self.project_filter.is_some() {
+            if let Some(SidebarItem::Group { key, .. }) = self.items.first() {
+                self.collapsed.remove(key);
+                self.rebuild_items();
+            }
+        }
+        if self.selected_position().is_none() {
+            if let Some(first) = self.first_visible() {
+                self.select(first);
+            }
+        }
     }
 
     pub fn rebuild_items(&mut self) {
@@ -1015,7 +1055,7 @@ impl App {
         let (harness, labels, filter) = (self.filter, &self.labels, &self.label_filter);
         let keep = |entry: &Entry| {
             let key = entry.key();
-            self.computers.matches_filter(&key)
+            self.matches_location(entry)
                 && self.row_for(&key) == &key
                 && (self.scope == SessionScope::Archive || self.snoozes.visible(&entry.key()))
                 && harness.is_none_or(|h| self.pairs.active(&entry.key()) == h)
@@ -1029,11 +1069,7 @@ impl App {
             (self.scope == SessionScope::Live).then_some(&self.stars),
         );
         let mut counts = HashMap::new();
-        for entry in self
-            .catalog
-            .entries()
-            .filter(|e| self.computers.matches_filter(&e.key()))
-        {
+        for entry in self.catalog.entries().filter(|e| self.matches_location(e)) {
             for label in labels.of(entry.meta.harness, &entry.meta.id) {
                 *counts.entry(label.name.clone()).or_insert(0) += 1;
             }
@@ -1455,10 +1491,9 @@ impl App {
                         let native = entry.key();
                         let key = self.row_for(&native);
                         self.filter.is_none_or(|h| self.pairs.active(key) == h)
-                            && self
-                                .catalog
-                                .get(key)
-                                .is_some_and(|root| parsed.keeps(&self.labels, root))
+                            && self.catalog.get(key).is_some_and(|root| {
+                                self.matches_location(root) && parsed.keeps(&self.labels, root)
+                            })
                     })
                     .map(|entry| entry.meta.clone())
                     .collect();
@@ -1489,7 +1524,7 @@ impl App {
             .entries()
             .filter(|entry| {
                 let key = entry.key();
-                self.computers.matches_filter(&key) && self.row_for(&key) == &key
+                self.matches_location(entry) && self.row_for(&key) == &key
             })
             .filter(|entry| {
                 self.filter
@@ -1537,7 +1572,7 @@ impl App {
             .filter_map(|hit| {
                 let native = self.catalog.find_id(hit.harness, &hit.id)?;
                 let entry = self.catalog.get(self.row_for(&native.key()))?;
-                if !self.computers.matches_filter(&entry.key())
+                if !self.matches_location(entry)
                     || !parsed.keeps(&self.labels, entry)
                     || self
                         .filter
@@ -1575,8 +1610,9 @@ impl App {
         if hidden_by_labels {
             self.label_filter.names.clear();
         }
-        self.collapsed
-            .remove(&self.catalog.get(&key).map(group_key_of).unwrap_or_default());
+        if let Some(entry) = self.catalog.get(&key) {
+            self.collapsed.remove(entry.project_key().as_ref());
+        }
         self.rebuild_items();
         self.select(key.clone());
         Some(key)
@@ -1847,14 +1883,6 @@ pub fn star_keys(history: &AgentHistory) -> HashSet<SessionKey> {
         .into_iter()
         .map(|(harness, id)| SessionKey { harness, id })
         .collect()
-}
-
-pub fn group_key_of(entry: &Entry) -> String {
-    entry
-        .project
-        .path()
-        .map(|path| path.display().to_string())
-        .unwrap_or_else(|| "unknown".into())
 }
 
 /// The text a block shows, for find-in-transcript.

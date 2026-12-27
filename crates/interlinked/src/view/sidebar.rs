@@ -12,7 +12,9 @@ use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit};
 use rune_theme_opencode::icons;
 use uuid::Uuid;
 
-use crate::catalog::{relative_time, Entry, RecentOrder, SessionKey, SidebarItem, SidebarMode};
+use crate::catalog::{
+    project_title, relative_time, Entry, RecentOrder, SessionKey, SidebarItem, SidebarMode,
+};
 use crate::state::App;
 use crate::view::{glyphs, harness_mark, labels};
 
@@ -25,6 +27,94 @@ fn height(s: &App) -> f32 {
 }
 
 const COMPUTER_FILTER: &str = "computer-filter";
+const PROJECT_FILTER: &str = "project-filter";
+
+fn project_menu(s: &App) -> PopupMenu {
+    let mut counts = std::collections::HashMap::new();
+    for entry in s.catalog.entries() {
+        let key = entry.key();
+        if s.computers.matches_filter(&key)
+            && s.row_for(&key) == &key
+            && (s.scope == SessionScope::Archive || s.snoozes.visible(&key))
+        {
+            *counts.entry(entry.project_key()).or_insert(0usize) += 1;
+        }
+    }
+    let mut projects: Vec<_> = counts
+        .into_iter()
+        .map(|(key, count)| (project_title(&key), key.into_owned(), count))
+        .collect();
+    projects.sort_by_cached_key(|(name, key, _)| (name.to_lowercase(), key.clone()));
+    let mut options = vec![("all".to_string(), "All projects".to_string())];
+    for (i, (name, key, count)) in projects.iter().enumerate() {
+        let duplicate = |other: usize| {
+            projects
+                .get(other)
+                .is_some_and(|(other, ..)| other.eq_ignore_ascii_case(name))
+        };
+        let title = if (i > 0 && duplicate(i - 1)) || duplicate(i + 1) {
+            format!("{name} · {key} · {count}")
+        } else {
+            format!("{name} · {count}")
+        };
+        options.push((key.clone(), title));
+    }
+    PopupMenu::picker(options, s.project_filter.as_deref().unwrap_or("all"))
+}
+
+fn open_project_menu(s: &mut App, tx: &mut Tx) {
+    tx.popup_menu(project_menu(s), PROJECT_FILTER, |s: &mut App, picked, _| {
+        if let Some(key) = picked {
+            s.filter_project((key != "all").then(|| key.to_owned()));
+        }
+    });
+}
+
+fn project_bar(project: &str, items: &[SidebarItem], k: &Kit) -> El {
+    let mut title = project_title(project);
+    if matches!(items.first(), Some(SidebarItem::Session(_))) {
+        title.push_str(&format!(" · {}", items.len()));
+    }
+    row()
+        .w_full()
+        .center_y()
+        .gap(4.)
+        .key("active-project")
+        .radius(k.radius.md)
+        .fill(k.c.surface_weak)
+        .child(
+            row()
+                .grow(1.)
+                .min_w(0.)
+                .h(28.)
+                .px(8.)
+                .gap(6.)
+                .center_y()
+                .key("change-project")
+                .role("button")
+                .label(format!("Change project · {title}"))
+                .help(project.to_owned())
+                .cursor(Cursor::Pointer)
+                .on_press(open_project_menu)
+                .child(
+                    text(title)
+                        .font(k.ty.small_medium)
+                        .color(k.c.text_base)
+                        .truncate(),
+                )
+                .child(icon(&icons::CHEVRON_DOWN, 12.).color(k.c.icon_faint)),
+        )
+        .child(
+            IconButton::new(&icons::CLOSE_SMALL)
+                .control_size(ControlSize::Small)
+                .variant(IconButtonVariant::GhostMuted)
+                .label("Clear project filter")
+                .help("Show all projects")
+                .on_press(|s: &mut App| s.filter_project(None))
+                .build(k)
+                .key("clear-project"),
+        )
+}
 
 fn computer_label<'a>(s: &App, c: &'a crate::computers::Computer) -> &'a str {
     if c.os.is_empty()
@@ -123,9 +213,13 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         Some("This Mac") => "Search this Mac".to_owned(),
         Some(name) => format!("Search {name}"),
     };
-    let search = SidebarRow::new(search_label)
-        .icon(&icons::MAGNIFYING_GLASS)
-        .detail("⌘K")
+    let search = SidebarRow::new(search_label).icon(&icons::MAGNIFYING_GLASS);
+    let search = if s.computers.hosts.is_empty() {
+        search.detail("⌘K")
+    } else {
+        search
+    };
+    let search = search
         .height(32.0)
         .on_select(|s: &mut App, _| s.open_palette())
         .build(k)
@@ -192,6 +286,16 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 .w_full()
                 .gap(4.)
                 .child(row().grow(1.).min_w(0.).child(search))
+                .child(
+                    IconButton::new(&icons::FOLDER)
+                        .variant(IconButtonVariant::GhostMuted)
+                        .label("Filter by project")
+                        .help("Filter by project")
+                        .pressed(s.project_filter.is_some())
+                        .on_press(open_project_menu)
+                        .build(k)
+                        .key(PROJECT_FILTER),
+                )
                 .children((!s.computers.hosts.is_empty()).then(|| {
                     IconButton::new(&icons::MONITOR)
                         .variant(IconButtonVariant::GhostMuted)
@@ -229,6 +333,9 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 ),
         )
         .header(controls);
+    if let Some(project) = s.project_filter.as_deref() {
+        sidebar = sidebar.header(project_bar(project, items, k));
+    }
     if let Some(order) = order {
         sidebar = sidebar.header(order);
     }
@@ -303,6 +410,8 @@ pub fn view(s: &App, k: &'static Kit) -> El {
             "Computer offline"
         } else if s.label_filter.is_active() {
             "No sessions with these labels"
+        } else if s.project_filter.is_some() {
+            "No matching sessions in this project"
         } else if archive {
             "No archived sessions"
         } else if s.snoozes.showing {
@@ -659,6 +768,75 @@ fn mode_toggle(current: SidebarMode, k: &Kit) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_picker_scopes_both_lists_and_search_without_losing_computer_scope() {
+        let mut rt = rune::App::new(crate::spec(|| crate::demo_app(false)))
+            .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        rt.update(|s, _| crate::computers::demo(s));
+        let click = |rt: &mut rune::Runtime<App>, button: &str| {
+            for _ in 0..15 {
+                rt.frame(1. / 60.);
+            }
+            let [x, y, w, h] = rt.to_window(rt.presented(button).unwrap().0);
+            rt.pointer_down(x + w / 2., y + h / 2.);
+            rt.pointer_up(x + w / 2., y + h / 2.);
+            rt.frame(1. / 60.);
+        };
+        let id = rt.state.computers.hosts["dev-linux"].host.id;
+        let entry = |title: &str| {
+            rt.state
+                .catalog
+                .entries()
+                .find(|e| e.title == title)
+                .unwrap()
+        };
+        let key = entry("Linux billing server").key();
+        let linux = entry("Linux billing server").project_key().into_owned();
+        let windows = entry("Windows invoicing tests").project_key().into_owned();
+        rt.state.collapsed.insert(linux.clone());
+        click(&mut rt, PROJECT_FILTER);
+        let menu = rt.popup_menu().unwrap();
+        assert!(menu.find("all").unwrap().is_checked());
+        assert_ne!(
+            menu.find(&linux).unwrap().title(),
+            menu.find(&windows).unwrap().title()
+        );
+        rt.resolve_popup(Some(&linux)).unwrap();
+        assert_eq!(rt.state.selected.as_ref(), Some(&key));
+        assert!(matches!(rt.state.items(), [SidebarItem::Session(_)]));
+        for mode in [SidebarMode::ByProject, SidebarMode::ByDate] {
+            rt.state.set_mode(mode);
+            assert_eq!(
+                rt.state
+                    .items()
+                    .iter()
+                    .filter(|i| matches!(i, SidebarItem::Session(_)))
+                    .count(),
+                1
+            );
+            assert_eq!(rt.state.first_visible().as_ref(), Some(&key));
+            rt.state.open_palette();
+            let hits = &rt.state.palette.as_ref().unwrap().hits;
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].key, key);
+            rt.state.palette = None;
+        }
+        click(&mut rt, "change-project");
+        assert!(rt.popup_menu().unwrap().find(&linux).unwrap().is_checked());
+        rt.resolve_popup(None).unwrap();
+        click(&mut rt, "clear-project");
+        assert!(rt.state.project_filter.is_none());
+        assert!(rt.state.items().len() > 2);
+        click(&mut rt, "filter-current-project");
+        assert_eq!(rt.state.project_filter.as_deref(), Some(linux.as_str()));
+        rt.state.filter_computer(Some(id));
+        assert!(project_menu(&rt.state).find(&windows).is_none());
+        assert_eq!(rt.state.project_filter.as_deref(), Some(linux.as_str()));
+        rt.state.filter_computer(Some(Uuid::nil()));
+        assert!(rt.state.project_filter.is_none());
+        assert!(!rt.state.first_visible().unwrap().id.starts_with("ssh-"));
+    }
 
     #[test]
     fn computer_filter_preserves_the_session_list_height() {

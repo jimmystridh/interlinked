@@ -371,6 +371,11 @@ pub const SCENES: &[Scene] = &[
         open(s, "Retry billing client");
         s.toasts.clear();
     }),
+    ("project-filter", |s| {
+        crate::computers::demo(s);
+        open(s, "Fix flaky webhook");
+        s.filter_project(Some(s.selected_entry().unwrap().project_key().into_owned()));
+    }),
     ("question", |s| {
         open(s, "Fix flaky webhook");
         example_answer(s);
