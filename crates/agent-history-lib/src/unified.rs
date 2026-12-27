@@ -7,8 +7,9 @@ use crate::claude_desktop::ClaudeDesktop;
 use crate::codex::CodexReader;
 use crate::codex_store::CodexHome;
 use crate::error::{HistoryError, Result};
-use crate::factory::FactoryReader;
+use crate::factory::{FactoryReader, SessionHead};
 use crate::harness::Harness;
+use crate::head_cache::FileStamp;
 use crate::opencode::OpenCodeReader;
 use crate::paths::archive_root_dir;
 use crate::reader::{ChatReader, ConversationMeta};
@@ -81,6 +82,14 @@ impl HistoryRoots {
             .join("Application Support")
             .join("Claude")
     }
+}
+
+/// Positive file lookups only. Preserve Droid parent links so that a restored
+/// listing can still discover orphaned children and hide rejoined ones.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct ListingHeads {
+    claude: Vec<(FileStamp, ConversationMeta)>,
+    droid: Vec<(FileStamp, SessionHead)>,
 }
 
 /// Aggregates session history from Claude Code, Codex, Droid, OpenCode and
@@ -166,6 +175,21 @@ impl AgentHistory {
 
     pub fn claude_desktop(&self) -> &ClaudeDesktop {
         &self.claude_desktop
+    }
+
+    /// Save parsed file metadata for the next desktop launch.
+    pub fn listing_heads(&self) -> ListingHeads {
+        ListingHeads {
+            claude: self.claude.heads.snapshot(),
+            droid: self.factory.heads.snapshot(),
+        }
+    }
+
+    /// Seed the in-memory caches. Listing still checks each path, length and
+    /// timestamp and reapplies current desktop titles and parent relationships.
+    pub fn seed_listing_heads(&self, heads: ListingHeads) {
+        self.claude.heads.seed(heads.claude, |meta| &meta.file);
+        self.factory.heads.seed(heads.droid, |(meta, _)| &meta.file);
     }
 
     /// List sessions from all harnesses, optionally filtered to one harness.

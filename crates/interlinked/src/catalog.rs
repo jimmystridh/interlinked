@@ -8,9 +8,11 @@
 
 pub use interlinked_host::catalog::SessionKey;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use agent_history_lib::{
-    AgentHistory, ConversationMeta, Harness, Project, ProjectResolver, SessionPreview, SessionScope,
+    AgentHistory, ConversationMeta, Harness, ListingHeads, Project, ProjectResolver, SessionKind,
+    SessionPreview, SessionScope,
 };
 use chrono::{Datelike, Local, TimeZone};
 
@@ -464,50 +466,121 @@ fn date_group(activity_ms: i64, now_ms: i64) -> (String, String) {
     (key.to_string(), title.to_string())
 }
 
-/// Session previews by file, kept while the file's length and mtime stay.
-#[derive(Default)]
-pub struct PreviewCache {
-    previews: HashMap<std::path::PathBuf, (Option<FileStamp>, SessionPreview)>,
+const STARTUP_CACHE: &str = "catalog-v1.json";
+const TITLE_CHARS: usize = 120;
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct FileStamp {
+    size: u64,
+    modified: std::time::SystemTime,
+    harness: Harness,
+    updated_at: Option<i64>,
+    has_title: bool,
 }
 
-type FileStamp = (u64, std::time::SystemTime);
+fn file_stamp(meta: &ConversationMeta) -> Option<FileStamp> {
+    if meta.kind != SessionKind::File || meta.file.extension()? != "jsonl" {
+        return None;
+    }
+    let metadata = std::fs::metadata(&meta.file).ok()?;
+    Some(FileStamp {
+        size: metadata.len(),
+        modified: metadata.modified().ok()?,
+        harness: meta.harness,
+        updated_at: meta.updated_at,
+        has_title: meta.title().is_some(),
+    })
+}
 
-fn file_stamp(path: &std::path::Path) -> Option<FileStamp> {
-    let metadata = std::fs::metadata(path).ok()?;
-    Some((metadata.len(), metadata.modified().ok()?))
+type Previews = HashMap<PathBuf, (FileStamp, SessionPreview)>;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StartupCache<P = Previews> {
+    heads: ListingHeads,
+    previews: P,
+}
+
+#[derive(Default)]
+pub struct PreviewCache {
+    previews: Previews,
+    dirty: bool,
 }
 
 impl PreviewCache {
+    pub fn restore(history: &AgentHistory) -> Self {
+        let path = history.data_dir().join(STARTUP_CACHE);
+        let Some(cache) = std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<StartupCache>(&bytes).ok())
+        else {
+            return Self::default();
+        };
+        history.seed_listing_heads(cache.heads);
+        Self {
+            previews: cache.previews,
+            dirty: false,
+        }
+    }
+
+    pub fn save(&mut self, history: &AgentHistory) -> anyhow::Result<()> {
+        if !self.dirty {
+            return Ok(());
+        }
+        let dir = history.data_dir();
+        std::fs::create_dir_all(dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        let cache = StartupCache {
+            heads: history.listing_heads(),
+            previews: &self.previews,
+        };
+        std::io::Write::write_all(&mut file, &serde_json::to_vec(&cache)?)?;
+        file.persist(dir.join(STARTUP_CACHE))?;
+        self.dirty = false;
+        Ok(())
+    }
+
     /// Previews of `sessions`, reading only files that changed, on every core.
     fn previews(
         &mut self,
         history: &AgentHistory,
         sessions: &[ConversationMeta],
     ) -> Vec<SessionPreview> {
-        let stamps: Vec<Option<FileStamp>> =
-            sessions.iter().map(|meta| file_stamp(&meta.file)).collect();
-        let stale: Vec<usize> = (0..sessions.len())
-            .filter(|&i| {
-                self.previews
-                    .get(&sessions[i].file)
-                    .is_none_or(|(stamp, _)| stamp.is_none() || *stamp != stamps[i])
-            })
-            .collect();
-        let stale_sessions: Vec<&ConversationMeta> = stale.iter().map(|&i| &sessions[i]).collect();
-        let fresh = history.previews(&stale_sessions);
-        for (i, preview) in stale.into_iter().zip(fresh) {
-            self.previews
-                .insert(sessions[i].file.clone(), (stamps[i], preview));
+        let mut missing = Vec::new();
+        let mut out = vec![SessionPreview::default(); sessions.len()];
+        let mut seen = HashSet::new();
+        for (i, meta) in sessions.iter().enumerate() {
+            let Some(stamp) = file_stamp(meta) else {
+                out[i] = history.preview(meta);
+                continue;
+            };
+            seen.insert(&meta.file);
+            match self.previews.get(&meta.file) {
+                Some((old, preview)) if *old == stamp => out[i] = preview.clone(),
+                _ => missing.push((i, stamp)),
+            }
         }
-        sessions
-            .iter()
-            .map(|meta| {
-                self.previews
-                    .get(&meta.file)
-                    .map(|(_, preview)| preview.clone())
-                    .unwrap_or_default()
-            })
-            .collect()
+        let stale: Vec<_> = missing.iter().map(|&(i, _)| &sessions[i]).collect();
+        for ((i, stamp), mut preview) in missing.into_iter().zip(history.previews(&stale)) {
+            let meta = &sessions[i];
+            // Retain only the text needed to display the sidebar title.
+            if preview.title.is_some() || stamp.has_title {
+                preview.first_prompt = None;
+            }
+            for text in [&mut preview.title, &mut preview.first_prompt]
+                .into_iter()
+                .flatten()
+            {
+                *text = single_line(text, TITLE_CHARS);
+            }
+            self.previews
+                .insert(meta.file.clone(), (stamp, preview.clone()));
+            self.dirty = true;
+            out[i] = preview;
+        }
+        let before = self.previews.len();
+        self.previews.retain(|path, _| seen.contains(path));
+        self.dirty |= self.previews.len() != before;
+        out
     }
 }
 
@@ -546,7 +619,7 @@ pub fn load(
             .find(|title| !title.is_empty())
             .map_or_else(
                 || "Untitled session".to_string(),
-                |title| single_line(title, 120),
+                |title| single_line(title, TITLE_CHARS),
             );
             Entry {
                 meta,
@@ -803,6 +876,82 @@ mod tests {
         assert_eq!(relative_time(0, 5 * 60_000), "5m");
         assert_eq!(relative_time(0, 3 * 3_600_000), "3h");
         assert_eq!(single_line("a\n  b   c", 3), "a b…");
+    }
+
+    #[test]
+    fn startup_revalidates_previews_and_rebuilds_a_broken_cache() {
+        let home = tempfile::tempdir().unwrap();
+        let roots = agent_history_lib::HistoryRoots::under_home(home.path());
+        let project = roots.claude_projects.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let file = project.join("a.jsonl");
+        let prompt = format!("{}omitted", "x".repeat(150));
+        let record = serde_json::json!({"type":"user","message":{"role":"user","content":prompt}});
+        std::fs::write(&file, record.to_string()).unwrap();
+        let cache = roots.data_dir.join(STARTUP_CACHE);
+        let launch = || {
+            let history = AgentHistory::with_roots(roots.clone());
+            let mut previews = PreviewCache::restore(&history);
+            let entries = load(
+                &history,
+                &ProjectResolver::new(),
+                &mut previews,
+                SessionScope::Live,
+            );
+            let changed = previews.dirty;
+            previews.save(&history).unwrap();
+            (
+                entries.into_iter().map(|e| e.title).collect::<Vec<_>>(),
+                changed,
+            )
+        };
+
+        let expected = vec![single_line(&prompt, TITLE_CHARS)];
+        assert_eq!(launch(), (expected.clone(), true));
+        assert!(!std::fs::read_to_string(&cache).unwrap().contains("omitted"));
+        assert_eq!(launch(), (expected.clone(), false));
+        std::fs::write(&cache, "truncated").unwrap();
+        assert_eq!(launch(), (expected, true));
+        std::fs::write(&file, r#"{"type":"custom-title","customTitle":"Renamed"}"#).unwrap();
+        assert_eq!(launch(), (vec!["Renamed".to_string()], true));
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(launch(), (vec![], true));
+        assert!(!std::fs::read_to_string(cache).unwrap().contains("Renamed"));
+    }
+
+    #[test]
+    fn startup_rechecks_droid_parent_links_after_restart() {
+        let home = tempfile::tempdir().unwrap();
+        let roots = agent_history_lib::HistoryRoots::under_home(home.path());
+        let sessions = roots.factory_home.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let parent = sessions.join("parent.jsonl");
+        std::fs::write(
+            &parent,
+            r#"{"type":"session_start","id":"parent","title":"Parent"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            sessions.join("child.jsonl"),
+            r#"{"type":"session_start","id":"child","callingSessionId":"parent","title":"Child"}"#,
+        )
+        .unwrap();
+        let launch = || {
+            let history = AgentHistory::with_roots(roots.clone());
+            let mut previews = PreviewCache::restore(&history);
+            let entries = load(
+                &history,
+                &ProjectResolver::new(),
+                &mut previews,
+                SessionScope::Live,
+            );
+            previews.save(&history).unwrap();
+            entries.into_iter().map(|e| e.meta.id).collect::<Vec<_>>()
+        };
+        assert_eq!(launch(), ["parent"]);
+        assert_eq!(launch(), ["parent"]);
+        std::fs::remove_file(parent).unwrap();
+        assert_eq!(launch(), ["child"]);
     }
 
     #[test]

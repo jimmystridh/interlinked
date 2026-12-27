@@ -18,13 +18,13 @@ use crate::transcript::{ChildRef, Part, Role, ToolKind, Transcript, TranscriptBu
 
 /// What listing reads from the head of a session file: its metadata and
 /// the session that started it, if any.
-type SessionHead = (ConversationMeta, Option<String>);
+pub(crate) type SessionHead = (ConversationMeta, Option<String>);
 
 /// Reader for Factory Droid sessions and missions stored under `~/.factory`.
 pub struct FactoryReader {
     sessions_root: PathBuf,
     missions_root: PathBuf,
-    heads: HeadCache<SessionHead>,
+    pub(crate) heads: HeadCache<SessionHead>,
 }
 
 impl FactoryReader {
@@ -311,19 +311,13 @@ fn read_session_head(path: &Path) -> Option<SessionHead> {
     let mut created_at: Option<i64> = None;
     let mut first_user: Option<String> = None;
     let mut has_data = false;
-    let mut line_count = 0usize;
 
     if let Ok(file) = fs::File::open(path) {
         for line_str in BufReader::new(file)
             .lines()
+            .take(50)
             .map_while(std::result::Result::ok)
         {
-            line_count += 1;
-            // Listing only needs metadata from the head of the file;
-            // full previews are loaded lazily by the first-message worker.
-            if line_count > 50 {
-                break;
-            }
             let v: Value = match serde_json::from_str(&line_str) {
                 Ok(v) => v,
                 Err(_) => continue,
@@ -358,7 +352,15 @@ fn read_session_head(path: &Path) -> Option<SessionHead> {
             if created_at.is_none() {
                 created_at = line_timestamp(&v);
             }
-            if first_user.is_none() && t == "message" {
+            if calling.is_some()
+                && !id.is_empty()
+                && cwd.is_some()
+                && title.is_some()
+                && created_at.is_some()
+            {
+                break;
+            }
+            if title.is_none() && first_user.is_none() && t == "message" {
                 if let Some(role) = v
                     .get("message")
                     .and_then(|m| m.get("role"))

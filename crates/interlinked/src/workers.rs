@@ -323,8 +323,9 @@ impl Workers {
             follow: true,
         };
         if background {
-            workers.spawn_catalog(scope, catalog_requests);
-            workers.spawn_index();
+            let (send, first_live) = mpsc::channel();
+            workers.spawn_catalog(scope, catalog_requests, send);
+            workers.spawn_index(first_live);
             if semantic.status() != SemanticStatus::Unavailable {
                 workers.spawn_semantic(semantic);
             }
@@ -351,19 +352,39 @@ impl Workers {
         let _ = self.catalog.send(CatalogEvent::Scope(scope));
     }
 
-    fn spawn_catalog(&self, initial: SessionScope, events: Receiver<CatalogEvent>) {
+    fn spawn_catalog(
+        &self,
+        initial: SessionScope,
+        events: Receiver<CatalogEvent>,
+        first_live: Sender<Vec<ConversationMeta>>,
+    ) {
         let history = self.history.clone();
         let outbox = self.outbox();
         thread::Builder::new()
             .name("catalog".into())
             .spawn(move || {
                 let resolver = ProjectResolver::new();
-                let mut previews = catalog::PreviewCache::default();
+                let mut previews = catalog::PreviewCache::restore(&history);
+                let mut archive = catalog::PreviewCache::default();
+                let mut first_live = Some(first_live);
+                let mut start_index = |entries: &[Entry]| {
+                    if let Some(send) = first_live.take() {
+                        let _ = send.send(entries.iter().map(|e| e.meta.clone()).collect());
+                    }
+                };
+                let mut last_save = None::<Instant>;
                 let mut scope = initial;
                 let mut changed_since: Option<Instant> = None;
                 loop {
                     let loaded_at = Instant::now();
-                    let entries = catalog::load(&history, &resolver, &mut previews, scope);
+                    let cache = match scope {
+                        SessionScope::Live => &mut previews,
+                        SessionScope::Archive => &mut archive,
+                    };
+                    let entries = catalog::load(&history, &resolver, cache, scope);
+                    if scope == SessionScope::Live {
+                        start_index(&entries);
+                    }
                     let stars = crate::state::star_keys(&history);
                     let labels = history.labels().read();
                     let min_interval =
@@ -379,9 +400,14 @@ impl Workers {
                     if scope == SessionScope::Archive {
                         let entries =
                             catalog::load(&history, &resolver, &mut previews, SessionScope::Live);
+                        start_index(&entries);
                         if !outbox.send(Message::LiveCatalog(entries)) {
                             return;
                         }
+                    }
+                    if last_save.is_none_or(|t| t.elapsed() >= CATALOG_FALLBACK) {
+                        let _ = previews.save(&history);
+                        last_save = Some(Instant::now());
                     }
                     changed_since = changed_since.filter(|at| *at > loaded_at);
                     loop {
@@ -413,7 +439,7 @@ impl Workers {
         }
     }
 
-    fn spawn_index(&mut self) {
+    fn spawn_index(&mut self, first_live: Receiver<Vec<ConversationMeta>>) {
         let (rebuild, rebuilds) = mpsc::channel::<()>();
         self.rebuild = Some(rebuild);
         let history = self.history.clone();
@@ -430,8 +456,10 @@ impl Workers {
                     }
                 };
                 *shared.lock().unwrap() = Some(index.clone());
+                let Ok(live) = first_live.recv() else { return };
+                let mut first = Some(live);
                 loop {
-                    let mut sessions = history.list_sessions(None);
+                    let mut sessions = first.take().unwrap_or_else(|| history.list_sessions(None));
                     sessions.extend(history.list_archived_sessions(None));
                     let mut last_progress = Instant::now();
                     let result = index.sync(&history, &sessions, |progress| {
