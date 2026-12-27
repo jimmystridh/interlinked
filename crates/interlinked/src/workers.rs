@@ -106,6 +106,11 @@ pub enum Message {
         generation: u64,
         error: String,
     },
+    Detail {
+        generation: u64,
+        key: String,
+        result: Box<Result<agent_history_lib::ToolCall, String>>,
+    },
     Child {
         generation: u64,
         call: String,

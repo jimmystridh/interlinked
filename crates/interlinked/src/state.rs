@@ -97,6 +97,8 @@ pub struct OpenSession {
     /// Blocks whose open/closed state differs from their default.
     pub toggled: HashSet<String>,
     pub children: HashMap<String, ChildState>,
+    pub details: HashMap<String, Result<agent_history_lib::ToolCall, String>>,
+    pub detail_revision: u64,
 }
 
 impl OpenSession {
@@ -107,7 +109,7 @@ impl OpenSession {
                 .as_tool_call()
                 .is_some_and(|call| {
                     let (added, removed) = call.diff_stats();
-                    added + removed <= OPEN_DIFF_LINES
+                    !call.deferred && added + removed <= OPEN_DIFF_LINES
                 }),
             _ => false,
         };
@@ -709,6 +711,20 @@ impl App {
                     None => false,
                 }
             }
+            Message::Detail {
+                generation,
+                key,
+                result,
+            } => {
+                let Some(open) = self.pane_generation(generation) else {
+                    return false;
+                };
+                if open.toggled.contains(&key) {
+                    open.details.insert(key, *result);
+                    open.detail_revision += 1;
+                }
+                true
+            }
             Message::Child {
                 generation,
                 call,
@@ -1192,6 +1208,8 @@ impl App {
             error: None,
             toggled: HashSet::new(),
             children: HashMap::new(),
+            details: HashMap::new(),
+            detail_revision: 0,
         });
         #[cfg(target_os = "macos")]
         self.terminals.follow(&key);
@@ -1220,6 +1238,38 @@ impl App {
         }
     }
 
+    pub fn load_detail(
+        &mut self,
+        key: String,
+        parent: Option<String>,
+        mut call: agent_history_lib::ToolCall,
+    ) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        if !open.toggled.contains(&key) {
+            open.details.remove(&key);
+            return;
+        }
+        let generation = open.generation;
+        let session = open.key.clone();
+        let route = self.session_route(&session);
+        let outbox = self.workers.outbox();
+        std::thread::spawn(move || {
+            let result = (|| -> anyhow::Result<_> {
+                let route = route?.ok_or_else(|| anyhow::anyhow!("Computer unavailable"))?;
+                route.detail(parent.as_deref(), &call.key)?.apply(&mut call);
+                Ok(call)
+            })()
+            .map_err(|e| e.to_string());
+            outbox.send(Message::Detail {
+                generation,
+                key,
+                result: Box::new(result),
+            });
+        });
+    }
+
     /// Opens or closes a sub-agent row, loading its Child Session the first time.
     pub fn toggle_child(&mut self, block_key: &str, turn: usize, part: usize) {
         self.toggle_block(block_key);
@@ -1238,6 +1288,28 @@ impl App {
             return;
         }
         let Some(child) = &call.child else { return };
+        if open.key.id.starts_with("ssh-") {
+            let key = open.key.clone();
+            let call = call.key.clone();
+            let generation = open.generation;
+            open.children.insert(call.clone(), ChildState::Loading);
+            let route = self.session_route(&key);
+            let outbox = self.workers.outbox();
+            std::thread::spawn(move || {
+                let transcript = route
+                    .and_then(|r| {
+                        r.ok_or_else(|| anyhow::anyhow!("Computer unavailable"))?
+                            .child(&call)
+                    })
+                    .map_err(|e| e.to_string());
+                outbox.send(Message::Child {
+                    generation,
+                    call,
+                    transcript,
+                });
+            });
+            return;
+        }
         let parent = self
             .pairs
             .pair(&open.key)

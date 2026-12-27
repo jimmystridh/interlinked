@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Interlinked
 
+- Open remote command input, output, timing, exit codes, file diffs and
+  Child Sessions on Mac and iPhone. Update the SSH helper on shared computers.
+- Send attachments, manage queued messages and archive or restore Sessions
+  from T3 Code over Tailscale.
+
 - Group remote commands, reads and searches on Mac and in T3 Code for iPhone.
   Update the SSH helper on each computer to enable grouping.
 

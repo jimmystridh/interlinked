@@ -41,9 +41,19 @@ impl Mode {
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Draft {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone: Option<PhoneMessage>,
     pub text: String,
     pub files: Vec<PathBuf>,
     pub skills: Vec<(String, PathBuf)>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PhoneMessage {
+    pub id: String,
+    pub queued_at: i64,
+    pub choice: crate::models::Choice,
+    pub attachments: Vec<serde_json::Value>,
 }
 
 impl Draft {

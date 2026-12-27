@@ -1,6 +1,6 @@
 //! Effect RPC JSON frames. A subscription replaces its snapshot on change, so
 //! reconnects never depend on an event log that the native harness doesn't keep.
-use super::{digest, server::Host, wire};
+use super::{bridge::Read, digest, server::Host, wire};
 use anyhow::{bail, Context, Result};
 use axum::extract::ws::{Message, WebSocket};
 use serde_json::{json, Value};
@@ -109,7 +109,19 @@ fn thread_id(payload: &Value) -> Result<String> {
 
 async fn unary(host: &Host, tag: &str, payload: &Value) -> Result<Value> {
     let desktop = &host.desktop;
+    if matches!(tag, DISPATCH | LAUNCH) {
+        let message = if tag == LAUNCH || payload["type"] == "thread.create" {
+            &payload["initialMessage"]
+        } else {
+            payload
+        };
+        host.files.retain(message).await?;
+    }
     match tag {
+        "orchestration.getArchivedShellSnapshot" => desktop.archived().await,
+        "attachments.createUploadUrl" => host.files.upload_url(payload).await,
+        "attachments.delete" => host.files.remove(&payload["attachmentId"]).await,
+        "assets.createUrl" => host.files.asset(payload).await,
         "server.getConfig" => desktop.config(host.environment).await,
         "server.probe" => {
             Ok(json!({"serverTime":wire::date(chrono::Utc::now().timestamp_millis())}))
@@ -118,6 +130,23 @@ async fn unary(host: &Host, tag: &str, payload: &Value) -> Result<Value> {
             Ok(json!({"providers":desktop.config(host.environment).await?["providers"]}))
         }
         "server.getProviderRuntimeModeLimits" => Ok(json!({"limits":[]})),
+        "orchestration.getThreadFamily" => desktop.project(thread_id(payload)?, Read::Family).await,
+        "orchestration.getTurnDiff" | "orchestration.getFullThreadDiff" => {
+            let from = payload["fromTurnCount"].as_u64().unwrap_or_default() as usize;
+            let to = payload["toTurnCount"]
+                .as_u64()
+                .context("Missing review range")? as usize;
+            desktop
+                .project(thread_id(payload)?, Read::Diff { from, to })
+                .await
+        }
+        "orchestration.getTurnItem" => {
+            let item = payload["itemId"]
+                .as_str()
+                .context("Missing item ID")?
+                .into();
+            desktop.project(thread_id(payload)?, Read::Item(item)).await
+        }
         "orchestration.getThreadProjection" => {
             Ok(desktop.thread(thread_id(payload)?, None).await?["projection"].take())
         }

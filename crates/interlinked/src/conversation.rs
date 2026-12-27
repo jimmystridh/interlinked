@@ -232,7 +232,14 @@ impl App {
         let Some(entry) = self.catalog.get(key) else {
             return;
         };
-        let choice = self.choice(key);
+        let choice = self
+            .composers
+            .get(key)
+            .filter(|_| queued)
+            .and_then(|c| c.record.queue.front())
+            .and_then(|d| d.phone.as_ref())
+            .map(|p| p.choice.clone())
+            .unwrap_or_else(|| self.choice(key));
         if let Some(blocker) = self.resume_blocker(key, choice.id.harness) {
             if queued {
                 if let Some(c) = self.composers.get_mut(key) {
@@ -409,6 +416,14 @@ impl App {
                 transcript.unwrap_or(&Transcript::default()),
                 draft.display(),
             ));
+            if let (Some(p), Some(phone)) = (&mut c.preview, &draft.phone) {
+                p.message_id.clone_from(&phone.id);
+                if !phone.attachments.is_empty() {
+                    c.record
+                        .uploads
+                        .push(crate::remote::Upload::sent(phone, ticket));
+                }
+            }
         }
         let generation = c.generation;
         let id = key.clone();

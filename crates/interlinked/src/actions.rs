@@ -463,7 +463,7 @@ pub fn label_selected(s: &mut App) {
     }
 }
 
-fn move_group(
+pub(crate) fn move_group(
     history: &agent_history_lib::AgentHistory,
     root: &agent_history_lib::ConversationMeta,
     pair: Option<&crate::handoff::Pair>,

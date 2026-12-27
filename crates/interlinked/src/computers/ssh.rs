@@ -175,6 +175,7 @@ async fn transfer(
             data @ (Event::Presence { .. }
             | Event::Catalog { .. }
             | Event::Transcript { .. }
+            | Event::Detail(_)
             | Event::Transfer(_)
             | Event::Archived
             | Event::Models(_))

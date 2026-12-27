@@ -14,7 +14,6 @@ use crate::blocks::{self, Block, BlockKind};
 use crate::state::{App, ChildState, OpenSession};
 
 pub const COLUMN_WIDTH: f32 = 760.0;
-const OUTPUT_LINES: usize = 60;
 const DIFF_LINES: usize = 400;
 
 pub fn view(s: &App, k: &'static Kit, second: bool) -> El {
@@ -119,7 +118,7 @@ fn block_row(s: &App, i: usize, k: &'static Kit, second: bool) -> El {
         found,
         k.dark,
         child_version,
-        open.toggled.len(),
+        (open.toggled.len(), open.detail_revision),
     );
     memo(block.key.clone(), version, || {
         let ctx = Ctx {
@@ -347,6 +346,23 @@ impl Ctx<'_> {
     }
 
     fn disclosure(&self, key: &str, expanded: bool, lead: El, label: El) -> El {
+        self.detail_disclosure(key, expanded, lead, label, None)
+    }
+
+    fn detail_disclosure(
+        &self,
+        key: &str,
+        expanded: bool,
+        lead: El,
+        label: El,
+        call: Option<&ToolCall>,
+    ) -> El {
+        let deferred = call.filter(|c| c.deferred).cloned();
+        let parent = self
+            .prefix
+            .strip_prefix("child/")
+            .and_then(|s| s.strip_suffix('/'))
+            .map(String::from);
         let k = self.k;
         let session = self.open.key.clone();
         let toggle = self.toggle_key(key);
@@ -366,7 +382,10 @@ impl Ctx<'_> {
             .expanded(expanded)
             .on_press(move |s: &mut App| {
                 s.select(session.clone());
-                s.toggle_block(&toggle)
+                s.toggle_block(&toggle);
+                if let Some(call) = &deferred {
+                    s.load_detail(toggle.clone(), parent.clone(), call.clone());
+                }
             })
             .child(lead)
             .child(label.shrink())
@@ -458,32 +477,61 @@ impl Ctx<'_> {
         if let Some(ms) = call.duration_ms {
             label = label.child(text(duration(ms)).font(k.ty.small).color(k.c.text_faint));
         }
-        let mut column = col()
-            .w_full()
-            .child(self.disclosure(&key, open, lead, label));
+        let mut column =
+            col()
+                .w_full()
+                .child(self.detail_disclosure(&key, open, lead, label, Some(call)));
         if open {
-            column = column.child(self.output(call));
+            column = column.child(self.tool_detail(&key, call));
         }
         column
+    }
+
+    fn tool_detail(&self, key: &str, call: &ToolCall) -> El {
+        let k = self.k;
+        let call = match self.open.details.get(&self.toggle_key(key)) {
+            Some(Ok(full)) => full,
+            Some(Err(e)) => return text(e.clone()).font(k.ty.small).color(k.c.danger.fg),
+            None if call.deferred => return Spinner::new().build(k),
+            None => call,
+        };
+        if call.kind != ToolKind::Edit || call.edits.is_empty() {
+            return self.output(call);
+        }
+        let diffs = self.diffs(key, call);
+        if call.status == ToolStatus::Failed {
+            col().child(diffs).child(self.output(call))
+        } else {
+            diffs
+        }
     }
 
     fn output(&self, call: &ToolCall) -> El {
         let k = self.k;
         let body = match call.output.as_deref().map(str::trim_end) {
-            None if self.cwd.and_then(crate::computers::split).is_some() => {
-                "Output stays on the remote computer.".to_string()
-            }
             Some("") | None => "No output".to_string(),
-            Some(output) => clip_lines(output, OUTPUT_LINES),
+            Some(output) => output.to_owned(),
         };
         let mut column = col().w_full().pl(22.0).pt(2.0).pb(8.0);
-        if call.kind == ToolKind::Command && !call.target.is_empty() {
+        if let Some(command) = call
+            .command()
+            .or_else(|| (call.kind == ToolKind::Command).then(|| call.target.clone()))
+        {
             column = column.child(
-                text(format!("$ {}", call.target))
+                text(format!("$ {command}"))
+                    .selectable(true)
                     .font(k.ty.mono)
                     .color(k.c.text_muted)
                     .wrap_anywhere()
                     .pb(4.0),
+            );
+        }
+        if let Some(code) = call.exit_code {
+            column = column.child(
+                text(format!("Exit code {code}"))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .pb(4.),
             );
         }
         column.child(
@@ -533,25 +581,29 @@ impl Ctx<'_> {
                     .font(k.ty.small_medium)
                     .color(k.c.danger.fg),
             );
-        let mut column = col()
-            .w_full()
-            .pb(10.0)
-            .child(self.disclosure(&block.key, expanded, lead, label));
+        let mut column = col().w_full().pb(10.0).child(self.detail_disclosure(
+            &block.key,
+            expanded,
+            lead,
+            label,
+            Some(call),
+        ));
         if expanded {
-            let diffs = call.edits.iter().enumerate().map(|(i, edit)| {
-                let source = diff_markdown(edit, call.edits.len() > 1, self.cwd);
-                Markdown::new(source)
-                    .wrap_anywhere(true)
-                    .build(k)
-                    .key(format!("diff/{}/{i}", block.key))
-                    .w_full()
-            });
-            column = column.child(col().w_full().pl(22.0).pt(4.0).gap(8.0).children(diffs));
-            if call.status == ToolStatus::Failed {
-                column = column.child(self.output(call));
-            }
+            column = column.child(self.tool_detail(&block.key, call));
         }
         column
+    }
+
+    fn diffs(&self, key: &str, call: &ToolCall) -> El {
+        let k = self.k;
+        let diffs = call.edits.iter().enumerate().map(|(i, edit)| {
+            Markdown::new(diff_markdown(edit, call.edits.len() > 1, self.cwd))
+                .wrap_anywhere(true)
+                .build(k)
+                .key(format!("diff/{key}/{i}"))
+                .w_full()
+        });
+        col().w_full().pl(22.).pt(4.).gap(8.).children(diffs)
     }
 
     fn sub_agent(&self, block: &Block, call: &ToolCall, expanded: bool) -> El {
@@ -583,9 +635,9 @@ impl Ctx<'_> {
             _ => 0,
         };
         let toggle = self.toggle_key(&block.key);
-        let header = self.disclosure(&block.key, expanded, lead, label);
+        let header = self.detail_disclosure(&block.key, expanded, lead, label, Some(call));
         let session = self.open.key.clone();
-        let header = if self.depth == 0 {
+        let header = if self.depth == 0 && call.child.is_some() {
             header.on_press(move |s: &mut App| {
                 s.select(session.clone());
                 s.toggle_child(&toggle, turn, index)
@@ -598,7 +650,7 @@ impl Ctx<'_> {
             return column;
         }
         let body = match self.open.children.get(&call.key) {
-            _ if self.depth > 0 || call.child.is_none() => self.output(call),
+            _ if self.depth > 0 || call.child.is_none() => self.tool_detail(&block.key, call),
             None | Some(ChildState::Loading) => row().py(8.0).child(Spinner::new().build(k)),
             Some(ChildState::Failed(error)) => {
                 text(error.clone()).font(k.ty.small).color(k.c.text_faint)
@@ -650,7 +702,7 @@ fn status_glyph(status: ToolStatus, k: &Kit) -> Option<El> {
 fn edit_verb(call: &ToolCall) -> &'static str {
     match call.edits.first().map(|edit| &edit.change) {
         _ if call.status == ToolStatus::Running => "Editing",
-        Some(EditChange::Write { .. }) => "Wrote",
+        Some(EditChange::Write { .. } | EditChange::Summary { created: true, .. }) => "Wrote",
         Some(EditChange::Delete) => "Deleted",
         _ => "Edited",
     }
@@ -723,6 +775,7 @@ pub fn diff_markdown(edit: &FileEdit, with_path: bool, cwd: Option<&str>) -> Str
             .collect::<Vec<_>>()
             .join("\n"),
         EditChange::Diff { unified } => unified.trim_end().to_string(),
+        EditChange::Summary { .. } => "Loading…".to_string(),
         EditChange::Delete => "- (file deleted)".to_string(),
     };
     let body = clip_lines(&body, DIFF_LINES);

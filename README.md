@@ -284,8 +284,11 @@ the worker can outlive an OpenSSH connection.
 
 Update `interlinked-host` on each computer to see grouped commands, reads and
 searches on the Mac and in T3 Code. Expand a group to see the individual
-steps. Tool output and diffs stay on the computer that ran them. Older
-helpers display tool calls as plain text.
+steps. Open a command to read its input, output, exit code and duration
+when recorded by the agent. The Mac fetches remote output and large patches
+when you expand them. Open a file change to see its diff and line counts,
+or open a subagent to read its linked session when available. Older helpers
+may show only summaries or plain text.
 
 Remote transcripts show recent messages and tool summaries. Earlier pages
 stay on the host after roughly 1,200 turns or 8 MB, and long messages can
@@ -314,8 +317,10 @@ use **Filter → Project** and choose a project such as **Linux · billing**.
 When several shared computers run the same OS, their labels include the SSH
 destination. All shared computers use the existing Interlinked pairing.
 
-**Only pair a trusted phone.** It can read the active profile's live Codex,
-Claude Code and Antigravity sessions, send text prompts, switch models and providers, stop a
+**Only pair a trusted phone.** It can read the active profile's live and
+archived Codex, Claude Code and Antigravity sessions, including command
+output and file changes. It can send prompts and attachments, manage the
+queue, archive or restore sessions, switch models and providers, stop a
 turn, snooze or wake a session and respond to approvals and questions. A prompt
 can change files or run commands. Keep the QR private. To revoke access, use
 **Settings → T3 Remote → Disconnect and forget phone**. One phone can pair per
@@ -326,9 +331,18 @@ port 3774. Your tailnet must allow the phone to reach that port. The QR uses
 HTTP over Tailscale. No public URL, separate T3 server or T3 Connect account
 is required. Paired profiles retry automatically when Tailscale returns. The demo has no listener.
 
-The phone shows text and tool summaries. Use the Mac for attachments, changing
-permissions, secret answers, queuing while busy, archive and restore. T3 terminal,
-Git, browser, push notifications and T3 Connect relay features are unavailable.
+Attach up to 16 files totaling 8 MiB per message. Uploads stay in the Mac
+profile and are copied to the selected computer when the turn starts. While
+the agent works, queue a follow-up and edit, reorder or cancel it before it
+runs. Finish the turn and clear the queue before archiving. Open Archived
+in T3 Code to restore a session. Keep the Mac on its live list while using
+the phone.
+
+Review shows recorded edits in order. Counts reflect the individual edits,
+including repeated changes to a file. Interlinked does not take Git snapshots
+or support reverting from the phone. Use the Mac to change permissions and
+answer secret questions. T3 terminal, Git, browser, background push and
+T3 Connect relay features are unavailable over this local connection.
 
 ## Activity, goals and usage
 

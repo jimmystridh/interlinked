@@ -197,8 +197,13 @@ impl CodexParser {
                 .with_kind(parsed_command_kind(item.get("parsed_cmd"), &command));
                 let exit_code = item.get("exit_code").and_then(Value::as_i64);
                 let failed = text("status") != "completed" || exit_code.is_some_and(|c| c != 0);
+                call.exit_code = exit_code;
                 call.finish(Some(text("aggregated_output").to_string()), failed);
-                call.duration_ms = item.get("duration").and_then(duration_ms);
+                call.duration_ms = item
+                    .get("duration")
+                    .and_then(duration_ms)
+                    .or_else(|| item["duration_ms"].as_i64())
+                    .filter(|ms| *ms >= 0);
                 self.items
                     .push(&turn_key, Role::Assistant, assistant, Part::ToolCall(call));
             }
@@ -285,9 +290,15 @@ impl CodexParser {
                 self.items
                     .push(turn_key, Role::Assistant, meta, Part::ToolCall(call));
             }
-            Some("completed") => {
+            Some(kind @ ("completed" | "failed" | "cancelled" | "interrupted")) => {
                 if let Some(call) = self.items.tool_call_for_child_mut(&thread) {
-                    call.finish(None, false);
+                    let result = item
+                        .get("result")
+                        .or_else(|| item.get("message"))
+                        .and_then(Value::as_str)
+                        .map(String::from);
+                    call.finish(result, kind != "completed");
+                    call.completed_at(meta.timestamp_ms);
                 }
             }
             _ => {}
@@ -365,7 +376,13 @@ impl CodexParser {
                         call
                     }
                     name => {
-                        let command = code_mode_command(raw).unwrap_or_default();
+                        let command = code_mode_command(raw).unwrap_or_else(|| {
+                            if name == "exec" {
+                                raw.into()
+                            } else {
+                                String::new()
+                            }
+                        });
                         ToolCall::new(&key, name, json!({"command": command}))
                     }
                 };
@@ -391,9 +408,22 @@ impl CodexParser {
                     .push(&key, Role::Assistant, assistant, Part::ToolCall(call));
             }
             "function_call_output" | "custom_tool_call_output" => {
-                let (output, failed) = call_output(p.get("output"));
+                let (output, code, duration) = call_output(p.get("output"));
                 if let Some(call) = self.legacy.tool_call_mut(&key) {
-                    call.finish(Some(output), failed);
+                    if call.kind == ToolKind::SubAgent {
+                        if let Ok(value) = serde_json::from_str::<Value>(&output) {
+                            if let Some(id) = value.get("agent_id").and_then(Value::as_str) {
+                                call.child = Some(ChildRef {
+                                    id: id.into(),
+                                    file: None,
+                                });
+                            }
+                        }
+                    }
+                    call.exit_code = code;
+                    call.duration_ms = duration;
+                    call.completed_at(timestamp_ms);
+                    call.finish(Some(output), code.is_some_and(|c| c != 0));
                 }
             }
             _ => {}
@@ -503,7 +533,7 @@ fn parsed_command_kind(parsed: Option<&Value>, command: &str) -> ToolKind {
 fn duration_ms(duration: &Value) -> Option<i64> {
     let secs = duration.get("secs")?.as_i64()?;
     let nanos = duration.get("nanos").and_then(Value::as_i64).unwrap_or(0);
-    Some(secs * 1000 + nanos / 1_000_000)
+    secs.checked_mul(1000)?.checked_add(nanos / 1_000_000)
 }
 
 fn file_change_edits(changes: Option<&Value>) -> Vec<FileEdit> {
@@ -515,7 +545,18 @@ fn file_change_edits(changes: Option<&Value>) -> Vec<FileEdit> {
         .map(|(path, change)| {
             let field = |key: &str| change.get(key).and_then(Value::as_str).map(String::from);
             let change = match change.get("type").and_then(Value::as_str) {
-                Some("delete") => EditChange::Delete,
+                Some("delete") => field("unified_diff")
+                    .or_else(|| {
+                        field("content").map(|text| {
+                            similar::TextDiff::from_lines(text.as_str(), "")
+                                .unified_diff()
+                                .header(&format!("a/{path}"), "/dev/null")
+                                .to_string()
+                        })
+                    })
+                    .filter(|s| !s.is_empty())
+                    .map(|unified| EditChange::Diff { unified })
+                    .unwrap_or(EditChange::Delete),
                 Some("add") => field("content")
                     .map(|content| EditChange::Write { content })
                     .or_else(|| field("unified_diff").map(|unified| EditChange::Diff { unified }))
@@ -534,37 +575,64 @@ fn file_change_edits(changes: Option<&Value>) -> Vec<FileEdit> {
         .collect()
 }
 
-/// Output text and failure of a `function_call_output`, whose `output` may be
-/// plain text, `{output, metadata: {exit_code}}` JSON, or content items.
-fn call_output(output: Option<&Value>) -> (String, bool) {
-    match output {
-        Some(Value::String(raw)) => match serde_json::from_str::<Value>(raw) {
-            Ok(parsed) if parsed.get("output").is_some() => {
-                let text = parsed
-                    .get("output")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let failed = parsed
-                    .get("metadata")
-                    .and_then(|m| m.get("exit_code"))
-                    .and_then(Value::as_i64)
-                    .is_some_and(|code| code != 0);
-                (text, failed)
-            }
-            _ => (raw.clone(), false),
-        },
-        other => (content_text(other), false),
+fn call_output(output: Option<&Value>) -> (String, Option<i64>, Option<i64>) {
+    let Some(raw) = output.and_then(Value::as_str) else {
+        return (content_text(output), None, None);
+    };
+    if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+        if let Some(text) = parsed.get("output").and_then(Value::as_str) {
+            let metadata = parsed.get("metadata").unwrap_or(&parsed);
+            let code = metadata["exit_code"].as_i64();
+            let ms = metadata["duration_ms"].as_i64().or_else(|| {
+                metadata["wall_time_seconds"]
+                    .as_f64()
+                    .map(|s| (s * 1000.).round() as i64)
+            });
+            return (text.into(), code, ms);
+        }
     }
+    // Parse only the Codex envelope. A command may itself print an exit code.
+    if let Some((header, body)) = raw.split_once("\nOutput:\n") {
+        if header.starts_with("Chunk ID: ")
+            || header.starts_with("Wall time: ")
+            || header.starts_with("Process exited with code ")
+        {
+            let code = header
+                .lines()
+                .find_map(|line| line.strip_prefix("Process exited with code ")?.parse().ok());
+            let ms = header.lines().find_map(|line| {
+                line.strip_prefix("Wall time: ")?
+                    .strip_suffix(" seconds")?
+                    .parse::<f64>()
+                    .ok()
+            });
+            return (body.into(), code, ms.map(|s| (s * 1000.).round() as i64));
+        }
+    }
+    (raw.into(), None, None)
 }
 
 /// The shell command inside a Codex code-mode script such as
 /// `await tools.exec_command({cmd:"cargo test", …})`.
 fn code_mode_command(script: &str) -> Option<String> {
-    let start = script.find("cmd:\"").map(|i| i + 5)?;
+    let raw = script.match_indices("cmd").find_map(|(idx, _)| {
+        let value = script[idx + 3..]
+            .trim_start_matches('"')
+            .trim_start()
+            .strip_prefix(':')?
+            .trim_start();
+        value.starts_with(['"', '\'', '`']).then_some(value)
+    })?;
+    if let Some(Ok(value)) = serde_json::Deserializer::from_str(raw)
+        .into_iter::<String>()
+        .next()
+    {
+        return Some(value);
+    }
+    let quote = raw.chars().next()?;
     let mut out = String::new();
     let mut escaped = false;
-    for ch in script[start..].chars() {
+    for ch in raw.chars().skip(1) {
         match (escaped, ch) {
             (true, 'n') => {
                 out.push('\n');
@@ -575,7 +643,7 @@ fn code_mode_command(script: &str) -> Option<String> {
                 escaped = false;
             }
             (false, '\\') => escaped = true,
-            (false, '"') => return Some(out),
+            (false, c) if c == quote => return Some(out),
             (false, c) => out.push(c),
         }
     }
@@ -621,6 +689,7 @@ mod tests {
         assert_eq!(call.target, "rg foo");
         assert_eq!(call.status, ToolStatus::Failed, "exit code 1");
         assert_eq!(call.output.as_deref(), Some("a.rs:1"));
+        assert_eq!(call.exit_code, Some(1));
     }
 
     #[test]
@@ -645,6 +714,7 @@ mod tests {
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].kind, ToolKind::Read);
         assert_eq!(calls[0].duration_ms, Some(2500));
+        assert_eq!(calls[0].exit_code, Some(0));
         assert_eq!(calls[1].kind, ToolKind::Edit);
         assert_eq!(calls[1].diff_stats(), (1, 1));
         assert_eq!(transcript.last_assistant_text(), Some("done"));
@@ -681,6 +751,11 @@ mod tests {
 
     #[test]
     fn code_mode_exec_extracts_shell_command() {
+        assert_eq!(
+            code_mode_command(r#"await tools.exec_command({ "cmd": "echo one\necho two" })"#)
+                .as_deref(),
+            Some("echo one\necho two")
+        );
         assert_eq!(
             code_mode_command(
                 r#"const r = await tools.exec_command({cmd:"gh pr list \"x\"",yield_time_ms:1});"#

@@ -16,6 +16,15 @@ use uuid::Uuid;
 #[derive(Default)]
 pub(super) struct Commands(VecDeque<(String, [u8; 32], String)>);
 
+impl Commands {
+    fn remember(&mut self, token: String, hash: [u8; 32], id: String) {
+        if self.0.len() >= 1024 {
+            self.0.pop_front();
+        }
+        self.0.push_back((token, hash, id));
+    }
+}
+
 #[derive(serde::Serialize)]
 pub(super) struct ComputerGroup {
     id: Uuid,
@@ -47,6 +56,10 @@ fn computer_group(app: &App, entry: &Entry) -> Option<ComputerGroup> {
 
 pub(super) struct Row {
     pub id: String,
+    pub parent: Option<String>,
+    pub queue: VecDeque<Draft>,
+    pub held: bool,
+    pub uploads: Vec<super::Upload>,
     pub group: Option<ComputerGroup>,
     pub entry: Entry,
     pub choice: Choice,
@@ -87,7 +100,19 @@ fn exposed(app: &App, entry: &Entry) -> bool {
             .is_some_and(|p| !p.trim().is_empty())
         && app.computers.visible(entry, true)
         && !app.pairs.is_peer(&key)
-        && app.supports(&key, SessionOperation::Continue)
+        && if entry.meta.archived {
+            if key.id.starts_with("ssh-") {
+                app.computers
+                    .route(entry, false)
+                    .is_ok_and(|r| r.is_some_and(|r| r.jobs))
+            } else {
+                app.workers
+                    .history
+                    .supports(&entry.meta, SessionOperation::Unarchive)
+            }
+        } else {
+            app.supports(&key, SessionOperation::Continue)
+        }
 }
 
 fn lookup(app: &App, id: &str) -> Result<SessionKey> {
@@ -142,6 +167,15 @@ fn row(app: &App, entry: &Entry) -> Row {
         .map(|p| p.started_ms);
     let id = thread_id(app, &key);
     Row {
+        parent: record
+            .and_then(|r| r.relation.as_ref())
+            .filter(|r| r.kind == crate::workspace::Kind::Delegate)
+            .and_then(|r| app.catalog.get(&r.parent))
+            .filter(|e| exposed(app, e))
+            .map(|e| thread_id(app, &e.key())),
+        queue: VecDeque::new(),
+        held: composer.is_none_or(|c| c.paused),
+        uploads: Vec::new(),
         group: computer_group(app, entry),
         visited: app.remote.visits.get(&id).copied(),
         id,
@@ -189,12 +223,30 @@ fn available_models(
     list
 }
 
+fn archive_entries(app: &App) -> Vec<Entry> {
+    let mut entries = app
+        .remote
+        .archive
+        .as_ref()
+        .map(|(_, e)| e.clone())
+        .unwrap_or_default();
+    app.computers.include(&mut entries, true);
+    entries
+}
+
 fn shared_rows(app: &App) -> Vec<Row> {
     app.catalog
         .entries()
         .filter(|e| exposed(app, e))
         .map(|e| row(app, e))
         .collect()
+}
+
+pub(super) enum Read {
+    Page(Option<usize>),
+    Item(String),
+    Diff { from: usize, to: usize },
+    Family,
 }
 
 impl Desktop {
@@ -213,6 +265,167 @@ impl Desktop {
         .await
     }
 
+    async fn load_archive(&self) -> Result<()> {
+        let history = self
+            .request(|app| {
+                Ok(app
+                    .remote
+                    .archive
+                    .as_ref()
+                    .is_none_or(|(when, _)| when.elapsed().as_secs() > 30)
+                    .then(|| app.workers.history.clone()))
+            })
+            .await?;
+        if let Some(history) = history {
+            let entries = tokio::task::spawn_blocking(move || {
+                let mut entries = crate::catalog::load(
+                    &history,
+                    &agent_history_lib::ProjectResolver::new(),
+                    &mut Default::default(),
+                    SessionScope::Archive,
+                );
+                for e in &mut entries {
+                    e.meta.archived = true;
+                }
+                entries
+            })
+            .await?;
+            self.request(move |app| {
+                app.remote.archive = Some((std::time::Instant::now(), entries));
+                Ok(())
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn move_session(&self, command: Value, hash: [u8; 32], archive: bool) -> Result<String> {
+        if !archive {
+            self.load_archive().await?;
+        }
+        let (send, recv) = tokio::sync::oneshot::channel();
+        let desktop = self.clone();
+        let previous = self
+            .request(move |app| {
+                let token = field(&command, "commandId")?.to_owned();
+                let id = field(&command, "threadId")?.to_owned();
+                if let Some((_, previous, old)) =
+                    app.remote.commands.0.iter().find(|(k, _, _)| k == &token)
+                {
+                    ensure!(hash == *previous, "Command ID already used");
+                    return Ok(Some(old.clone()));
+                }
+                ensure!(app.computers.transferring.is_none(), "A session is moving");
+                let entry = if archive {
+                    let key = lookup(app, &id)?;
+                    ensure!(
+                        app.supports(&key, SessionOperation::Archive),
+                        "This session cannot be archived"
+                    );
+                    app.catalog.get(&key).cloned()
+                } else {
+                    archive_entries(app)
+                        .into_iter()
+                        .find(|e| thread_id(app, &e.key()) == id && exposed(app, e))
+                }
+                .context("Session unavailable")?;
+                let key = entry.key();
+                ensure!(
+                    !app.running(&key)
+                        && app.owner(&key).is_none()
+                        && app
+                            .work
+                            .records
+                            .get(&key.row_key())
+                            .is_none_or(|r| r.queue.is_empty() && r.active.is_none()),
+                    "Stop the turn and clear the queue first"
+                );
+                let history = app.workers.history.clone();
+                let pair = app.pairs.pair(&key).cloned();
+                let route = app.computers.route(&entry, false)?;
+                ensure!(
+                    route.is_none() || app.demo.is_none(),
+                    "Cannot move a simulated remote session"
+                );
+                app.computers.transferring = Some(key.clone());
+                std::thread::spawn(move || {
+                    let destination = route.as_ref().map(|r| r.host.destination.clone());
+                    let result = (|| -> Result<()> {
+                        if let Some(route) = route {
+                            let peer = pair
+                                .as_ref()
+                                .map(|p| route.native_key(&p.peer))
+                                .transpose()?;
+                            let request = interlinked_host::protocol::Request::Archive {
+                                key: route.native.context("Missing remote session")?,
+                                cwd: route.cwd,
+                                peer,
+                                archive,
+                            };
+                            ensure!(
+                                matches!(
+                                    crate::computers::ssh::fetch(&route.host.destination, request)?,
+                                    interlinked_host::protocol::Event::Archived
+                                ),
+                                "Unexpected archive response"
+                            );
+                        } else {
+                            crate::actions::move_group(
+                                &history,
+                                &entry.meta,
+                                pair.as_ref(),
+                                archive,
+                            )?;
+                        }
+                        Ok(())
+                    })();
+                    desktop.post(move |app| {
+                        app.computers.transferring = None;
+                        if result.is_ok() {
+                            app.remote.commands.remember(token, hash, id.clone());
+                            app.remote.archive = None;
+                            if archive {
+                                app.set_snooze(&key, None);
+                            }
+                            if let Some(name) = destination {
+                                app.refresh_computer(&name);
+                            }
+                            app.workers.refresh_catalog(app.scope);
+                            app.remote.notify(false);
+                        }
+                        let _ = send.send(result.map(|_| id));
+                        true
+                    });
+                });
+                Ok(None)
+            })
+            .await?;
+        if let Some(id) = previous {
+            return Ok(id);
+        }
+        recv.await?
+    }
+
+    pub async fn archived(&self) -> Result<Value> {
+        self.load_archive().await?;
+        let rows = self
+            .request(|app| {
+                Ok(archive_entries(app)
+                    .iter()
+                    .filter(|e| exposed(app, e))
+                    .map(|e| row(app, e))
+                    .collect())
+            })
+            .await?;
+        let run = self.run;
+        Ok(tokio::task::spawn_blocking(move || {
+            let mut snapshot = wire::shell(run, rows);
+            snapshot["threads"] = snapshot["archivedThreads"].take();
+            snapshot
+        })
+        .await?)
+    }
+
     pub async fn shell(&self) -> Result<Value> {
         let rows = self
             .request(|app| {
@@ -228,14 +441,86 @@ impl Desktop {
     }
 
     pub async fn thread(&self, id: String, cursor: Option<usize>) -> Result<Value> {
+        self.project(id, Read::Page(cursor)).await
+    }
+
+    pub(super) async fn project(&self, id: String, read: Read) -> Result<Value> {
+        let family = matches!(read, Read::Family);
         let load = self
             .request(move |app| {
-                let key = lookup(app, &id)?;
-                let info = row(app, app.catalog.get(&key).context("Missing session")?);
-                let peer = app.paired_locator(&key);
+                let child = id
+                    .strip_prefix("child.")
+                    .and_then(|s| s.split_once('.'))
+                    .map(|(_, root)| root.to_owned());
+                let root = child.as_deref().unwrap_or(&id);
+                let mut archives = Vec::new();
+
+                let mut root = root.to_owned();
+                let mut related = vec![];
+                if family {
+                    let rows = shared_rows(app);
+                    if let Some(parent) = rows
+                        .iter()
+                        .find(|row| row.id == root)
+                        .and_then(|row| row.parent.as_ref())
+                    {
+                        root = parent.clone();
+                    }
+                    related = rows
+                        .into_iter()
+                        .filter(|row| row.parent.as_ref() == Some(&root))
+                        .collect();
+                }
+                let root = root.as_str();
+                let entry = if let Ok(key) = lookup(app, root) {
+                    app.catalog.get(&key).context("Missing session")?
+                } else {
+                    archives = archive_entries(app);
+                    archives
+                        .iter()
+                        .find(|e| thread_id(app, &e.key()) == root && exposed(app, e))
+                        .context("Session unavailable")?
+                };
+                let key = entry.key();
+                let mut info = row(app, entry);
+                if let Some(record) = app
+                    .composers
+                    .get(&key)
+                    .map(|c| &c.record)
+                    .or_else(|| app.work.records.get(&key.row_key()))
+                {
+                    info.uploads.clone_from(&record.uploads);
+                    info.queue.clone_from(&record.queue);
+                }
+                let peer = app.paired_locator(&key).or_else(|| {
+                    let pair = app.pairs.pair(&key)?;
+                    let other = archives.iter().find(|e| e.key() == pair.peer)?;
+                    Some((pair.clone(), other.meta.locator()))
+                });
                 let history = app.workers.history.clone();
                 let local = app.work.local(&key);
-                let route = app.session_route(&key)?;
+                let route = if entry.meta.archived {
+                    let mut route = app.computers.route(entry, false)?;
+                    if let (Some(r), Some((pair, _))) = (&mut route, &peer) {
+                        let k = &pair.peer;
+                        let other = archives
+                            .iter()
+                            .find(|e| e.key() == *k)
+                            .context("Paired session missing")?;
+                        let peer_route = app
+                            .computers
+                            .route(other, false)?
+                            .context("Missing computer")?;
+                        ensure!(
+                            peer_route.host.id == r.host.id && peer_route.cwd == r.cwd,
+                            "Paired session moved"
+                        );
+                        r.pair = Some((pair.clone(), Box::new(peer_route)));
+                    }
+                    route
+                } else {
+                    app.session_route(&key)?
+                };
                 let preview = app.composers.get(&key).and_then(|c| c.preview.clone());
                 let open = app
                     .open
@@ -247,25 +532,96 @@ impl Desktop {
                         t
                     } else if local {
                         Arc::new(Transcript::default())
-                    } else if let Some(route) = route {
+                    } else if let Some(route) = &route {
                         route.read()?
                     } else {
                         Arc::new(handoff::read(&history, &info.entry.meta, peer.as_ref())?)
                     };
-                    Ok((info, transcript, preview))
+                    let mut parent_call = None;
+                    let mut preview = preview;
+                    let transcript = if let Some(root) = child.filter(|_| !family) {
+                        let call = transcript
+                            .tool_calls()
+                            .find(|call| {
+                                call.child.is_some() && wire::child_id(&root, &call.key) == id
+                            })
+                            .context("Unknown child session")?;
+                        let reference = call.child.as_ref().context("Missing child")?;
+                        let child = if let Some(route) = &route {
+                            route.child(&call.key)?
+                        } else {
+                            let parent = peer.as_ref().and_then(|(p, _)| {
+                                Some(&p.peer).filter(|k| {
+                                    call.key.starts_with(&format!("{}/", k.harness.badge()))
+                                })
+                            });
+                            let mut meta = info.entry.meta.clone();
+                            if let Some(native) = parent {
+                                meta.harness = native.harness
+                            }
+                            let locator = history
+                                .child_locator(&meta, reference)
+                                .context("Child session unavailable")?;
+                            Arc::new(history.get_transcript_for(&locator)?)
+                        };
+                        parent_call = Some(call.key.clone());
+                        info.id = id;
+                        info.parent = Some(root);
+                        info.entry.title = if call.target.trim().is_empty() {
+                            "Subagent".into()
+                        } else {
+                            call.target.clone()
+                        };
+                        info.running = call.status == agent_history_lib::ToolStatus::Running;
+                        info.run = None;
+                        info.queue.clear();
+                        info.uploads.clear();
+                        info.pending = None;
+                        info.error = None;
+                        info.external = None;
+                        preview = None;
+                        child
+                    } else {
+                        transcript
+                    };
+                    Ok((info, transcript, preview, route, parent_call, related))
                 })
             })
             .await?;
         let run = self.run;
         tokio::task::spawn_blocking(move || {
-            let (info, transcript, preview) = load()?;
-            wire::thread(run, info, &transcript, preview.as_ref(), cursor)
+            let (info, transcript, preview, route, parent_call, related) = load()?;
+            let detail = |call: &str| {
+                route
+                    .as_ref()
+                    .context("Missing computer")?
+                    .detail(parent_call.as_deref(), call)
+            };
+            match read {
+                Read::Page(cursor) => {
+                    wire::thread(run, info, &transcript, preview.as_ref(), cursor)
+                }
+                Read::Item(id) => wire::detail(&info, &transcript, &id, detail),
+                Read::Diff { from, to } => {
+                    super::review::diff(&info, &transcript, from, to, detail)
+                }
+                Read::Family => Ok(wire::family(&info, &transcript, &related)),
+            }
         })
         .await?
     }
 
     pub async fn command(&self, command: Value, launch: bool) -> Result<String> {
         let hash = digest(&command.to_string());
+        if !launch
+            && matches!(
+                command["type"].as_str(),
+                Some("thread.archive" | "thread.unarchive")
+            )
+        {
+            let archive = command["type"] == "thread.archive";
+            return self.move_session(command, hash, archive).await;
+        }
         let (send, recv) = tokio::sync::oneshot::channel();
         self.post(move |app| {
             if send.is_closed() {
@@ -311,17 +667,144 @@ fn choice(app: &App, v: &Value, current: Option<&Choice>) -> Result<Choice> {
 
 fn text(message: &Value) -> Result<String> {
     ensure!(
-        message["attachments"].as_array().is_none_or(Vec::is_empty)
-            && message["context"].is_null()
+        message["context"].is_null()
             && message["freshContext"] != true
             && message["outputSchema"].is_null(),
-        "Only plain text is supported on this host"
+        "Unsupported message context"
     );
-    Ok(message["text"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty() && s.len() <= 128 * 1024)
-        .context("Send a text message of at most 128 KiB")?
-        .to_owned())
+    let prompt = message["text"].as_str().unwrap_or_default();
+    ensure!(
+        prompt.len() <= 128 * 1024
+            && (!prompt.trim().is_empty()
+                || message["attachments"]
+                    .as_array()
+                    .is_some_and(|a| !a.is_empty())),
+        "Send text or an attachment"
+    );
+    Ok(prompt.into())
+}
+
+pub(super) fn queued_id(draft: &Draft, index: usize) -> String {
+    if let Some(p) = &draft.phone {
+        format!("queued-{}", p.id)
+    } else {
+        format!("queued-{index}-{}", wire::project_id(&draft.display()))
+    }
+}
+
+fn phone_draft(app: &App, message: &Value, model: Choice, old: Option<&Draft>) -> Result<Draft> {
+    let previous = old.and_then(|d| d.phone.as_ref());
+    let attachments = message["attachments"]
+        .as_array()
+        .cloned()
+        .or_else(|| previous.map(|p| p.attachments.clone()))
+        .unwrap_or_default();
+    let files = super::attachments::paths(&app.roots.data_dir, &attachments)?;
+    let id = previous
+        .map(|p| p.id.clone())
+        .or_else(|| field(message, "messageId").ok().map(String::from))
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let mut draft = Draft {
+        text: text(message)?,
+        files,
+        phone: Some(interlinked_host::workspace::PhoneMessage {
+            id,
+            choice: model,
+            queued_at: previous.map_or_else(|| app.now_ms(), |p| p.queued_at),
+            attachments,
+        }),
+        ..Default::default()
+    };
+    if let Some(old) = old {
+        draft.skills.clone_from(&old.skills);
+        if message["attachments"].is_null() {
+            draft.files.clone_from(&old.files)
+        }
+    }
+    Ok(draft)
+}
+
+fn queue_command(app: &mut App, key: &SessionKey, kind: &str, cmd: &Value) -> Result<()> {
+    ensure!(app.can_send(key), "Wake the session first");
+    let c = &app.composers[key];
+    let find = |id: &Value| {
+        c.record
+            .queue
+            .iter()
+            .enumerate()
+            .position(|(i, d)| queued_id(d, i) == *id)
+            .context("Queued message changed")
+    };
+    match kind {
+        "queue.resume" => app.composers.get_mut(key).unwrap().paused = false,
+        "queued-run.cancel" => {
+            let index = find(&cmd["runId"])?;
+            app.composers
+                .get_mut(key)
+                .unwrap()
+                .record
+                .queue
+                .remove(index);
+        }
+        "queued-run.edit" => {
+            let index = find(&cmd["runId"])?;
+            let previous = &c.record.queue[index];
+            let mut model = previous
+                .phone
+                .as_ref()
+                .map(|p| p.choice.clone())
+                .unwrap_or_else(|| app.choice(key));
+            if !cmd["modelSelection"].is_null() {
+                model = choice(app, &cmd["modelSelection"], Some(&model))?;
+            }
+            ensure!(app.can_link(key, model.id.harness), "Unsupported provider");
+            let draft = phone_draft(app, cmd, model, Some(previous))?;
+            app.composers.get_mut(key).unwrap().record.queue[index] = draft;
+        }
+        "queued-run.reorder" | "queued-run.start" => {
+            let index = find(&cmd["runId"])?;
+            let target = if kind == "queued-run.start" {
+                ensure!(!c.running(), "Wait for this turn");
+                0
+            } else if cmd["beforeRunId"].is_null() {
+                c.record.queue.len()
+            } else {
+                find(&cmd["beforeRunId"])?
+            };
+            let c = app.composers.get_mut(key).unwrap();
+            let draft = c.record.queue.remove(index).unwrap();
+            c.record
+                .queue
+                .insert(target - usize::from(target > index), draft);
+            if kind == "queued-run.start" {
+                c.paused = false;
+            }
+        }
+        "queued-message.promote-to-steer" => {
+            ensure!(
+                c.running() && cmd["targetRunId"] == run_id(app, key),
+                "This turn has finished"
+            );
+            let index = find(&cmd["queuedRunId"])?;
+            let d = &c.record.queue[index];
+            ensure!(
+                c.record.steering.is_none() && d.files.is_empty() && d.skills.is_empty(),
+                "Only text can steer a running turn"
+            );
+            ensure!(
+                c.steer
+                    .as_ref()
+                    .is_some_and(|s| s.send(d.text.clone()).is_ok()),
+                "Cannot steer this turn"
+            );
+            let c = app.composers.get_mut(key).unwrap();
+            c.record.steering = c.record.queue.remove(index);
+        }
+        _ => bail!("Unknown queue command"),
+    }
+    app.save_draft(key);
+    app.drain_queues();
+    Ok(())
 }
 
 fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
@@ -396,7 +879,6 @@ fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
 }
 
 fn send(app: &mut App, key: &SessionKey, message: &Value) -> Result<()> {
-    let prompt = text(message)?;
     let current = app.choice(key);
     let model = if message["modelSelection"].is_null() {
         current.clone()
@@ -408,32 +890,73 @@ fn send(app: &mut App, key: &SessionKey, message: &Value) -> Result<()> {
         "Use a side chat for a third harness"
     );
     ensure!(app.can_send(key), "Wake this session before sending");
-    if let Some(blocker) = app.resume_blocker(key, model.id.harness) {
-        bail!("{}", blocker.reason("continue here"));
+    let draft = phone_draft(app, message, model.clone(), None)?;
+    if !app.running(key) {
+        if let Some(blocker) = app.resume_blocker(key, model.id.harness) {
+            bail!("{}", blocker.reason("continue here"));
+        }
+    }
+    let mode = message["dispatchMode"]["type"]
+        .as_str()
+        .unwrap_or("start_immediately");
+    if mode == "steer_active" {
+        ensure!(
+            app.running(key) && message["dispatchMode"]["targetRunId"] == run_id(app, key),
+            "This turn has finished"
+        );
+        let c = app
+            .composers
+            .get_mut(key)
+            .context("Session cannot continue")?;
+        ensure!(
+            draft.files.is_empty() && c.record.steering.is_none(),
+            "Only one text message can steer a turn"
+        );
+        ensure!(
+            c.steer
+                .as_ref()
+                .is_some_and(|s| s.send(draft.text.clone()).is_ok()),
+            "Cannot steer this turn"
+        );
+        c.record.steering = Some(draft);
+        app.save_draft(key);
+        return Ok(());
     }
     let c = app
         .composers
         .get_mut(key)
         .context("Session cannot continue")?;
     ensure!(
-        !c.running()
-            && c.record.queue.is_empty()
-            && c.record.start.as_ref().is_none_or(|s| s.bound.is_none()),
-        "Wait for the current turn and queue to finish or stop them on the Mac."
-    );
-    ensure!(
-        message["dispatchMode"]["type"]
-            .as_str()
-            .is_none_or(|v| matches!(v, "start_immediately" | "queue_after_active")),
+        matches!(mode, "start_immediately" | "queue_after_active"),
         "Unsupported dispatch mode"
+    );
+    if c.running() || !c.record.queue.is_empty() {
+        ensure!(
+            mode != "start_immediately",
+            "Queue this message after the active turn"
+        );
+        ensure!(c.record.queue.len() < 100, "Queue is full");
+        ensure!(
+            !c.record
+                .queue
+                .iter()
+                .filter_map(|d| d.phone.as_ref())
+                .any(|p| Some(&p.id) == draft.phone.as_ref().map(|p| &p.id)),
+            "Duplicate message ID"
+        );
+        c.record.queue.push_back(draft);
+        app.save_draft(key);
+        app.drain_queues();
+        return Ok(());
+    }
+    ensure!(
+        c.record.start.as_ref().is_none_or(|s| s.bound.is_none()),
+        "Waiting for the session to appear"
     );
     let paused = c.paused;
     c.paused = false;
     c.choice = Some(model);
-    c.record.queue.push_back(Draft {
-        text: prompt,
-        ..Default::default()
-    });
+    c.record.queue.push_back(draft);
     app.dispatch(key, true, false);
     let c = app.composers.get_mut(key).unwrap();
     if !c.running() {
@@ -585,6 +1108,12 @@ pub(super) fn execute(app: &mut App, cmd: &Value, launch: bool, hash: [u8; 32]) 
             app.composers.get_mut(&key).unwrap().choice = Some(next);
             app.save_draft(&key);
         }
+        "queue.resume"
+        | "queued-run.cancel"
+        | "queued-run.reorder"
+        | "queued-run.start"
+        | "queued-run.edit"
+        | "queued-message.promote-to-steer" => queue_command(app, &key, kind, cmd)?,
         "runtime-request.respond" => answer(app, &key, cmd)?,
         "thread.snooze" | "thread.unsnooze" => {
             let until = if kind == "thread.snooze" {
@@ -609,11 +1138,9 @@ pub(super) fn execute(app: &mut App, cmd: &Value, launch: bool, hash: [u8; 32]) 
         }
         _ => bail!("This action is unavailable over T3 Remote. Use the Mac."),
     }
-    let commands = &mut app.remote.commands.0;
-    if commands.len() >= 1024 {
-        commands.pop_front();
-    }
-    commands.push_back((command.to_owned(), hash, id.clone()));
+    app.remote
+        .commands
+        .remember(command.to_owned(), hash, id.clone());
     Ok(id)
 }
 

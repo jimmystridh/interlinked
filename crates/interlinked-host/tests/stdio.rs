@@ -155,6 +155,26 @@ fn remote_tools_keep_their_order_and_status_without_shipping_private_details() {
         (read_file.kind, read_file.status),
         (ToolKind::Read, ToolStatus::Running)
     );
+    assert!(cmd.deferred);
+    assert_eq!(cmd.exit_code, Some(1));
+    let events = invoke(
+        temp.path(),
+        Request::Detail {
+            key: key.clone(),
+            cwd: temp.path().display().to_string(),
+            archived: false,
+            child: None,
+            call: cmd.key.clone(),
+        },
+    );
+    let Event::Detail(detail) = &events[0] else {
+        panic!("missing tool detail")
+    };
+    assert_eq!(detail.output.as_deref(), Some("private output"));
+    assert_eq!(detail.command.as_deref(), Some("cargo build"));
+    assert!(!serde_json::to_string(&detail)
+        .unwrap()
+        .contains("private input"));
     assert!(read(false).body.contains("exec · cargo build · Failed"));
 }
 

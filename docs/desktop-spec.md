@@ -349,9 +349,16 @@ Commands use the same composer, SDK workers, approval IDs and stop channel
 as the Mac. They leave desktop selection and unsent drafts intact. Repeated
 command IDs are deduplicated for the most recent 1,024 commands while the host
 runs. New Sessions use Supervised mode. A phone cannot raise permissions.
-Use the Mac for secret answers and for changing permission modes. Only a text
-turn in an idle Session with an empty queue is accepted. Mobile access pauses
-while the Mac shows the archive. Unsupported RPCs return an error.
+Use the Mac for secret answers and for changing permission modes. Mobile
+messages and attachments use the Mac's persistent queue. Upload and preview
+URLs grant temporary access to one attachment. The phone can archive idle
+Sessions and restore them while the Mac stays on the live list. Mobile access
+pauses while the Mac shows the archive.
+
+The phone requests command output, recorded patches and Child Sessions by
+item or Session ID. The SSH helper resolves each against the original Session.
+Review presents recorded edits and cannot revert the workspace. Unsupported
+RPCs return an error.
 
 ### Snooze and archive
 

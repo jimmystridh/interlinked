@@ -470,6 +470,9 @@ mod tests {
                 output: Some("private output".into()),
                 status: ToolStatus::Succeeded,
                 duration_ms: None,
+                started_ms: None,
+                exit_code: None,
+                deferred: false,
                 child: None,
             }),
         ]);

@@ -1,7 +1,9 @@
 //! One operation per SSH channel. Data and decisions are JSON lines on stdin.
 use std::io::{BufRead, Write};
 
-use agent_history_lib::{Blocker, Harness, Part, Role, ToolCall, ToolKind, ToolStatus, Turn};
+use agent_history_lib::{
+    Blocker, ChildRef, FileEdit, Harness, Part, Role, ToolCall, ToolKind, ToolStatus, Turn,
+};
 use anyhow::{ensure, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
@@ -32,7 +34,118 @@ pub struct Message {
     parts: Vec<SummaryPart>,
 }
 
-// Only the displayed target crosses SSH. Tool inputs, outputs, diffs and thinking stay on the host.
+// Do not forward raw tool arguments, provider paths to child files or thinking.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Detail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shell: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<FileEdit>,
+    pub started_ms: Option<i64>,
+    pub exit_code: Option<i64>,
+    pub child: Option<String>,
+    pub deferred: bool,
+}
+
+impl Detail {
+    pub fn from_call(call: &ToolCall, full: bool) -> Self {
+        let mut detail = Self {
+            started_ms: call.started_ms,
+            exit_code: call.exit_code,
+            child: call.child.as_ref().map(|c| c.id.clone()),
+            ..Self::default()
+        };
+        match call.kind {
+            ToolKind::Command | ToolKind::Read | ToolKind::Search => {
+                if let Some(command) = call.command() {
+                    detail.shell = true;
+                    if !full && command.len() > 4096 {
+                        detail.deferred = true;
+                    } else if full || command != call.target {
+                        detail.command = Some(command);
+                    }
+                }
+            }
+            ToolKind::Edit => {
+                if full || serde_json::to_vec(&call.edits).is_ok_and(|b| b.len() <= 32 * 1024) {
+                    detail.edits.clone_from(&call.edits);
+                } else {
+                    detail.edits = call
+                        .edits
+                        .iter()
+                        .map(|edit| {
+                            let (additions, deletions) = edit.change.line_stats();
+                            use agent_history_lib::EditChange;
+                            let change = if matches!(edit.change, EditChange::Delete) {
+                                EditChange::Delete
+                            } else {
+                                EditChange::Summary {
+                                    additions,
+                                    deletions,
+                                    created: matches!(edit.change, EditChange::Write { .. }),
+                                }
+                            };
+                            FileEdit {
+                                path: edit.path.clone(),
+                                change,
+                            }
+                        })
+                        .collect();
+                    detail.deferred = true;
+                }
+            }
+            ToolKind::SubAgent => {
+                detail.command = call
+                    .input
+                    .get("prompt")
+                    .or_else(|| call.input.get("message"))
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                if !full && detail.command.as_ref().is_some_and(|s| s.len() > 4096) {
+                    detail.command = None;
+                    detail.deferred = true;
+                }
+            }
+            ToolKind::Other => return detail,
+        }
+        if !full && call.target.len() > 4096 {
+            detail.deferred = true;
+        }
+        if full {
+            detail.output.clone_from(&call.output);
+        } else if call.output.is_some()
+            && (call.kind != ToolKind::Edit || call.status == ToolStatus::Failed)
+        {
+            detail.deferred = true;
+        }
+        detail
+    }
+
+    pub fn apply(self, call: &mut ToolCall) {
+        call.started_ms = self.started_ms;
+        call.exit_code = self.exit_code;
+        call.deferred = self.deferred;
+        if let Some(command) = self
+            .command
+            .or_else(|| self.shell.then(|| call.target.clone()))
+        {
+            call.input = if call.kind == ToolKind::SubAgent {
+                serde_json::json!({"prompt":command})
+            } else {
+                serde_json::json!({"command":command})
+            };
+        }
+        call.edits = self.edits;
+        call.output = self.output;
+        call.child = self.child.map(|id| ChildRef { id, file: None });
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 enum SummaryPart {
     Text {
@@ -50,6 +163,8 @@ enum SummaryPart {
         target: String,
         status: ToolStatus,
         duration_ms: Option<i64>,
+        #[serde(default)]
+        detail: Box<Detail>,
     },
 }
 
@@ -65,18 +180,16 @@ impl From<SummaryPart> for Part {
                 target,
                 status,
                 duration_ms,
-            } => Self::ToolCall(ToolCall {
-                key,
-                name,
-                kind,
-                target,
-                status,
-                duration_ms,
-                input: serde_json::Value::Null,
-                output: None,
-                edits: vec![],
-                child: None,
-            }),
+                detail,
+            } => {
+                let mut call = ToolCall::new(key, name, serde_json::Value::Null)
+                    .with_kind(kind)
+                    .with_target(target);
+                call.status = status;
+                call.duration_ms = duration_ms;
+                detail.apply(&mut call);
+                Self::ToolCall(call)
+            }
         }
     }
 }
@@ -86,8 +199,18 @@ impl SummaryPart {
         match self {
             Self::Text { key, text } | Self::Notice { key, text } => key.len() + text.len() + 40,
             Self::Tool {
-                key, name, target, ..
-            } => key.len() + name.len() + target.len() + 128,
+                key,
+                name,
+                target,
+                detail,
+                ..
+            } => {
+                key.len()
+                    + name.len()
+                    + target.len()
+                    + 160
+                    + serde_json::to_vec(detail).map_or(0, |v| v.len())
+            }
         }
     }
 }
@@ -118,10 +241,22 @@ impl Message {
                         kind: call.kind,
                         status: call.status,
                         duration_ms: call.duration_ms,
-                        target: call.target.clone(),
+                        detail: Box::new(Detail::from_call(call, false)),
+                        target: call.target
+                            [..call.target.floor_char_boundary(call.target.len().min(4096))]
+                            .to_owned(),
                     },
                 };
-                let size = summary.size();
+                let mut size = summary.size();
+                if size > remaining {
+                    if let SummaryPart::Tool { detail, .. } = &mut summary {
+                        if detail.command.take().is_some() || !detail.edits.is_empty() {
+                            detail.edits.clear();
+                            detail.deferred = true;
+                        }
+                    }
+                    size = summary.size();
+                }
                 if size > remaining {
                     let value = match &mut summary {
                         SummaryPart::Text { text, .. } | SummaryPart::Notice { text, .. } => text,
@@ -242,6 +377,20 @@ pub struct Attachment {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
+    Detail {
+        key: SessionKey,
+        cwd: String,
+        archived: bool,
+        call: String,
+        child: Option<String>,
+    },
+    Child {
+        key: SessionKey,
+        cwd: String,
+        archived: bool,
+        call: String,
+        before: Option<usize>,
+    },
     Transfer(crate::transfer::Operation),
     Start {
         id: Uuid,
@@ -319,6 +468,7 @@ impl Busy {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Event {
+    Detail(Box<Detail>),
     Transfer(crate::transfer::Response),
     Hello {
         version: u32,

@@ -51,6 +51,8 @@ pub struct Record {
     pub remote_id: Option<String>,
     #[serde(skip_serializing_if = "VecDeque::is_empty")]
     pub phone_sends: VecDeque<([u8; 32], [u8; 32], String)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) uploads: Vec<crate::remote::Upload>,
     pub draft: Draft,
     pub queue: VecDeque<Draft>,
     pub stashes: Vec<Draft>,

@@ -110,6 +110,8 @@ fn part_revision(part: &Part, hasher: &mut DefaultHasher) {
             call.target.hash(hasher);
             call.status.hash(hasher);
             call.duration_ms.hash(hasher);
+            call.exit_code.hash(hasher);
+            call.deferred.hash(hasher);
             call.output.as_ref().map(String::len).hash(hasher);
             call.edits.len().hash(hasher);
         }

@@ -96,6 +96,25 @@ fn list(history: &AgentHistory) -> Event {
     }
 }
 
+fn read_history(
+    history: &AgentHistory,
+    key: &SessionKey,
+    cwd: &str,
+    archived: bool,
+    child: Option<&str>,
+) -> Result<agent_history_lib::Transcript> {
+    let meta = resolve_in(history, key, cwd, archived)?;
+    let t = handoff::clean(history.get_transcript_for(&meta.locator())?);
+    let Some(call) = child else { return Ok(t) };
+    let locator = t
+        .tool_calls()
+        .find(|c| c.key == call)
+        .and_then(|c| c.child.as_ref())
+        .and_then(|child| history.child_locator(&meta, child))
+        .context("Child session unavailable")?;
+    Ok(handoff::clean(history.get_transcript_for(&locator)?))
+}
+
 fn transcript(
     history: &AgentHistory,
     key: SessionKey,
@@ -106,6 +125,20 @@ fn transcript(
 ) -> Result<Event> {
     let meta = resolve_in(history, &key, cwd, archived)?;
     let t = handoff::clean(history.get_transcript_for(&meta.locator())?);
+    let busy = if before.is_none() {
+        history.blocker(&meta).map(Into::into)
+    } else {
+        None
+    };
+    Ok(page(&t, before, structured, busy))
+}
+
+fn page(
+    t: &agent_history_lib::Transcript,
+    before: Option<usize>,
+    structured: bool,
+    busy: Option<protocol::Busy>,
+) -> Event {
     let mut end = before.unwrap_or(t.turns.len()).min(t.turns.len());
     let mut messages = vec![];
     let mut size = 0;
@@ -117,15 +150,11 @@ fn transcript(
         }
     }
     messages.reverse();
-    Ok(Event::Transcript {
+    Event::Transcript {
         messages,
         older: (end > 0).then_some(end),
-        busy: if before.is_none() {
-            history.blocker(&meta).map(Into::into)
-        } else {
-            None
-        },
-    })
+        busy,
+    }
 }
 
 fn prepare(
@@ -311,6 +340,32 @@ fn serve() -> Result<()> {
         } => {
             move_session(&history, key, &cwd, peer, archive)?;
             send(Event::Archived)
+        }
+        Request::Detail {
+            key,
+            cwd,
+            archived,
+            call,
+            child,
+        } => {
+            let history = read_history(&history, &key, &cwd, archived, child.as_deref())?;
+            let tool = history
+                .tool_calls()
+                .find(|c| c.key == call)
+                .context("Command unavailable")?;
+            send(Event::Detail(Box::new(protocol::Detail::from_call(
+                tool, true,
+            ))))
+        }
+        Request::Child {
+            key,
+            cwd,
+            archived,
+            call,
+            before,
+        } => {
+            let child = read_history(&history, &key, &cwd, archived, Some(&call))?;
+            send(page(&child, before, true, None))
         }
         Request::ReadArchive {
             key,

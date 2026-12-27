@@ -105,6 +105,51 @@ impl Route {
                 return Ok(t.clone());
             }
         }
+        let t = self.read_page_set(None)?;
+        *cache = Some((Some(Instant::now() + Duration::from_secs(4)), t.clone()));
+        Ok(t)
+    }
+
+    fn source<'a>(&'a self, key: &'a str) -> (&'a Route, &'a str) {
+        if let Some((pair, peer)) = &self.pair {
+            {
+                let (native, r) = (&pair.peer, peer.as_ref());
+                if let Some(raw) = key.strip_prefix(&format!("{}/", native.harness.badge())) {
+                    return (r, raw);
+                }
+            }
+            if let Some(raw) = key.strip_prefix(&format!("{}/", pair.root.harness.badge())) {
+                return (self, raw);
+            }
+        }
+        (self, key)
+    }
+
+    pub fn detail(
+        &self,
+        parent: Option<&str>,
+        call: &str,
+    ) -> Result<interlinked_host::protocol::Detail> {
+        let (route, raw) = self.source(parent.unwrap_or(call));
+        let request = Request::Detail {
+            key: route.native.clone().context("Missing session")?,
+            cwd: route.cwd.clone(),
+            archived: route.archived,
+            call: if parent.is_some() { call } else { raw }.into(),
+            child: parent.map(|_| raw.into()),
+        };
+        let Event::Detail(detail) = ssh::fetch(&route.host.destination, request)? else {
+            bail!("Missing tool detail")
+        };
+        Ok(*detail)
+    }
+
+    pub fn child(&self, call: &str) -> Result<Arc<Transcript>> {
+        let (source, raw) = self.source(call);
+        Ok(source.read_page_set(Some(raw))?.0)
+    }
+
+    fn read_page_set(&self, child: Option<&str>) -> Result<Snapshot> {
         let key = self.native.clone().context("Waiting for the first turn")?;
         let mut t = Transcript::default();
         let mut before = None;
@@ -117,7 +162,15 @@ impl Route {
                 busy,
             } = ssh::fetch(
                 &self.host.destination,
-                if self.archived {
+                if let Some(call) = child {
+                    Request::Child {
+                        key: key.clone(),
+                        cwd: self.cwd.clone(),
+                        archived: self.archived,
+                        call: call.into(),
+                        before,
+                    }
+                } else if self.archived {
                     Request::ReadArchive {
                         key: key.clone(),
                         cwd: self.cwd.clone(),
@@ -157,9 +210,7 @@ impl Route {
             ensure!(older < before || before.is_none(), "Invalid remote page");
             before = older;
         }
-        let t = (Arc::new(t), blocker);
-        *cache = Some((Some(Instant::now() + Duration::from_secs(4)), t.clone()));
-        Ok(t)
+        Ok((Arc::new(t), blocker))
     }
 
     pub fn native_key(&self, key: &SessionKey) -> Result<SessionKey> {

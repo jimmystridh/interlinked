@@ -154,7 +154,7 @@ fn remote(s: &App, k: &'static Kit) -> El {
     let remote = &s.remote;
     let mut body=col().w_full().gap(12.)
         .child(title(k,"Connect through Tailscale"))
-        .child(note(k,"A paired phone can read sessions, send prompts and approve actions on this Mac and any computers you share. Keep Interlinked running and all devices connected to your tailnet."));
+        .child(note(k,"A paired phone can read sessions and command output, send files and prompts, approve actions and archive or restore sessions on this Mac and shared computers. Only pair a trusted phone on your tailnet."));
     if s.demo.is_some() && remote.qr.is_none() {
         return body.child(note(k, "Remote access is off in the demo."));
     }

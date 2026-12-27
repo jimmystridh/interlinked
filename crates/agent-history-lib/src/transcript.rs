@@ -72,21 +72,39 @@ pub struct ToolCall {
     pub output: Option<String>,
     pub status: ToolStatus,
     pub duration_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i64>,
+    #[serde(skip)]
+    pub deferred: bool,
     pub child: Option<ChildRef>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FileEdit {
     pub path: String,
     pub change: EditChange,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EditChange {
-    Replace { old: String, new: String },
-    Write { content: String },
-    Diff { unified: String },
+    Replace {
+        old: String,
+        new: String,
+    },
+    Write {
+        content: String,
+    },
+    Diff {
+        unified: String,
+    },
+    Summary {
+        additions: usize,
+        deletions: usize,
+        created: bool,
+    },
     Delete,
 }
 
@@ -136,6 +154,9 @@ impl ToolCall {
             output: None,
             status: ToolStatus::Running,
             duration_ms: None,
+            started_ms: None,
+            exit_code: None,
+            deferred: false,
             child: None,
         }
     }
@@ -148,6 +169,20 @@ impl ToolCall {
     pub fn with_target(mut self, target: impl Into<String>) -> Self {
         self.target = target.into();
         self
+    }
+
+    pub fn command(&self) -> Option<String> {
+        command_target(&self.input)
+    }
+
+    pub fn completed_at(&mut self, end: Option<i64>) {
+        if let Some(end) = end {
+            if let Some(ms) = self.duration_ms.filter(|m| *m >= 0) {
+                self.started_ms = end.checked_sub(ms);
+            } else if let Some(start) = self.started_ms {
+                self.duration_ms = end.checked_sub(start).filter(|m| *m >= 0);
+            }
+        }
     }
 
     pub fn finish(&mut self, output: Option<String>, failed: bool) {
@@ -183,7 +218,7 @@ impl EditChange {
             Self::Write { content } => (content.lines().count(), 0),
             Self::Diff { unified } => unified
                 .lines()
-                .filter(|line| !line.starts_with("+++") && !line.starts_with("---"))
+                .filter(|line| !line.starts_with("+++ ") && !line.starts_with("--- "))
                 .fold((0, 0), |(a, r), line| {
                     if line.starts_with('+') {
                         (a + 1, r)
@@ -194,6 +229,11 @@ impl EditChange {
                     }
                 }),
             Self::Delete => (0, 0),
+            Self::Summary {
+                additions,
+                deletions,
+                ..
+            } => (*additions, *deletions),
         }
     }
 }
@@ -278,7 +318,9 @@ impl Transcript {
                                     EditChange::Diff { unified } => {
                                         Box::new(std::iter::once(unified.as_str()))
                                     }
-                                    EditChange::Delete => Box::new(std::iter::empty()),
+                                    EditChange::Delete | EditChange::Summary { .. } => {
+                                        Box::new(std::iter::empty())
+                                    }
                                 }
                             },
                         )),
@@ -311,7 +353,15 @@ impl TranscriptBuilder {
         Self::default()
     }
 
-    pub fn push(&mut self, turn_key: &str, role: Role, meta: TurnMeta, part: Part) {
+    pub fn push(&mut self, turn_key: &str, role: Role, meta: TurnMeta, mut part: Part) {
+        if let Part::ToolCall(call) = &mut part {
+            if call.started_ms.is_none() {
+                call.started_ms = meta.timestamp_ms;
+                if call.status != ToolStatus::Running && call.duration_ms.is_some() {
+                    call.completed_at(meta.timestamp_ms);
+                }
+            }
+        }
         match self.transcript.turns.last_mut() {
             Some(turn) if turn.role == role => {
                 if turn.model.is_none() {
@@ -587,11 +637,19 @@ fn edits_from_input(name: &str, input: &Value) -> Vec<FileEdit> {
 /// Split a Codex-style `*** Begin Patch` envelope into per-file edits.
 pub fn edits_from_apply_patch(patch: &str) -> Vec<FileEdit> {
     let mut edits: Vec<FileEdit> = Vec::new();
-    let mut current: Option<(String, bool, String)> = None;
-    let flush = |current: &mut Option<(String, bool, String)>, edits: &mut Vec<FileEdit>| {
-        if let Some((path, is_delete, body)) = current.take() {
-            let change = if is_delete {
+    let mut current: Option<(String, &str, String)> = None;
+    let flush = |current: &mut Option<(String, &str, String)>, edits: &mut Vec<FileEdit>| {
+        if let Some((path, op, body)) = current.take() {
+            let change = if op.contains("Delete") {
                 EditChange::Delete
+            } else if op.contains("Add") {
+                EditChange::Write {
+                    content: body
+                        .lines()
+                        .filter_map(|line| line.strip_prefix('+'))
+                        .map(|line| format!("{line}\n"))
+                        .collect(),
+                }
             } else {
                 EditChange::Diff { unified: body }
             };
@@ -604,11 +662,7 @@ pub fn edits_from_apply_patch(patch: &str) -> Vec<FileEdit> {
             .find_map(|prefix| line.strip_prefix(prefix).map(|path| (*prefix, path)));
         if let Some((prefix, path)) = header {
             flush(&mut current, &mut edits);
-            current = Some((
-                path.trim().to_string(),
-                prefix.contains("Delete"),
-                String::new(),
-            ));
+            current = Some((path.trim().to_string(), prefix, String::new()));
         } else if line.starts_with("*** ") {
             continue;
         } else if let Some((_, _, body)) = current.as_mut() {

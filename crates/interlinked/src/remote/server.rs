@@ -34,6 +34,7 @@ struct Credentials {
 pub(super) struct Host {
     pub desktop: Desktop,
     pub environment: Uuid,
+    pub files: super::attachments::Files,
     addr: SocketAddr,
     credentials: Mutex<Credentials>,
 }
@@ -56,6 +57,11 @@ pub(super) async fn serve(
     let pairing = code.as_ref().map(|c| (digest(c), now() + PAIR_SECONDS));
     let host = Arc::new(Host {
         desktop: desktop.clone(),
+        files: super::attachments::Files::new(
+            desktop
+                .request(|app| Ok(app.roots.data_dir.clone()))
+                .await?,
+        ),
         environment: store.environment,
         addr,
         credentials: Mutex::new(Credentials {
@@ -76,6 +82,15 @@ pub(super) async fn serve(
         .route("/api/orchestration/threads/{id}/history", get(history))
         .route("/ws", get(upgrade))
         .layer(DefaultBodyLimit::max(16384))
+        .route(
+            "/api/attachments/upload/{token}",
+            post(super::attachments::upload)
+                .layer(DefaultBodyLimit::max(super::attachments::LIMIT)),
+        )
+        .route(
+            "/api/assets/{token}/attachment",
+            get(super::attachments::download),
+        )
         .layer(middleware::from_fn_with_state(host.clone(), boundary))
         .with_state(host.clone());
     desktop.post(move |s| {

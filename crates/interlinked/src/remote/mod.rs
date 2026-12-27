@@ -1,6 +1,9 @@
 //! Direct T3 Code pairing. Only the UI thread owns sessions and starts turns.
+mod attachments;
+pub(crate) use attachments::Upload;
 mod bridge;
 mod protocol;
+mod review;
 mod server;
 mod wire;
 
@@ -69,6 +72,7 @@ pub struct Remote {
     run: Option<Uuid>,
     _stop: Option<oneshot::Sender<()>>,
     commands: bridge::Commands,
+    archive: Option<(std::time::Instant, Vec<crate::catalog::Entry>)>,
     visits: std::collections::HashMap<String, i64>,
 }
 

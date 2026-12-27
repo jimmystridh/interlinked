@@ -100,6 +100,11 @@ fn tool_call_text(call: &ToolCall) -> String {
                 }
             }
             EditChange::Diff { unified } => text.push_str(unified),
+            EditChange::Summary {
+                additions,
+                deletions,
+                ..
+            } => text.push_str(&format!("+{additions} -{deletions}\n")),
             EditChange::Delete => text.push_str("(deleted)\n"),
         }
         text.push_str("```\n");

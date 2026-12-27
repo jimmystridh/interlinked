@@ -1,13 +1,5 @@
 // Run from a T3 Code packages/contracts directory with its Effect dependency installed.
-import {
-  Effect,
-  Layer,
-  Schema,
-  Stream,
-  Schedule,
-  Redacted,
-  Fiber,
-} from "effect";
+import { Effect, Layer, Schema, Stream, Schedule, Redacted, Fiber } from "effect";
 import { RpcClient, RpcSerialization } from "effect/rpc";
 import { Socket } from "effect/socket";
 import { WsRpcGroup } from "./src/rpc.ts";
@@ -35,14 +27,9 @@ const decode = async (schema, path, init = {}) => {
     ...init,
   });
   assert.equal(response.status, 200, path);
-  return Schema.decodeUnknownSync(Schema.toCodecJson(schema))(
-    await response.json(),
-  );
+  return Schema.decodeUnknownSync(Schema.toCodecJson(schema))(await response.json());
 };
-const descriptor = await decode(
-  ExecutionEnvironmentDescriptor,
-  "/.well-known/t3/environment",
-);
+const descriptor = await decode(ExecutionEnvironmentDescriptor, "/.well-known/t3/environment");
 assert.equal(descriptor.label, "Interlinked");
 const grant = await decode(AuthAccessTokenResult, "/oauth/token", {
   method: "POST",
@@ -66,11 +53,9 @@ assert.deepEqual(
   AuthEnvironmentScope.literals.filter((scope) => sessionGrantsScope(session, scope)),
   ["orchestration:read", "orchestration:operate"],
 );
-const shell = await decode(
-  OrchestrationV2ShellHttpSnapshot,
-  "/api/orchestration/shell",
-  { headers },
-);
+const shell = await decode(OrchestrationV2ShellHttpSnapshot, "/api/orchestration/shell", {
+  headers,
+});
 const external = shell.threads.find((t) => t.title.includes("Fix flaky webhook"));
 assert(external);
 assert.equal(external.status, "running");
@@ -90,12 +75,8 @@ for (const row of [linux, thread]) {
 }
 const runtime = process.env.T3_CLIENT_RUNTIME;
 if (runtime) {
-  const { buildThreadListItems } = await import(
-    runtime + "/src/state/threadListLayout.ts"
-  );
-  const { toggleThreadGroupCollapse } = await import(
-    runtime + "/src/state/threadGroups.ts"
-  );
+  const { buildThreadListItems } = await import(runtime + "/src/state/threadListLayout.ts");
+  const { toggleThreadGroupCollapse } = await import(runtime + "/src/state/threadGroups.ts");
   const { scopeThreadShell } = await import(runtime + "/src/state/models.ts");
   const environmentId = descriptor.environmentId;
   const copies = (row, count) =>
@@ -110,9 +91,7 @@ if (runtime) {
     environmentId,
     threads: [...copies(thread, 105), ...copies(linux, 4)],
     searchQuery: "",
-    projectTitleByKey: new Map(
-      shell.projects.map((p) => [environmentId + ":" + p.id, p.title]),
-    ),
+    projectTitleByKey: new Map(shell.projects.map((p) => [environmentId + ":" + p.id, p.title])),
     now: new Date().toISOString(),
   };
   const collapsed = buildThreadListItems({
@@ -157,32 +136,28 @@ if (runtime) {
     "/api/orchestration/threads/" + linux.id + "/bounded",
     { headers },
   );
-  assert(feed(detail).some((row) =>
-    row.type === "activity-group" && row.activities[0]?.groupStandIn?.label === "Ran 1 command"
-  ));
-  assert(feed(multiple).some((row) =>
-    row.type === "work-toggle" && row.summary === "Ran 2 commands"
-  ));
+  assert(
+    feed(detail).some(
+      (row) =>
+        row.type === "activity-group" && row.activities[0]?.groupStandIn?.label === "Ran 1 command",
+    ),
+  );
+  assert(
+    feed(multiple).some((row) => row.type === "work-toggle" && row.summary === "Ran 2 commands"),
+  );
   console.log("T3 mobile command summaries passed");
 }
-const { ticket } = await decode(
-  AuthWebSocketTicketResult,
-  "/api/auth/websocket-ticket/rpc",
-  { method: "POST", headers },
-);
-const ws =
-  "ws://" +
-  url.host +
-  "/ws?orchestrationProtocol=2&wsTicket=" +
-  Redacted.value(ticket);
+const { ticket } = await decode(AuthWebSocketTicketResult, "/api/auth/websocket-ticket/rpc", {
+  method: "POST",
+  headers,
+});
+const ws = "ws://" + url.host + "/ws?orchestrationProtocol=2&wsTicket=" + Redacted.value(ticket);
 const transport = RpcClient.layerProtocolSocket({
   retryPolicy: Schedule.recurs(0),
 }).pipe(
   Layer.provide(RpcSerialization.layerJson),
   Layer.provide(
-    Socket.layerWebSocket(ws).pipe(
-      Layer.provide(Socket.layerWebSocketConstructorGlobal),
-    ),
+    Socket.layerWebSocket(ws).pipe(Layer.provide(Socket.layerWebSocketConstructorGlobal)),
   ),
 );
 const first = (stream) =>
@@ -193,13 +168,8 @@ const first = (stream) =>
 await Effect.runPromise(
   Effect.gen(function* () {
     const client = yield* RpcClient.make(WsRpcGroup);
-    const config = yield* first(
-      client.subscribeServerConfig({ sparseSettings: true }),
-    );
-    assert.equal(
-      config.config.environment.environmentId,
-      descriptor.environmentId,
-    );
+    const config = yield* first(client.subscribeServerConfig({ sparseSettings: true }));
+    assert.equal(config.config.environment.environmentId, descriptor.environmentId);
     assert.deepEqual(
       config.config.providers.map((provider) => provider.instanceId),
       ["codex", "claudeAgent", "antigravity"],
@@ -208,23 +178,135 @@ await Effect.runPromise(
     assert.equal(welcome.type, "welcome");
     const snapshot = yield* first(client["orchestration.subscribeShell"]({}));
     assert.equal(snapshot.snapshot.threads.length, shell.threads.length);
-    const stream = yield* first(
-      client["orchestration.subscribeThread"]({ threadId: thread.id }),
-    );
+    const stream = yield* first(client["orchestration.subscribeThread"]({ threadId: thread.id }));
     assert.equal(stream.projection.thread.id, thread.id);
-    const waiting = snapshot.snapshot.threads.find(
-      (t) => t.status === "waiting",
-    );
+    const waiting = snapshot.snapshot.threads.find((t) => t.status === "waiting");
     assert.equal(waiting.providerInstanceId, "claudeAgent");
-    const live = yield* first(
-      client["orchestration.subscribeThread"]({ threadId: waiting.id }),
+    const live = yield* first(client["orchestration.subscribeThread"]({ threadId: waiting.id }));
+    const projection = (threadId) => client["orchestration.getThreadProjection"]({ threadId });
+    const dispatch = (type, commandId, fields = {}) =>
+      client["orchestration.dispatchCommand"]({
+        type,
+        commandId,
+        threadId: waiting.id,
+        ...fields,
+      });
+    const trace = yield* projection(external.id);
+    const failed = trace.turnItems.find(
+      (i) => i.type === "command_execution" && i.exitCode === 101,
     );
+    assert(failed);
+    const full = yield* client["orchestration.getTurnItem"]({
+      threadId: external.id,
+      itemId: failed.id,
+    });
+    assert.match(full.item.output, /assertion failed/);
+    assert.equal(
+      full.item.completedAt.epochMilliseconds - full.item.startedAt.epochMilliseconds,
+      14000,
+    );
+    const edit = trace.turnItems.find((i) => i.type === "file_change");
+    assert.deepEqual([edit.additions, edit.deletions], [2, 2]);
+    assert.match(edit.diffStr, /^\+.*Clock/m);
+    const checkpoint = trace.checkpoints.find((c) => c.files.some((f) => f.path === edit.fileName));
+    assert(checkpoint);
+    if (runtime) {
+      const { deriveThreadCheckpointSummaries } = yield* Effect.promise(
+        () => import(runtime + "/src/state/threadCheckpoints.ts"),
+      );
+      assert(
+        deriveThreadCheckpointSummaries(trace).some((c) =>
+          c.files.some((f) => f.path === edit.fileName && f.additions === 2 && f.deletions === 2),
+        ),
+      );
+    }
+    const review = yield* client["orchestration.getTurnDiff"]({
+      threadId: external.id,
+      fromTurnCount: checkpoint.appRunOrdinal - 1,
+      toTurnCount: checkpoint.appRunOrdinal,
+    });
+    assert.match(review.diff, /^diff --git /m);
+    assert.match(review.diff, /^\+.*Clock/m);
+    const agent = trace.subagents[0];
+    assert.equal(agent.status, "completed");
+    assert(agent.childThreadId);
+    const family = yield* client["orchestration.getThreadFamily"]({
+      threadId: agent.childThreadId,
+    });
+    assert(
+      family.threads.some(
+        (t) => t.id === agent.childThreadId && t.lineage.parentThreadId === external.id,
+      ),
+    );
+    const child = yield* projection(agent.childThreadId);
+    assert.equal(child.thread.lineage.parentThreadId, external.id);
+    assert(child.messages.some((m) => m.text.includes("mocked")));
+    console.log("Command details, timings, file changes and child sessions passed");
+    const file = { type: "file", name: "note.txt", mimeType: "text/plain", sizeBytes: 5 };
+    const upload = yield* client["attachments.createUploadUrl"](file);
+    const put = () => fetch(base + upload.relativeUrl, { method: "POST", body: "hello" });
+    assert.equal((yield* Effect.promise(put)).status, 204);
+    assert.equal((yield* Effect.promise(put)).status, 403);
+    const attachment = { ...file, id: upload.attachmentId };
+    const asset = yield* client["assets.createUrl"]({
+      resource: { _tag: "attachment", attachmentId: attachment.id },
+    });
+    assert.equal(
+      yield* Effect.promise(async () => (await fetch(base + asset.relativeUrl)).text()),
+      "hello",
+    );
+    const queued = {
+      text: "First",
+      messageId: "q1",
+      attachments: [attachment],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "user",
+      creationSource: "mobile",
+    };
+    yield* dispatch("message.dispatch", "enqueue", queued);
+    yield* dispatch("message.dispatch", "enqueue", queued);
+    yield* dispatch("message.dispatch", "enqueue-two", {
+      ...queued,
+      text: "Second",
+      messageId: "q2",
+      attachments: [],
+    });
+    const pending = yield* projection(waiting.id);
+    if (runtime) {
+      const { deriveThreadQueueWorkflowState } = yield* Effect.promise(
+        () => import(runtime + "/src/state/threadWorkflows.ts"),
+      );
+      assert.equal(deriveThreadQueueWorkflowState(pending).queuedRuns.length, 2);
+    }
+    const runs = pending.runs.filter((r) => r.status === "queued");
+    assert.equal(runs.length, 2);
+    assert.equal(pending.messages.find((m) => m.id === "q1").attachments[0].id, attachment.id);
+    yield* dispatch("queued-run.edit", "edit", { runId: runs[0].id, text: "Revised" });
+    yield* dispatch("queued-run.reorder", "move", { runId: runs[1].id, beforeRunId: runs[0].id });
+    const changed = yield* projection(waiting.id);
+    assert.equal(changed.runs.find((r) => r.id === runs[1].id).queuePosition, 1);
+    assert.equal(changed.messages.find((m) => m.id === "q1").text, "Revised");
+    for (const run of runs)
+      yield* dispatch("queued-run.cancel", "cancel-" + run.id, { runId: run.id });
+    assert(!(yield* projection(waiting.id)).runs.some((r) => r.status === "queued"));
+    console.log("Attachment upload, preview, queue edits, reorder and cancellation passed");
+    const archive = () =>
+      client["orchestration.getArchivedShellSnapshot"]({ compactShell: true, compactIds: true });
+    const archived = (yield* archive()).threads.find((t) => t.title.includes("weather"));
+    assert(archived);
+    assert((yield* projection(archived.id)).thread.archivedAt);
+    yield* dispatch("thread.unarchive", "restore", { threadId: archived.id });
+    assert(!(yield* archive()).threads.some((t) => t.id === archived.id));
+    const idle = shell.threads.find((t) => t.title.includes("Rebase"));
+    assert(idle);
+    yield* dispatch("thread.archive", "archive", { threadId: idle.id });
+    assert((yield* archive()).threads.some((t) => t.id === idle.id));
+    yield* dispatch("thread.unarchive", "restore-idle", { threadId: idle.id });
+    assert(!(yield* archive()).threads.some((t) => t.id === idle.id));
+    console.log("Archive, listing, reading and restore passed");
     const request = live.projection.runtimeRequests[0];
     assert.equal(request.kind, "command");
-    assert.equal(
-      live.projection.visibleTurnItems.at(-1).item.type,
-      "approval_request",
-    );
+    assert.equal(live.projection.visibleTurnItems.at(-1).item.type, "approval_request");
     yield* client["orchestration.dispatchCommand"]({
       commandId: "respond",
       type: "runtime-request.respond",
@@ -238,12 +320,8 @@ await Effect.runPromise(
       threadId: waiting.id,
       runId: waiting.activeRunId,
     });
-    const catalogChanges = yield* client["orchestration.subscribeShell"](
-      {},
-    ).pipe(
-      Stream.filter(
-        (s) => s.kind === "thread.updated" && s.thread.id === "another",
-      ),
+    const catalogChanges = yield* client["orchestration.subscribeShell"]({}).pipe(
+      Stream.filter((s) => s.kind === "thread.updated" && s.thread.id === "another"),
       Stream.runHead,
       Effect.forkScoped,
     );
@@ -251,9 +329,7 @@ await Effect.runPromise(
       threadId: thread.id,
     }).pipe(
       Stream.filter(
-        (s) =>
-          s.kind === "snapshot" &&
-          s.projection.messages.some((m) => m.id === "message"),
+        (s) => s.kind === "snapshot" && s.projection.messages.some((m) => m.id === "message"),
       ),
       Stream.runHead,
       Effect.forkScoped,
@@ -291,9 +367,5 @@ await Effect.runPromise(
     assert.deepEqual(launched.projection.thread.group, thread.group);
     assert.equal((yield* Fiber.join(catalogChanges))._tag, "Some");
     console.log("T3 HTTP and RPC contracts passed");
-  }).pipe(
-    Effect.scoped,
-    Effect.provide(transport),
-    Effect.timeout("15 seconds"),
-  ),
+  }).pipe(Effect.scoped, Effect.provide(transport), Effect.timeout("15 seconds")),
 );
