@@ -52,6 +52,8 @@ pub struct Record {
     pub(crate) reading: Option<crate::remote::reader::Progress>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pulls: Vec<crate::pr_watch::Link>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub jira: Vec<String>,
     pub goal: Option<crate::goal::Goal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_id: Option<String>,

@@ -60,7 +60,7 @@ mod keychain {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Account {
     pub host: String,
     pub email: String,
@@ -184,18 +184,32 @@ impl Issue {
 pub enum Change {
     Comment(String),
     Transition(String, String),
+    Rename(String),
+    Assign(Option<String>),
+    Create {
+        project: String,
+        kind: String,
+        summary: String,
+        description: String,
+    },
 }
 
 #[derive(Clone)]
 pub enum Action {
     Search(String),
+    Next(String, String),
+    Comments(String),
+    People(String, String),
     Transitions(String),
     Write(String, Change),
     Forget,
 }
 
 pub enum Response {
-    Results(Vec<Issue>),
+    Results(Vec<Issue>, Option<String>),
+    More(Vec<Issue>, Option<String>),
+    Comments(Vec<String>),
+    People(Vec<(String, String)>),
     Transitions(Vec<(String, String)>),
     Written(String),
     Forgotten,
@@ -235,15 +249,15 @@ impl Client {
     }
 
     fn send(&self, path: &str, data: Option<Value>) -> Result<Value> {
+        self.request(if data.is_some() { "POST" } else { "GET" }, path, data)
+    }
+    fn request(&self, method: &str, path: &str, data: Option<Value>) -> Result<Value> {
         let agent = ureq::AgentBuilder::new()
             .redirects(0)
             .timeout(Duration::from_secs(20))
             .build();
         let request = agent
-            .request(
-                if data.is_some() { "POST" } else { "GET" },
-                &format!("{}{path}", self.root),
-            )
+            .request(method, &format!("{}{path}", self.root))
             .set("Authorization", &self.auth)
             .set("Accept", "application/json");
         let response = match data {
@@ -284,21 +298,81 @@ impl Client {
         serde_json::from_slice(&bytes).map_err(|_| anyhow!("Unexpected Jira response."))
     }
 
+    fn search(&self, text: String, page: Option<String>) -> Result<Response> {
+        let mut payload = json!({"jql":query(&text),"maxResults":20,"fields":["summary","status","assignee","description"]});
+        if let Some(p) = &page {
+            payload["nextPageToken"] = json!(p);
+        }
+        let data = self.send("/search/jql", Some(payload))?;
+        let rows = data["issues"]
+            .as_array()
+            .ok_or_else(|| anyhow!("Missing Jira issues."))?
+            .iter()
+            .take(20)
+            .filter_map(|v| Issue::parse(&self.host, v))
+            .collect();
+        let token = data["nextPageToken"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .map(str::to_string);
+        Ok(if page.is_some() {
+            Response::More(rows, token)
+        } else {
+            Response::Results(rows, token)
+        })
+    }
     fn run(&self, action: Action) -> Result<Response> {
         match action {
-            Action::Search(text) => {
+            Action::Search(text) => self.search(text, None),
+            Action::Next(text, page) => self.search(text, Some(page)),
+            Action::Comments(key) => {
+                ensure!(issue_key(&key), "Invalid issue key.");
                 let data = self.send(
-                    "/search/jql",
-                    Some(json!({"jql":query(&text),"maxResults":20,
-                    "fields":["summary","status","assignee","description"]})),
+                    &format!("/issue/{key}/comment?orderBy=-created&maxResults=30"),
+                    None,
                 )?;
-                let list = data["issues"]
-                    .as_array()
-                    .ok_or_else(|| anyhow!("Missing Jira issues."))?;
-                Ok(Response::Results(
-                    list.iter()
-                        .take(20)
-                        .filter_map(|v| Issue::parse(&self.host, v))
+                Ok(Response::Comments(
+                    data["comments"]
+                        .as_array()
+                        .ok_or_else(|| anyhow!("Missing comments."))?
+                        .iter()
+                        .take(30)
+                        .map(|c| {
+                            let mut text = String::new();
+                            plain(&c["body"], &mut text);
+                            format!(
+                                "{} · {}\n{}",
+                                c["author"]["displayName"].as_str().unwrap_or("Unknown"),
+                                c["created"]
+                                    .as_str()
+                                    .unwrap_or("")
+                                    .chars()
+                                    .take(10)
+                                    .collect::<String>(),
+                                text.trim().chars().take(3500).collect::<String>()
+                            )
+                        })
+                        .collect(),
+                ))
+            }
+            Action::People(key, filter) => {
+                ensure!(issue_key(&key), "Invalid issue key.");
+                let params = url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair("issueKey", &key)
+                    .append_pair("query", filter.trim())
+                    .append_pair("maxResults", "15")
+                    .finish();
+                let data = self.send(&format!("/user/assignable/search?{params}"), None)?;
+                Ok(Response::People(
+                    data.as_array()
+                        .ok_or_else(|| anyhow!("Missing users."))?
+                        .iter()
+                        .filter_map(|u| {
+                            Some((
+                                u["accountId"].as_str()?.to_owned(),
+                                u["displayName"].as_str()?.to_owned(),
+                            ))
+                        })
                         .collect(),
                 ))
             }
@@ -318,8 +392,52 @@ impl Client {
                 ))
             }
             Action::Write(key, change) => {
+                if let Change::Create {
+                    project,
+                    kind,
+                    summary,
+                    description,
+                } = change
+                {
+                    ensure!(
+                        issue_key(&format!("{project}-1"))
+                            && !kind.trim().is_empty()
+                            && !summary.trim().is_empty(),
+                        "Enter a project key, type and summary."
+                    );
+                    let mut fields = json!({"project":{"key":project},"issuetype":{"name":kind},"summary":summary});
+                    if !description.trim().is_empty() {
+                        fields["description"] = json!({"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":description}]}]});
+                    }
+                    let data = self.send("/issue", Some(json!({"fields":fields})))?;
+                    return Ok(Response::Written(
+                        data["key"]
+                            .as_str()
+                            .filter(|k| issue_key(k))
+                            .ok_or_else(|| anyhow!("Missing issue key."))?
+                            .to_owned(),
+                    ));
+                }
                 ensure!(issue_key(&key), "Invalid issue key.");
                 let (endpoint, data) = match change {
+                    Change::Create { .. } => unreachable!(),
+                    Change::Assign(id) => {
+                        self.request(
+                            "PUT",
+                            &format!("/issue/{key}/assignee"),
+                            Some(json!({"accountId":id})),
+                        )?;
+                        return Ok(Response::Written(key));
+                    }
+                    Change::Rename(summary) => {
+                        ensure!(!summary.trim().is_empty(), "Enter a summary.");
+                        self.request(
+                            "PUT",
+                            &format!("/issue/{key}"),
+                            Some(json!({"fields":{"summary":summary}})),
+                        )?;
+                        return Ok(Response::Written(key));
+                    }
                     Change::Comment(text) => {
                         ensure!(!text.trim().is_empty(), "Enter a comment.");
                         (
@@ -339,6 +457,18 @@ impl Client {
 
 #[derive(Default)]
 pub struct Jira {
+    pub accounts: Vec<Account>,
+    pub views: Vec<(String, String)>,
+    pub creating: bool,
+    pub project: TextEdit,
+    pub kind: TextEdit,
+    pub summary: TextEdit,
+    pub description: TextEdit,
+    pub assignee: TextEdit,
+    pub comments: Vec<String>,
+    pub people: Vec<(String, String)>,
+    pub next: Option<String>,
+    pub searched: String,
     pub site: TextEdit,
     pub email: TextEdit,
     pub search: TextEdit,
@@ -367,7 +497,19 @@ impl Jira {
             .and_then(Value::as_str)
             .unwrap_or_default();
         let account = Account::new(site, email).ok();
+        let mut accounts: Vec<Account> =
+            serde_json::from_value(values.get("accounts").cloned().unwrap_or_default())
+                .unwrap_or_default();
+        accounts.retain(|a| Account::new(&a.host, &a.email).ok().as_ref() == Some(a));
+        if let Some(a) = account.as_ref().filter(|a| !accounts.contains(a)) {
+            accounts.push(a.clone());
+        }
+        let views = serde_json::from_value(values.get("views").cloned().unwrap_or_default())
+            .unwrap_or_default();
         Self {
+            views,
+            accounts,
+            kind: TextEdit::new("Task"),
             site: TextEdit::new(site),
             email: TextEdit::new(email),
             editing: account.is_none(),
@@ -381,6 +523,15 @@ impl Jira {
     }
 
     pub fn select(&mut self, issue: Option<usize>) {
+        self.creating = false;
+        self.summary = TextEdit::new(
+            issue
+                .and_then(|i| self.issues.get(i))
+                .map_or("", |i| i.summary.as_str()),
+        );
+        self.assignee = TextEdit::default();
+        self.people.clear();
+        self.comments.clear();
         self.selected = issue;
         self.comment = TextEdit::default();
         self.pending = None;
@@ -436,19 +587,87 @@ impl App {
             self.jira.message = Some(error);
             return;
         }
+        self.use_jira_account(account);
+    }
+
+    pub fn use_jira_account(&mut self, account: Account) {
+        if self.jira.loading {
+            return;
+        }
+        let mut accounts = self.jira.accounts.clone();
+        if !accounts.contains(&account) {
+            accounts.push(account.clone());
+        }
         if let Err(e) = self.settings.update_section("jira", |v| {
+            v.insert("accounts".into(), json!(accounts));
             v.insert("site".into(), json!(account.host));
             v.insert("email".into(), json!(account.email));
         }) {
             self.jira.message = Some(e.to_string());
             return;
         }
+        self.jira.accounts = accounts;
+        self.jira.site = TextEdit::new(&account.host);
+        self.jira.email = TextEdit::new(&account.email);
+        self.jira.select(None);
+        self.jira.search = TextEdit::default();
+        self.jira.next = None;
         self.jira.account = Some(account);
         self.jira.editing = false;
         self.jira.issues.clear();
         self.search_jira();
     }
 
+    pub fn toggle_jira_view(&mut self, query: String) {
+        let Some(a) = self.jira.account() else { return };
+        let item = (a.name(&self.providers.active.id), query);
+        let mut views = self.jira.views.clone();
+        if views.contains(&item) {
+            views.retain(|q| q != &item);
+        } else {
+            views.push(item);
+        }
+        match self.settings.update_section("jira", |v| {
+            v.insert("views".into(), json!(views));
+        }) {
+            Ok(()) => self.jira.views = views,
+            Err(e) => self.jira.message = Some(e.to_string()),
+        }
+    }
+    pub fn jira_views(&self) -> Vec<String> {
+        let Some(a) = self.jira.account() else {
+            return vec![];
+        };
+        let account = a.name(&self.providers.active.id);
+        self.jira
+            .views
+            .iter()
+            .filter(|(k, _)| *k == account)
+            .map(|(_, q)| q.clone())
+            .collect()
+    }
+    pub fn jira_links(&self) -> Vec<String> {
+        self.selected
+            .as_ref()
+            .and_then(|k| self.composers.get(k))
+            .map(|c| c.record.jira.clone())
+            .unwrap_or_default()
+    }
+    pub fn toggle_jira_link(&mut self, url: String) {
+        let Some(key) = self.selected.clone().filter(|k| self.can_send(k)) else {
+            return;
+        };
+        self.ensure_composer(&key);
+        let Some(c) = self.composers.get_mut(&key) else {
+            return;
+        };
+        if c.record.jira.contains(&url) {
+            c.record.jira.retain(|v| *v != url);
+        } else {
+            c.record.jira.push(url);
+        }
+        self.save_draft(&key);
+    }
     pub fn search_jira(&mut self) {
         if self.jira.loading {
             return;
@@ -465,6 +684,10 @@ impl App {
         let Some(account) = self.jira.account.clone() else {
             return;
         };
+        if let Action::Search(query) = &action {
+            self.jira.searched = query.clone();
+            self.jira.next = None;
+        }
         let name = account.name(&self.providers.active.id);
         self.jira.loading = true;
         self.jira.message = None;
@@ -500,21 +723,42 @@ impl App {
         match result {
             Err(e) => self.jira.message = Some(e),
             Ok(Response::Forgotten) => {
+                let mut accounts = self.jira.accounts.clone();
+                accounts.retain(|a| Some(a) != self.jira.account());
                 if let Err(e) = self.settings.update_section("jira", |v| {
+                    v.insert("accounts".into(), json!(accounts));
                     v.remove("site");
                     v.remove("email");
                 }) {
                     self.toast("Couldn't remove Jira settings", Some(e.to_string()), true);
                 }
-                self.jira = Jira {
-                    editing: true,
-                    ..Default::default()
-                };
+                self.jira = Jira::load(&self.settings);
+                if let Some(first) = accounts.first() {
+                    self.use_jira_account(first.clone());
+                }
             }
             Ok(Response::Written(key)) => {
                 self.jira.select(None);
                 self.jira.issues.clear();
-                self.jira.message = Some(format!("Updated {key}. Search again to refresh."));
+                self.jira.next = None;
+                self.jira.search = TextEdit::new(&key);
+                self.jira.message = Some(format!("Saved {key}. Search to refresh."));
+            }
+            Ok(Response::More(items, page)) => {
+                self.jira.next = page;
+                self.jira.issues.extend(items);
+            }
+            Ok(Response::Comments(items)) => {
+                if items.is_empty() {
+                    self.jira.message = Some("No comments.".into());
+                }
+                self.jira.comments = items;
+            }
+            Ok(Response::People(items)) => {
+                if items.is_empty() {
+                    self.jira.message = Some("No assignable users.".into());
+                }
+                self.jira.people = items;
             }
             Ok(Response::Transitions(changes)) => {
                 if changes.is_empty() {
@@ -522,7 +766,8 @@ impl App {
                 }
                 self.jira.transitions = changes;
             }
-            Ok(Response::Results(issues)) => {
+            Ok(Response::Results(issues, next)) => {
+                self.jira.next = next;
                 if issues.is_empty() {
                     self.jira.message = Some("No issues found.".into());
                 }
@@ -662,6 +907,51 @@ mod tests {
             .text
             .contains("https://team.atlassian.net/browse/APP-33"));
         assert!(composer.draft.text.contains("Avoid duplicate events."));
+    }
+
+    #[test]
+    fn create_edit_assign_and_paginate() {
+        let mut c = client();
+        let http = server(&mut c, "201 Created", json!({"key":"APP-33"}));
+        c.run(Action::Write(
+            String::new(),
+            Change::Create {
+                project: "APP".into(),
+                kind: "Bug".into(),
+                summary: "Crash".into(),
+                description: "Steps".into(),
+            },
+        ))
+        .unwrap();
+        let (req, data) = http.join().unwrap();
+        assert!(req.starts_with("POST /rest/api/3/issue "));
+        assert_eq!(
+            data["fields"]["description"]["content"][0]["content"][0]["text"],
+            "Steps"
+        );
+        let http = server(&mut c, "204 No Content", Value::Null);
+        c.run(Action::Write(
+            "APP-33".into(),
+            Change::Rename("Repro".into()),
+        ))
+        .unwrap();
+        let (req, data) = http.join().unwrap();
+        assert!(req.starts_with("PUT /rest/api/3/issue/APP-33 "));
+        assert_eq!(data["fields"]["summary"], "Repro");
+        let http = server(&mut c, "204 No Content", Value::Null);
+        c.run(Action::Write(
+            "APP-33".into(),
+            Change::Assign(Some("42".into())),
+        ))
+        .unwrap();
+        assert_eq!(http.join().unwrap().1["accountId"], "42");
+        let http = server(&mut c, "200 OK", json!({"issues":[issue()]}));
+        assert!(matches!(
+            c.run(Action::Next("project".into(), "page2".into()))
+                .unwrap(),
+            Response::More(_, None)
+        ));
+        assert_eq!(http.join().unwrap().1["nextPageToken"], "page2");
     }
 
     #[test]

@@ -55,6 +55,16 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         }
     }
     if j.editing {
+        for a in &j.accounts {
+            if j.account() != Some(a) {
+                let account = a.clone();
+                body = body.child(action(
+                    k,
+                    format!("Use {} · {}", a.host, a.email),
+                    move |s| s.use_jira_account(account.clone()),
+                ));
+            }
+        }
         body=body.child(input(k,false,"Site","team.atlassian.net",|j|&mut j.site,&j.site))
             .child(input(k,false,"Account email","you@example.com",|j|&mut j.email,&j.email))
             .child(note(k,"Use an unscoped Atlassian API token. The next step saves it in Keychain and searches Jira. Only the site and email are saved in app settings."));
@@ -83,6 +93,78 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 })),
         );
     }
+    if j.creating {
+        if let Some(Change::Create {
+            project,
+            kind,
+            summary,
+            description,
+        }) = &j.pending
+        {
+            let change = j.pending.clone().unwrap();
+            return body
+                .child(
+                    card(k)
+                        .child(title(k, format!("Create {kind} in {project}?")))
+                        .child(note(k, summary))
+                        .child(note(k, description)),
+                )
+                .child(
+                    line()
+                        .child(action(k, "Back", |s| s.jira.pending = None))
+                        .child(submit(k, "Create in Jira", move |s| {
+                            s.request_jira(Action::Write(String::new(), change.clone()))
+                        })),
+                );
+        }
+        return body
+            .child(title(k, "New Jira issue"))
+            .child(input(
+                k,
+                false,
+                "Project key",
+                "API",
+                |j| &mut j.project,
+                &j.project,
+            ))
+            .child(input(
+                k,
+                false,
+                "Issue type",
+                "Task",
+                |j| &mut j.kind,
+                &j.kind,
+            ))
+            .child(input(
+                k,
+                false,
+                "Summary",
+                "What needs doing?",
+                |j| &mut j.summary,
+                &j.summary,
+            ))
+            .child(input(
+                k,
+                false,
+                "Description",
+                "Optional details",
+                |j| &mut j.description,
+                &j.description,
+            ))
+            .child(
+                line()
+                    .child(action(k, "Cancel", |s| s.jira.select(None)))
+                    .child(submit(k, "Review issue…", |s| {
+                        let j = &mut s.jira;
+                        j.pending = Some(Change::Create {
+                            project: j.project.text.trim().to_ascii_uppercase(),
+                            kind: j.kind.text.trim().to_owned(),
+                            summary: j.summary.text.trim().to_owned(),
+                            description: j.description.text.clone(),
+                        });
+                    })),
+            );
+    }
     if let Some((index, issue)) = j.selected.and_then(|i| Some((i, j.issues.get(i)?))) {
         let key = issue.key.clone();
         let url = issue.url.clone();
@@ -96,6 +178,16 @@ pub fn view(s: &App, k: &'static Kit) -> El {
             .child(title(k, &issue.summary));
         if let Some(change) = &j.pending {
             let description = match change {
+                Change::Create { .. } => return body,
+                Change::Rename(text) => format!("Update summary of {key} to “{text}”?"),
+                Change::Assign(None) => format!("Unassign {key}?"),
+                Change::Assign(Some(id)) => format!(
+                    "Assign {key} to {} ({id})?",
+                    j.people
+                        .iter()
+                        .find(|(i, _)| i == id)
+                        .map_or("selected user", |(_, n)| n.as_str())
+                ),
                 Change::Comment(text) => format!("Post this comment to {key}?\n\n{text}"),
                 Change::Transition(_, name) => format!("Apply “{name}” to {key}?"),
             };
@@ -120,6 +212,25 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                     .child(note(k, &issue.description).selectable(true)),
             );
         }
+        let link = url.clone();
+        let linked = s.jira_links().contains(&link);
+        let id = key.clone();
+        let person = key.clone();
+        body = body.child(
+            line()
+                .child(action(
+                    k,
+                    if linked {
+                        "Unlink from session"
+                    } else {
+                        "Link to session"
+                    },
+                    move |s| s.toggle_jira_link(link.clone()),
+                ))
+                .child(action(k, "Recent comments", move |s| {
+                    s.request_jira(Action::Comments(id.clone()))
+                })),
+        );
         body = body.child(
             line()
                 .child(submit(k, "Add to draft", move |s| s.attach_jira(index)))
@@ -157,8 +268,74 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 s.jira.pending = Some(Change::Comment(s.jira.comment.text.clone()))
             }));
         }
+        if !j.comments.is_empty() {
+            let mut list = col()
+                .w_full()
+                .gap(9.)
+                .max_h(165.)
+                .scroll(ScrollSpec::default());
+            for text in &j.comments {
+                list = list.child(note(k, text).selectable(true));
+            }
+            body = body.child(list);
+        }
+        body = body.child(input(
+            k,
+            false,
+            "Summary",
+            "Issue summary",
+            |j| &mut j.summary,
+            &j.summary,
+        ));
+        if j.summary.text != issue.summary && !j.summary.text.trim().is_empty() {
+            body = body.child(action(k, "Review summary…", |s| {
+                s.jira.pending = Some(Change::Rename(s.jira.summary.text.clone()))
+            }));
+        }
+        body = body
+            .child(input(
+                k,
+                false,
+                "Assign to",
+                "Search by name",
+                |j| &mut j.assignee,
+                &j.assignee,
+            ))
+            .child(
+                line()
+                    .child(action(k, "Find assignees", move |s| {
+                        s.request_jira(Action::People(person.clone(), s.jira.assignee.text.clone()))
+                    }))
+                    .child(action(k, "Unassign…", |s| {
+                        s.jira.pending = Some(Change::Assign(None))
+                    })),
+            );
+        for (id, name) in &j.people {
+            let id = id.clone();
+            body = body.child(action(k, format!("Assign to {name}…"), move |s| {
+                s.jira.pending = Some(Change::Assign(Some(id.clone())))
+            }));
+        }
         return body;
     }
+    if let Some(a) = j.account() {
+        let prefix = format!("https://{}/browse/", a.host);
+        for link in s.jira_links() {
+            if let Some(key) = link.strip_prefix(&prefix) {
+                let key = key.to_owned();
+                body = body.child(
+                    line()
+                        .child(action(k, format!("Linked · {key}"), move |s| {
+                            s.show_jira(&key)
+                        }))
+                        .child(action(k, "Unlink", move |s| {
+                            s.toggle_jira_link(link.clone())
+                        })),
+                );
+            }
+        }
+    }
+    let views = s.jira_views();
     body = body
         .child(input(
             k,
@@ -175,8 +352,31 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                     s.jira.search = TextEdit::default();
                     s.search_jira();
                 }))
-                .child(note(k, "Up to 20 results")),
+                .child(action(k, "New issue…", |s| {
+                    s.jira.select(None);
+                    s.jira.creating = true;
+                    s.jira.description = TextEdit::default();
+                })),
         );
+    if !j.search.text.trim().is_empty() && !views.contains(&j.search.text) {
+        body = body.child(action(k, "Save search", |s| {
+            s.toggle_jira_view(s.jira.search.text.clone())
+        }));
+    }
+    for q in views {
+        let query = q.clone();
+        body = body.child(
+            line()
+                .child(action(
+                    k,
+                    format!("Saved · {}", q.chars().take(42).collect::<String>()),
+                    move |s| s.show_jira(&q),
+                ))
+                .child(action(k, "Remove", move |s| {
+                    s.toggle_jira_view(query.clone())
+                })),
+        );
+    }
     for (i, issue) in j.issues.iter().enumerate() {
         body = body.child(
             card(k)
@@ -189,6 +389,11 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 )
                 .child(note(k, &issue.summary)),
         );
+    }
+    if let Some(next) = j.next.clone() {
+        body = body.child(action(k, "More issues", move |s| {
+            s.request_jira(Action::Next(s.jira.searched.clone(), next.clone()))
+        }));
     }
     body
 }
