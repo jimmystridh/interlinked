@@ -29,7 +29,14 @@ fn height(s: &App) -> f32 {
 const COMPUTER_FILTER: &str = "computer-filter";
 const PROJECT_FILTER: &str = "project-filter";
 
-fn project_menu(s: &App) -> PopupMenu {
+struct ProjectOption {
+    name: String,
+    path: String,
+    count: usize,
+    pinned: bool,
+}
+
+fn project_options(s: &App, query: &str) -> Vec<ProjectOption> {
     let mut counts = std::collections::HashMap::new();
     for entry in s.catalog.entries() {
         let key = entry.key();
@@ -40,34 +47,220 @@ fn project_menu(s: &App) -> PopupMenu {
             *counts.entry(entry.project_key()).or_insert(0usize) += 1;
         }
     }
+    let query = query.trim().to_lowercase();
     let mut projects: Vec<_> = counts
         .into_iter()
-        .map(|(key, count)| (project_title(&key), key.into_owned(), count))
+        .filter_map(|(key, count)| {
+            let name = project_title(&key);
+            let matches = query.is_empty()
+                || name.to_lowercase().contains(&query)
+                || key.to_lowercase().contains(&query);
+            matches.then(|| ProjectOption {
+                pinned: s.pinned_projects.contains(key.as_ref()),
+                name,
+                path: key.into_owned(),
+                count,
+            })
+        })
         .collect();
-    projects.sort_by_cached_key(|(name, key, _)| (name.to_lowercase(), key.clone()));
-    let mut options = vec![("all".to_string(), "All projects".to_string())];
-    for (i, (name, key, count)) in projects.iter().enumerate() {
-        let duplicate = |other: usize| {
-            projects
-                .get(other)
-                .is_some_and(|(other, ..)| other.eq_ignore_ascii_case(name))
-        };
-        let title = if (i > 0 && duplicate(i - 1)) || duplicate(i + 1) {
-            format!("{name} · {key} · {count}")
-        } else {
-            format!("{name} · {count}")
-        };
-        options.push((key.clone(), title));
-    }
-    PopupMenu::picker(options, s.project_filter.as_deref().unwrap_or("all"))
+    projects.sort_by_cached_key(|p| (!p.pinned, p.name.to_lowercase(), p.path.clone()));
+    projects
 }
 
-fn open_project_menu(s: &mut App, tx: &mut Tx) {
-    tx.popup_menu(project_menu(s), PROJECT_FILTER, |s: &mut App, picked, _| {
-        if let Some(key) = picked {
-            s.filter_project((key != "all").then(|| key.to_owned()));
+fn open_project_menu(s: &mut App, _: &mut Tx) {
+    s.blur_composer();
+    let mut edit = rune::TextEdit::new("");
+    edit.focused = true;
+    s.project_picker = Some(crate::state::ProjectPicker { edit, selected: 0 });
+}
+
+pub fn projects(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
+    use rune::{Key, KeyEvent};
+    use rune_kit::{Dialog, TextInput};
+    let Some(p) = &s.project_picker else { return };
+    let options = project_options(s, &p.edit.text);
+    let all = p.edit.text.trim().is_empty();
+    let count = options.len() + usize::from(all);
+    let selected = p.selected.min(count.saturating_sub(1));
+    let input = TextInput::new(&p.edit)
+        .placeholder("Search projects by name or path")
+        .leading_icon(&icons::MAGNIFYING_GLASS)
+        .large()
+        .plain()
+        .on_edit_opt(|s: &mut App| s.project_picker.as_mut().map(|p| &mut p.edit))
+        .on_change(|s: &mut App, tx: &mut Tx| {
+            if let Some(p) = &mut s.project_picker {
+                p.selected = 0;
+            }
+            tx.scroll_to_instant("project-options", 0., 0.);
+        })
+        .on_key(move |s: &mut App, event: &KeyEvent, tx: &mut Tx| {
+            let Some(p) = &mut s.project_picker else {
+                return false;
+            };
+            p.selected = match event.key {
+                Key::Down if count > 0 => (selected + 1) % count,
+                Key::Up if count > 0 => (selected + count - 1) % count,
+                _ => return false,
+            };
+            tx.scroll_into_view(format!("project-choice/{}", p.selected));
+            true
+        })
+        .on_submit(move |s: &mut App, _: &mut Tx| {
+            let Some(p) = &s.project_picker else { return };
+            if all && selected == 0 {
+                s.filter_project(None);
+            } else if let Some(item) = project_options(s, &p.edit.text)
+                .into_iter()
+                .nth(selected - usize::from(all))
+            {
+                s.filter_project(Some(item.path));
+            }
+        })
+        .build(k)
+        .key("project-input");
+    let mut list = col()
+        .w_full()
+        .key("project-options")
+        .scroll(Default::default())
+        .max_h(364.)
+        .px(8.)
+        .gap(2.);
+    if count == 0 {
+        list = list.child(
+            text("No matching projects")
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .padding(14.),
+        );
+    }
+    for (i, option) in std::iter::once(None)
+        .filter(|_| all)
+        .chain(options.into_iter().map(Some))
+        .enumerate()
+    {
+        let key = option.as_ref().map(|o| o.path.clone());
+        let current = key == s.project_filter;
+        let name = option.as_ref().map_or("All projects", |o| o.name.as_str());
+        let mut item = row()
+            .w_full()
+            .center_y()
+            .key(format!("project-choice/{i}"))
+            .px(6.)
+            .radius(k.radius.md)
+            .hover_fill(k.c.surface_hover)
+            .fill(if selected == i {
+                k.c.surface_raised_hover
+            } else {
+                rune::Color::TRANSPARENT
+            });
+        let mut choose = row()
+            .grow(1.)
+            .min_w(0.)
+            .center_y()
+            .px(7.)
+            .gap(10.)
+            .h(if option.is_some() { 52. } else { 38. })
+            .cursor(Cursor::Pointer)
+            .role("button")
+            .key(format!("choose-project/{i}"))
+            .label(name.to_owned())
+            .on_press(move |s: &mut App| s.filter_project(key.clone()))
+            .child(
+                icon(
+                    if current {
+                        &icons::CIRCLE_CHECK
+                    } else {
+                        &icons::FOLDER
+                    },
+                    16.,
+                )
+                .color(if current {
+                    k.c.text_base
+                } else {
+                    k.c.icon_faint
+                }),
+            );
+        let mut title = col().grow(1.).min_w(0.).gap(2.).child(
+            text(name.to_owned())
+                .font(k.ty.ui)
+                .color(k.c.text_base)
+                .truncate(),
+        );
+        if let Some(o) = &option {
+            if o.path != "unknown" {
+                title = title.child(
+                    text(o.path.clone())
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .truncate(),
+                );
+            }
+            choose = choose.help(o.path.clone());
         }
-    });
+        choose = choose.child(title);
+        if let Some(o) = &option {
+            choose = choose.child(
+                text(o.count.to_string())
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_muted),
+            );
+        }
+        item = item.child(choose);
+        if let Some(o) = option {
+            let label = if o.pinned {
+                "Unpin project"
+            } else {
+                "Pin project"
+            };
+            let pin = IconButton::new(if o.pinned {
+                &glyphs::STAR_FILLED
+            } else {
+                &glyphs::STAR
+            })
+            .variant(IconButtonVariant::GhostMuted)
+            .label(format!("{label} · {}", o.name))
+            .help(label)
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                if !s.pinned_projects.remove(&o.path) {
+                    s.pinned_projects.insert(o.path.clone());
+                }
+                s.save_view_settings();
+                if let Some(p) = &mut s.project_picker {
+                    let query = p.edit.text.clone();
+                    if let Some(index) = project_options(s, &query)
+                        .iter()
+                        .position(|row| row.path == o.path)
+                    {
+                        let index = index + usize::from(query.trim().is_empty());
+                        s.project_picker.as_mut().unwrap().selected = index;
+                        tx.scroll_into_view(format!("project-choice/{index}"));
+                    }
+                }
+            })
+            .build(k)
+            .key(format!("pin-project/{i}"));
+            item = item.child(pin);
+        }
+        list = list.child(item);
+    }
+    Dialog::new("projects", "Projects")
+        .header(false)
+        .width(540.)
+        .fit()
+        .open(true)
+        .body_padded(false)
+        .on_close(|s: &mut App| s.project_picker = None)
+        .child(col().w_full().px(10.).py(8.).child(input))
+        .child(list)
+        .child(
+            text("↑ ↓   Navigate       ↩   Select       Esc   Close")
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .px(18.)
+                .py(10.),
+        )
+        .build(k, layer);
 }
 
 fn project_bar(project: &str, items: &[SidebarItem], k: &Kit) -> El {
@@ -796,13 +989,12 @@ mod tests {
         let windows = entry("Windows invoicing tests").project_key().into_owned();
         rt.state.collapsed.insert(linux.clone());
         click(&mut rt, PROJECT_FILTER);
-        let menu = rt.popup_menu().unwrap();
-        assert!(menu.find("all").unwrap().is_checked());
-        assert_ne!(
-            menu.find(&linux).unwrap().title(),
-            menu.find(&windows).unwrap().title()
-        );
-        rt.resolve_popup(Some(&linux)).unwrap();
+        assert!(rt.state.project_picker.is_some());
+        rt.state.project_picker.as_mut().unwrap().edit = rune::TextEdit::new("dev-linux");
+        assert_eq!(project_options(&rt.state, "dev-linux").len(), 1);
+        click(&mut rt, "pin-project/0");
+        assert_eq!(project_options(&rt.state, "")[0].path, linux);
+        click(&mut rt, "choose-project/0");
         assert_eq!(rt.state.selected.as_ref(), Some(&key));
         assert!(matches!(rt.state.items(), [SidebarItem::Session(_)]));
         for mode in [SidebarMode::ByProject, SidebarMode::ByDate] {
@@ -823,15 +1015,25 @@ mod tests {
             rt.state.palette = None;
         }
         click(&mut rt, "change-project");
-        assert!(rt.popup_menu().unwrap().find(&linux).unwrap().is_checked());
-        rt.resolve_popup(None).unwrap();
+        assert!(rt.state.project_picker.is_some());
+        click(&mut rt, "pin-project/1");
+        assert!(rt.state.pinned_projects.is_empty());
+        click(&mut rt, "choose-project/0");
+        assert!(rt.state.project_picker.is_none());
+        assert!(rt.state.project_filter.is_none());
+        click(&mut rt, "filter-current-project");
         click(&mut rt, "clear-project");
         assert!(rt.state.project_filter.is_none());
         assert!(rt.state.items().len() > 2);
         click(&mut rt, "filter-current-project");
         assert_eq!(rt.state.project_filter.as_deref(), Some(linux.as_str()));
         rt.state.filter_computer(Some(id));
-        assert!(project_menu(&rt.state).find(&windows).is_none());
+        let saved = rt.state.settings.section(crate::state::SETTINGS_SECTION);
+        assert_eq!(saved["computer_filter"], id.to_string());
+        assert_eq!(saved["project_filter"], linux);
+        assert!(!project_options(&rt.state, "")
+            .iter()
+            .any(|o| o.path == windows));
         assert_eq!(rt.state.project_filter.as_deref(), Some(linux.as_str()));
         rt.state.filter_computer(Some(Uuid::nil()));
         assert!(rt.state.project_filter.is_none());

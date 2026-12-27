@@ -123,6 +123,13 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     let command = shortcuts::command_for(event);
+    if s.project_picker.is_some() {
+        if event.key == Key::Escape {
+            s.project_picker = None;
+            return true;
+        }
+        return false;
+    }
     if s.commands.is_some() {
         if event.key == Key::Escape || command == Some(shortcuts::Command::Commands) {
             s.commands = None;

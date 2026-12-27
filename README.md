@@ -70,6 +70,11 @@ the list and leaves its local data and CLI login intact.
 
 ## Continue a session
 
+On the Mac, click the folder beside search to filter by project. Search by
+name or path and click a star to pin or unpin a project. Use the arrow keys
+and Return to choose a project, or choose **All projects** to clear it.
+Interlinked remembers the computer, project and pins when you reopen the profile.
+
 1. Select a row or use **⌘K** to find a session by title, project, message,
    ID, remote operating system or SSH destination.
 2. Click the message box or press **Return** to focus it. **Shift-Return**

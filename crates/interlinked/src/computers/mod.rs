@@ -569,6 +569,16 @@ impl Computers {
                 .any(|c| c.online() && key.id.starts_with(&c.host.scope("")))
     }
 
+    pub(crate) fn accepts_project(&self, path: &str) -> bool {
+        match split(path) {
+            Some((name, _)) => self
+                .hosts
+                .get(name)
+                .is_some_and(|c| c.host.enabled && self.filter.is_none_or(|id| c.host.id == id)),
+            None => self.filter.is_none_or(|id| id.is_nil()),
+        }
+    }
+
     pub fn matches_filter(&self, key: &SessionKey) -> bool {
         match self.filter {
             None => true,
@@ -752,19 +762,14 @@ impl App {
 
     pub fn filter_computer(&mut self, filter: Option<Uuid>) {
         self.computers.filter = filter;
-        if let (Some(id), Some(project)) = (filter, self.project_filter.as_deref()) {
-            let compatible = match split(project) {
-                Some((name, _)) => self
-                    .computers
-                    .hosts
-                    .get(name)
-                    .is_some_and(|c| c.host.id == id),
-                None => id.is_nil(),
-            };
-            if !compatible {
-                self.project_filter = None;
-            }
+        if self
+            .project_filter
+            .as_deref()
+            .is_some_and(|path| !self.computers.accepts_project(path))
+        {
+            self.project_filter = None;
         }
+        self.save_view_settings();
         self.rebuild_items();
         if self
             .selected
@@ -1022,6 +1027,11 @@ impl App {
             c.caches.clear();
         }
         self.computers.error = None;
+        if forget {
+            self.pinned_projects
+                .retain(|p| split(p).is_none_or(|(host, _)| host != name));
+        }
+        self.save_view_settings();
         self.save_computer(name);
         self.hide_offline_sessions();
     }

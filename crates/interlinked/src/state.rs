@@ -133,6 +133,11 @@ pub struct PaletteHit {
     pub by_meaning: bool,
 }
 
+pub struct ProjectPicker {
+    pub edit: TextEdit,
+    pub selected: usize,
+}
+
 pub struct Palette {
     pub edit: TextEdit,
     pub hits: Vec<PaletteHit>,
@@ -227,6 +232,8 @@ pub struct App {
     pub recent_order: RecentOrder,
     pub filter: Option<Harness>,
     pub project_filter: Option<String>,
+    pub pinned_projects: std::collections::BTreeSet<String>,
+    pub project_picker: Option<ProjectPicker>,
     pub collapsed: HashSet<String>,
     pub sidebar: PaneState,
     pub sidebar_busy_until: f64,
@@ -338,6 +345,30 @@ impl App {
             .get("labels_open")
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        let mut computers = crate::computers::Computers::load(&settings);
+        computers.filter = text("computer_filter")
+            .parse::<uuid::Uuid>()
+            .ok()
+            .filter(|id| {
+                id.is_nil()
+                    || computers
+                        .hosts
+                        .values()
+                        .any(|c| c.host.id == *id && c.host.enabled)
+            });
+        let project_filter = section
+            .get("project_filter")
+            .and_then(Value::as_str)
+            .filter(|path| !path.is_empty() && computers.accepts_project(path))
+            .map(str::to_owned);
+        let pinned_projects = section
+            .get("pinned_projects")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
         let workers = Workers::start(history, &roots, scope, background, semantic_search.clone());
         let work = crate::workspace::Workspace::load(&roots.data_dir, workers.outbox());
         Self {
@@ -351,7 +382,7 @@ impl App {
             providers,
             work,
             panel: None,
-            computers: crate::computers::Computers::load(&settings),
+            computers,
             jira: crate::jira::Jira::load(&settings),
             browser: Default::default(),
             voice: Default::default(),
@@ -375,7 +406,9 @@ impl App {
             mode,
             recent_order,
             filter,
-            project_filter: None,
+            project_filter,
+            pinned_projects,
+            project_picker: None,
             collapsed: HashSet::new(),
             sidebar: PaneState::new(300.0).range(220.0, 520.0),
             sidebar_busy_until: 0.0,
@@ -1040,7 +1073,9 @@ impl App {
         if let Some(key) = &project {
             self.collapsed.remove(key);
         }
+        self.project_picker = None;
         self.project_filter = project;
+        self.save_view_settings();
         self.rebuild_items();
         if self.first_visible().is_none() && self.project_filter.is_some() {
             if let Some(SidebarItem::Group { key, .. }) = self.items.first() {
@@ -1763,6 +1798,9 @@ impl App {
         let result =
             self.settings
                 .update_section(SETTINGS_SECTION, |section: &mut Map<String, Value>| {
+                    section.insert("computer_filter".into(), json!(self.computers.filter));
+                    section.insert("project_filter".into(), json!(self.project_filter));
+                    section.insert("pinned_projects".into(), json!(self.pinned_projects));
                     section.insert("sidebar_mode".into(), json!(mode));
                     section.insert("recent_order".into(), json!(recent_order));
                     section.insert("harness_filter".into(), json!(filter));

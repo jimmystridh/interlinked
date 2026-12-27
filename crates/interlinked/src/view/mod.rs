@@ -61,6 +61,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .pane_motion(PaneMotion::new().spring(Spring::new(0.3, 0.0)))
         .reduced_motion(cx.is_reduced_motion())
         .build(k);
+    sidebar::projects(s, k, &mut layer);
     overlays::commands(s, k, &mut layer);
     overlays::palette(s, k, &mut layer);
     overlays::dialog(s, k, &mut layer);

@@ -477,6 +477,7 @@ impl App {
             .is_some_and(|project| entry.project_key() != project)
         {
             self.project_filter = None;
+            self.save_view_settings();
         }
         self.catalog.insert_local(entry);
         self.work.set(&key, Some(record));
