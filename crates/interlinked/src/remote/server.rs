@@ -154,6 +154,7 @@ pub(super) async fn serve(
     tokio::select! {
         biased;
         _ = &mut stop => Ok(()),
+        result = watch_address(addr), if !cfg!(test) => result,
         result = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()) => Ok(result?),
         _ = async {
             loop {
@@ -163,6 +164,35 @@ pub(super) async fn serve(
                     && auth.pairing.is_none_or(|(_, end)| end <= now()) { break; }
             }
         } => anyhow::bail!("Pairing expired. Pair again to reconnect."),
+    }
+}
+
+async fn watch_address(addr: SocketAddr) -> Result<()> {
+    let mut failures = 0;
+    loop {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        let mut command = tokio::process::Command::from(super::tailscale_command()?);
+        let probe = command.args(["ip", "-4"]).kill_on_drop(true).output();
+        let address = tokio::time::timeout(Duration::from_secs(5), probe)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .filter(|o| o.status.success())
+            .and_then(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .trim()
+                    .parse::<std::net::Ipv4Addr>()
+                    .ok()
+            })
+            .filter(|ip| tailnet(*ip));
+        match address {
+            Some(ip) if ip == addr.ip() => failures = 0,
+            Some(_) => anyhow::bail!("Tailscale address changed. Reconnecting…"),
+            None if failures < 2 => failures += 1,
+            None => {
+                anyhow::bail!("Waiting for Tailscale. Interlinked will reconnect automatically.")
+            }
+        }
     }
 }
 

@@ -104,6 +104,8 @@ pub struct Remote {
     pub qr: Option<rune::Pixels>,
     pub error: Option<String>,
     pub paired: bool,
+    pub connections: usize,
+    pub last_connection: Option<i64>,
     started_ms: i64,
     run: Option<Uuid>,
     _stop: Option<oneshot::Sender<()>>,
@@ -263,6 +265,7 @@ impl App {
 
     fn listen(&mut self, store: Store, pairing: bool) {
         if !pairing && store.grant.is_none() {
+            self.remote.paired = false;
             return;
         }
         let desktop = Desktop {
@@ -276,6 +279,7 @@ impl App {
             started_ms: self.now_ms(),
             _stop: Some(stop),
             paired: store.grant.is_some(),
+            last_connection: self.remote.last_connection,
             source: store.source(),
             manage: store.grant.as_ref().is_some_and(|g| g.manage),
             terminal: store.grant.as_ref().is_some_and(|g| g.terminal)
@@ -297,6 +301,7 @@ impl App {
                     s.remote = Remote {
                         error: Some(format!("{e:#}")),
                         paired: s.remote.paired,
+                        last_connection: s.remote.last_connection,
                         ..Default::default()
                     };
                     true

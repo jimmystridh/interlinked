@@ -189,7 +189,13 @@ fn remote(s: &App, k: &'static Kit) -> El {
     } else if remote.paired {
         body = body.child(note(
             k,
-            "One device paired. Pairing lasts 30 days and reconnects when this profile opens.",
+            if remote.connections > 0 {
+                "Phone connected · T3 session authenticated".to_owned()
+            } else if let Some(at) = remote.last_connection {
+                format!("Phone disconnected · Last connected {}",crate::catalog::relative_time(at,s.now_ms()))
+            } else {
+                "Phone paired · Waiting for T3. Check that the phone can reach this address over Tailscale.".to_owned()
+            },
         ));
     }
     let mut buttons = line();

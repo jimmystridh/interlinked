@@ -304,7 +304,17 @@ async fn send(socket: &mut WebSocket, frame: Value) -> Result<()> {
 }
 
 pub(super) async fn socket(host: Arc<Host>, mut socket: WebSocket) {
-    let _ = connected(host, &mut socket).await;
+    host.desktop.post(|s| {
+        s.remote.connections += 1;
+        s.remote.last_connection = Some(s.now_ms());
+        true
+    });
+    let _ = connected(host.clone(), &mut socket).await;
+    host.desktop.post(|s| {
+        s.remote.connections = s.remote.connections.saturating_sub(1);
+        s.remote.last_connection = Some(s.now_ms());
+        true
+    });
     let _ = socket.send(Message::Close(None)).await;
 }
 
@@ -326,9 +336,19 @@ async fn connected(host: Arc<Host>, socket: &mut WebSocket) -> Result<()> {
         .await?;
     let mut shell = *changes.borrow_and_update();
     let mut next = tokio::time::Instant::now();
+    let mut heartbeat = tokio::time::interval(Duration::from_secs(25));
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    heartbeat.tick().await;
+    let mut missed = 0;
     loop {
         tokio::select! {
+            _ = heartbeat.tick() => {
+                if missed >= 2 { break; }
+                tokio::time::timeout(Duration::from_secs(10),socket.send(Message::Ping(Default::default()))).await??;
+                missed+=1;
+            }
             msg = socket.recv() => {
+                missed=0;
                 let Some(msg) = msg else {break};
                 let data:Value = match msg? {
                     Message::Text(s) => serde_json::from_str(&s)?,

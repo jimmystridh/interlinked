@@ -419,7 +419,9 @@ profile for 30 days. Reopening the profile reconnects it while Tailscale is up.
 Pairing starts a direct listener on the Mac's Tailscale IPv4 address, TCP
 port 3774. Your tailnet must allow the phone to reach that port. The QR uses
 HTTP over Tailscale. No public URL, separate T3 server or T3 Connect account
-is required. Paired profiles retry automatically when Tailscale returns. The demo has no listener.
+is required. **Settings → T3 Remote** shows whether T3 is connected and when
+it last disconnected. Paired profiles retry when Tailscale returns or the
+address changes. The demo has no listener.
 
 Attach up to 16 files totaling 32 MiB per message. Uploads stay in the Mac
 profile and are copied to the selected computer when the turn starts. While

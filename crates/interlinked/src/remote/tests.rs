@@ -108,6 +108,7 @@ fn one_time_pairing_and_socket_ticket_reach_the_same_session() {
             .block_on(client(url))
     });
     assert!(app.remote.paired);
+    assert!(app.remote.last_connection.is_some());
     assert!(app.remote.qr.is_none());
     assert_eq!(app.selected.as_ref(), Some(&selected));
     let c = &app.composers[&selected];
