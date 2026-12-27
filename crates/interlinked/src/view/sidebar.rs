@@ -33,6 +33,7 @@ struct ProjectOption {
     name: String,
     path: String,
     count: usize,
+    rank: u8,
     pinned: bool,
 }
 
@@ -52,10 +53,25 @@ fn project_options(s: &App, query: &str) -> Vec<ProjectOption> {
         .into_iter()
         .filter_map(|(key, count)| {
             let name = project_title(&key);
-            let matches = query.is_empty()
-                || name.to_lowercase().contains(&query)
-                || key.to_lowercase().contains(&query);
-            matches.then(|| ProjectOption {
+            let folder = crate::computers::project_folder(&key).to_lowercase();
+            let searchable = format!("{name} {key}").replace('\\', "/").to_lowercase();
+            if !query
+                .split_whitespace()
+                .all(|word| searchable.contains(&word.replace('\\', "/")))
+            {
+                return None;
+            }
+            let rank = if query.is_empty() || folder == query {
+                0
+            } else if folder.starts_with(&query) {
+                1
+            } else if folder.contains(&query) {
+                2
+            } else {
+                3
+            };
+            Some(ProjectOption {
+                rank,
                 pinned: s.pinned_projects.contains(key.as_ref()),
                 name,
                 path: key.into_owned(),
@@ -63,7 +79,7 @@ fn project_options(s: &App, query: &str) -> Vec<ProjectOption> {
             })
         })
         .collect();
-    projects.sort_by_cached_key(|p| (!p.pinned, p.name.to_lowercase(), p.path.clone()));
+    projects.sort_by_cached_key(|p| (p.rank, !p.pinned, p.name.to_lowercase(), p.path.clone()));
     projects
 }
 
@@ -119,6 +135,26 @@ pub fn projects(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         })
         .build(k)
         .key("project-input");
+    let mut search = row()
+        .w_full()
+        .center_y()
+        .px(10.)
+        .py(8.)
+        .child(col().grow(1.).min_w(0.).child(input));
+    if !p.edit.text.is_empty() {
+        search = search.child(
+            IconButton::new(&icons::CLOSE_SMALL)
+                .variant(IconButtonVariant::GhostMuted)
+                .label("Clear project search")
+                .help("Clear search")
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    open_project_menu(s, tx);
+                    tx.scroll_to_instant("project-options", 0., 0.);
+                })
+                .build(k)
+                .key("clear-project-search"),
+        );
+    }
     let mut list = col()
         .w_full()
         .key("project-options")
@@ -251,7 +287,7 @@ pub fn projects(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         .open(true)
         .body_padded(false)
         .on_close(|s: &mut App| s.project_picker = None)
-        .child(col().w_full().px(10.).py(8.).child(input))
+        .child(search)
         .child(list)
         .child(
             text("↑ ↓   Navigate       ↩   Select       Esc   Close")
@@ -1054,6 +1090,53 @@ mod tests {
         rt.state.filter_computer(Some(Uuid::nil()));
         assert!(rt.state.project_filter.is_none());
         assert!(!rt.state.first_visible().unwrap().id.starts_with("ssh-"));
+    }
+
+    #[test]
+    fn search_projects_by_computer_and_folder_and_clear_without_changing_scope() {
+        use rune::{Key, KeyEvent};
+        let mut rt = rune::App::new(crate::spec(|| crate::demo_app(false)))
+            .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        rt.update(|s, tx| {
+            crate::computers::demo(s);
+            open_project_menu(s, tx);
+        });
+        let frames = |rt: &mut rune::Runtime<App>| {
+            for _ in 0..15 {
+                rt.frame(1. / 60.);
+            }
+        };
+        let press = |rt: &mut rune::Runtime<App>, key| {
+            rt.key(KeyEvent {
+                key,
+                mods: Default::default(),
+            });
+            frames(rt);
+        };
+        frames(&mut rt);
+        let before = rt.state.project_filter.clone();
+        press(&mut rt, Key::Text("missing-project-123".into()));
+        press(&mut rt, Key::Enter);
+        let [x, y, w, h] = rt.to_window(rt.presented("clear-project-search").unwrap().0);
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.pointer_up(x + w / 2., y + h / 2.);
+        frames(&mut rt);
+        assert!(rt
+            .state
+            .project_picker
+            .as_ref()
+            .unwrap()
+            .edit
+            .text
+            .is_empty());
+        assert_eq!(rt.state.project_filter, before);
+        press(&mut rt, Key::Down);
+        assert_eq!(rt.state.project_picker.as_ref().unwrap().selected, 1);
+        let path = project_options(&rt.state, "dev-linux")[0].path.clone();
+        let folder = crate::computers::project_folder(&path);
+        press(&mut rt, Key::Text(format!("{folder}  DEV-linux")));
+        press(&mut rt, Key::Enter);
+        assert_eq!(rt.state.project_filter, Some(path));
     }
 
     #[test]
