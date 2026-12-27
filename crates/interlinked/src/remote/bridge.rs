@@ -980,6 +980,7 @@ fn answer(app: &mut App, key: &SessionKey, cmd: &Value) -> Result<()> {
         .front()
         .filter(|a| !a.answer.is_closed() && request_id(app, a.id) == cmd["requestId"])
         .context("This request is no longer pending")?;
+    ensure!(!a.prompt.private(), "Answer this request on the Mac");
     let reply = match cmd["decision"].as_str() {
         Some("decline" | "cancel") => Reply::Decline,
         Some("accept")
@@ -1002,12 +1003,14 @@ fn answer(app: &mut App, key: &SessionKey, cmd: &Value) -> Result<()> {
         {
             Reply::Session
         }
-        None if matches!(a.prompt, Prompt::Question { secret: false } | Prompt::Form) => {
-            let value = &cmd["answers"]["answer"];
-            let answer = value
-                .as_str()
-                .or_else(|| value[0].as_str())
-                .context("Type an answer")?;
+        None if matches!(a.prompt, Prompt::Question { .. } | Prompt::Form) => {
+            let value = &cmd["answers"][a.prompt.question_id()];
+            let answer = match value.as_array().map(Vec::as_slice) {
+                Some([one]) => one.as_str(),
+                _ => value.as_str(),
+            }
+            .filter(|s| !s.trim().is_empty())
+            .context("Type an answer")?;
             if a.prompt == Prompt::Form {
                 ensure!(
                     serde_json::from_str::<Value>(answer)?.is_object(),

@@ -151,6 +151,8 @@ enum SummaryPart {
     Text {
         key: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        question: Option<String>,
     },
     Notice {
         key: String,
@@ -171,7 +173,16 @@ enum SummaryPart {
 impl From<SummaryPart> for Part {
     fn from(part: SummaryPart) -> Self {
         match part {
-            SummaryPart::Text { key, text } => Self::Text { key, text },
+            SummaryPart::Text {
+                key,
+                text,
+                question: Some(question),
+            } => Self::Answer {
+                key,
+                question,
+                answer: text,
+            },
+            SummaryPart::Text { key, text, .. } => Self::Text { key, text },
             SummaryPart::Notice { key, text } => Self::Notice { key, text },
             SummaryPart::Tool {
                 key,
@@ -197,7 +208,12 @@ impl From<SummaryPart> for Part {
 impl SummaryPart {
     fn size(&self) -> usize {
         match self {
-            Self::Text { key, text } | Self::Notice { key, text } => key.len() + text.len() + 40,
+            Self::Text {
+                key,
+                text,
+                question,
+            } => key.len() + text.len() + question.as_ref().map_or(0, String::len) + 60,
+            Self::Notice { key, text } => key.len() + text.len() + 40,
             Self::Tool {
                 key,
                 name,
@@ -222,12 +238,23 @@ impl Message {
         let assistant = turn.role == Role::Assistant;
         let mut body = String::new();
         let mut parts = Vec::new();
-        if structured && assistant {
+        if structured && (assistant || turn.parts.iter().any(|p| matches!(p, Part::Answer { .. })))
+        {
             let mut remaining = LIMIT;
             for part in &turn.parts {
                 let mut summary = match part {
                     Part::Thinking { .. } => continue,
+                    Part::Answer {
+                        key,
+                        question,
+                        answer,
+                    } => SummaryPart::Text {
+                        key: key.clone(),
+                        question: Some(question.clone()),
+                        text: answer.clone(),
+                    },
                     Part::Text { key, text } => SummaryPart::Text {
+                        question: None,
                         key: key.clone(),
                         text: text.clone(),
                     },
@@ -279,6 +306,12 @@ impl Message {
             for part in &turn.parts {
                 let label;
                 let text = match part {
+                    Part::Answer {
+                        question, answer, ..
+                    } => {
+                        label = format!("{question}\n{answer}");
+                        &label
+                    }
                     Part::Text { text, .. } | Part::Notice { text, .. } => text,
                     Part::ToolCall(call) => {
                         label = format!("{} · {} · {:?}", call.name, call.target, call.status);
@@ -312,10 +345,18 @@ impl Message {
 
     pub fn into_turn(self) -> Turn {
         let parts = if self.parts.is_empty() {
-            vec![Part::Text {
-                key: format!("{}/text", self.key),
-                text: self.body,
-            }]
+            let key = format!("{}/text", self.key);
+            let answers = if self.assistant {
+                None
+            } else {
+                agent_history_lib::question_replies(&key, &self.body)
+            };
+            answers.unwrap_or_else(|| {
+                vec![Part::Text {
+                    key,
+                    text: self.body,
+                }]
+            })
         } else {
             self.parts.into_iter().map(Part::from).collect()
         };

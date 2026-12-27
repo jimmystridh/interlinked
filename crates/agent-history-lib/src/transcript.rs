@@ -51,10 +51,24 @@ pub struct Turn {
     reason = "Tool calls are most of an agent Transcript's Parts; boxing them would add an allocation to most Parts"
 )]
 pub enum Part {
-    Text { key: String, text: String },
-    Thinking { key: String, text: String },
+    Text {
+        key: String,
+        text: String,
+    },
+    Answer {
+        key: String,
+        question: String,
+        answer: String,
+    },
+    Thinking {
+        key: String,
+        text: String,
+    },
     ToolCall(ToolCall),
-    Notice { key: String, text: String },
+    Notice {
+        key: String,
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -142,7 +156,10 @@ pub struct TokenUsage {
 impl Part {
     pub fn key(&self) -> &str {
         match self {
-            Self::Text { key, .. } | Self::Thinking { key, .. } | Self::Notice { key, .. } => key,
+            Self::Answer { key, .. }
+            | Self::Text { key, .. }
+            | Self::Thinking { key, .. }
+            | Self::Notice { key, .. } => key,
             Self::ToolCall(call) => &call.key,
         }
     }
@@ -319,6 +336,9 @@ impl Transcript {
             .flat_map(|turn| turn.parts.iter())
             .flat_map(|part| -> Box<dyn Iterator<Item = &str> + '_> {
                 match part {
+                    Part::Answer {
+                        question, answer, ..
+                    } => Box::new([question.as_str(), answer.as_str()].into_iter()),
                     Part::Text { text, .. }
                     | Part::Thinking { text, .. }
                     | Part::Notice { text, .. } => Box::new(std::iter::once(text.as_str())),

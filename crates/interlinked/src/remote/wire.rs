@@ -127,13 +127,18 @@ impl Pending {
 
     fn item(&self) -> Value {
         if self.kind() == "user_input" {
-            if self.prompt == (Prompt::Question { secret: true }) {
+            if self.prompt.private() {
                 return json!({"type":"system_notice","message":"Answer the private question on the Mac.","level":"info"});
             }
-            return json!({"type":"user_input_request","requestId":self.id,"questions":[{"id":"answer",
+            let options = self.prompt.options().iter().map(|option| {
+                let label = option.label.trim();
+                let description = option.description.trim();
+                json!({"label":label,"description":if description.is_empty() { label } else { description }})
+            }).collect::<Vec<_>>();
+            return json!({"type":"user_input_request","requestId":self.id,"questions":[{"id":self.prompt.question_id(),
                 "header":if self.title.trim().is_empty() {"Question"} else {self.title.trim()},
                 "question":if self.detail.trim().is_empty() {"Enter an answer"} else {self.detail.trim()},
-                "options":[],"allowCustomAnswer":true,"required":true}]});
+                "options":options,"allowCustomAnswer":true,"required":true}]});
         }
         let mut options = vec![
             json!({"decision":"accept","label":"Allow once"}),
@@ -192,6 +197,7 @@ impl Row {
         let pending = self
             .pending
             .as_ref()
+            .filter(|p| !p.prompt.private())
             .map(|p| json!({"id":p.id,"kind":p.kind(),"createdAt":at}));
         let count = usize::from(
             self.entry.meta.id.starts_with("ssh-")
@@ -281,6 +287,7 @@ pub fn sequence() -> i64 {
 
 enum Content<'a> {
     Text(String),
+    Answer(&'a str, &'a str),
     Tool(&'a ToolCall, usize),
 }
 
@@ -304,10 +311,28 @@ fn history<'a>(
         let at = turn.timestamp_ms.unwrap_or(info.entry.created_ms);
         let id = format!("{}-{}", info.id, turn.key);
         let mut segment = 0;
-        for chunk in turn
-            .parts
-            .chunk_by(|a, b| a.as_tool_call().is_none() && b.as_tool_call().is_none())
-        {
+        for chunk in turn.parts.chunk_by(|a, b| {
+            [a, b]
+                .iter()
+                .all(|p| !matches!(p, Part::ToolCall(_) | Part::Answer { .. }))
+        }) {
+            if let Part::Answer {
+                key,
+                question,
+                answer,
+            } = &chunk[0]
+            {
+                rows.push(HistoryRow {
+                    id: tool_id(&info.id, key, 0),
+                    role: Role::User,
+                    content: Content::Answer(question, answer),
+                    at,
+                    live: false,
+                    review: None,
+                });
+                segment += 1;
+                continue;
+            }
             if let Some(call) = chunk[0].as_tool_call() {
                 for file in 0..call.edits.len().max(1) {
                     rows.push(HistoryRow {
@@ -326,7 +351,7 @@ fn history<'a>(
                 .iter()
                 .filter_map(|p| match p {
                     Part::Text { text, .. } | Part::Notice { text, .. } => Some(text.as_str()),
-                    Part::Thinking { .. } | Part::ToolCall(_) => None,
+                    Part::Answer { .. } | Part::Thinking { .. } | Part::ToolCall(_) => None,
                 })
                 .collect::<Vec<_>>()
                 .join("\n\n");
@@ -574,6 +599,13 @@ pub fn thread(
                 items.push(tool);
                 continue;
             }
+            Content::Answer(question, answer) => {
+                let fields = json!({"type":"user_input_request","requestId":m.id,
+                    "questions":[{"id":"answer","header":"Question","question":question.trim(),"options":[]}],
+                    "questionAnswer":{"requestId":m.id,"answers":{"answer":answer},"questionTextById":{"answer":question},"attachmentsByQuestionId":{}}});
+                items.push(item(&info, &m.id, i, &time, "completed", fields));
+                continue;
+            }
             Content::Text(text) => text,
         };
         let user = m.role == Role::User;
@@ -659,9 +691,11 @@ pub fn thread(
             );
             request["runId"] = json!(info.run);
             request["nodeId"] = json!(node);
-            request["title"] = json!(p.title);
+            if !p.prompt.private() {
+                request["title"] = json!(p.title);
+            }
             items.push(request);
-            if p.prompt != (Prompt::Question { secret: true }) {
+            if !p.prompt.private() {
                 requests.push(json!({"id":p.id,"nodeId":node,"providerTurnId":null,"nativeRequestRef":null,
                     "kind":p.kind(),"status":"pending","responseCapability":{"type":"live","providerSessionId":info.id},
                     "createdAt":at,"resolvedAt":null}));

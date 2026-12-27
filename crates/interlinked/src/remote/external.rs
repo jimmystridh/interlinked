@@ -204,13 +204,20 @@ fn read(t: &Transcript, before: Option<usize>) -> Value {
         let mut text=String::new();
         let mut truncated=false;
         for p in &turn.parts {
-            if let Part::Text{text:body,..}=p {
-                let left=MAX_TEXT.saturating_sub(text.len());
-                if !text.is_empty() && left>0 {text.push('\n');}
-                let limit=MAX_TEXT.saturating_sub(text.len());
-                if body.len()>limit { text.push_str(&body[..body.floor_char_boundary(limit)]); truncated=true; break; }
-                text.push_str(body);
-            }
+            let reply;
+            let body = match p {
+                Part::Text {text,..} => text,
+                Part::Answer {question,answer,..} => {
+                    reply = format!("{question}\n{answer}");
+                    &reply
+                }
+                _ => continue,
+            };
+            let left=MAX_TEXT.saturating_sub(text.len());
+            if !text.is_empty() && left>0 {text.push('\n');}
+            let limit=MAX_TEXT.saturating_sub(text.len());
+            if body.len()>limit { text.push_str(&body[..body.floor_char_boundary(limit)]); truncated=true; break; }
+            text.push_str(body);
         }
         (!text.is_empty()).then(||json!({"role":if turn.role==Role::User{"user"}else{"assistant"},"text":text,"timestamp_ms":turn.timestamp_ms,"truncated":truncated}))
     }).collect::<Vec<_>>();

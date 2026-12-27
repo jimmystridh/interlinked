@@ -124,8 +124,8 @@ pub fn overview(s: &App, k: &'static Kit) -> El {
                 }
             }));
         }
-        let status = if !c.approvals.is_empty() {
-            "Approval needed"
+        let status = if let Some(a) = c.approvals.front() {
+            a.prompt.notice()
         } else if c.running() {
             &c.status
         } else if c.paused {

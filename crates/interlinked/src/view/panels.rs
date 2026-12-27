@@ -786,12 +786,8 @@ fn related(s: &App, k: &'static Kit, key: &SessionKey) -> El {
         else {
             continue;
         };
-        let state = if s
-            .composers
-            .get(&child)
-            .is_some_and(|c| !c.approvals.is_empty())
-        {
-            "Approval needed"
+        let state = if let Some(a) = s.composers.get(&child).and_then(|c| c.approvals.front()) {
+            a.prompt.notice()
         } else if s.running(&child) {
             "Running"
         } else {

@@ -642,6 +642,51 @@ fn approval(
             }));
     if matches!(request.prompt, Prompt::Question { .. } | Prompt::Form) {
         let target = key.clone();
+        let options = request.prompt.options();
+        if !options.is_empty() {
+            let mut choices = col()
+                .w_full()
+                .gap(6.)
+                .max_h(180.)
+                .scroll(ScrollSpec::default());
+            for (index, option) in options.iter().enumerate() {
+                let target = key.clone();
+                let label = option.label.clone();
+                let mut choice = col()
+                    .w_full()
+                    .gap(3.)
+                    .px(10.)
+                    .py(7.)
+                    .key(format!("answer/{id}/{index}"))
+                    .role("button")
+                    .label(label.clone())
+                    .cursor(rune::Cursor::Pointer)
+                    .border(1., k.c.border_weak)
+                    .radius(k.radius.md)
+                    .hover_fill(k.c.surface_hover)
+                    .on_press(move |s: &mut App| {
+                        if let Some(c) = s.composers.get_mut(&target) {
+                            c.answer(id, Reply::Answer(label.clone()));
+                        }
+                    })
+                    .child(
+                        text(option.label.clone())
+                            .font(k.ty.ui_medium)
+                            .color(k.c.text_base)
+                            .wrap_anywhere(),
+                    );
+                if !option.description.trim().is_empty() && option.description != option.label {
+                    choice = choice.child(
+                        text(option.description.clone())
+                            .font(k.ty.ui)
+                            .color(k.c.text_muted)
+                            .wrap_anywhere(),
+                    );
+                }
+                choices = choices.child(choice);
+            }
+            body = body.child(choices);
+        }
         let form = request.prompt == Prompt::Form;
         let invalid = form
             && !input.text.is_empty()
@@ -664,7 +709,7 @@ fn approval(
                     .filter(|c| c.approvals.front().is_some_and(|p| p.id == id))
                     .map(|c| &mut c.answer_input)
             });
-        let field = if request.prompt == (Prompt::Question { secret: true }) {
+        let field = if request.prompt.private() {
             field.secure()
         } else {
             field

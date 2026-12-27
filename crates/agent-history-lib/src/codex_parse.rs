@@ -358,6 +358,39 @@ impl CodexParser {
             }
             "function_call" => {
                 let input = serde_json::from_str::<Value>(text("arguments")).unwrap_or(Value::Null);
+                if text("name") == "request_user_input_async" {
+                    if let Some(questions) = input["questions"].as_array() {
+                        let body = questions
+                            .iter()
+                            .filter_map(|q| {
+                                let mut body = q["title"].as_str()?.to_owned();
+                                for option in q["options"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(Value::as_str)
+                                {
+                                    body.push_str("\n- ");
+                                    body.push_str(option);
+                                }
+                                Some(body)
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n\n");
+                        if !body.trim().is_empty() {
+                            self.legacy.push(
+                                &key,
+                                Role::Assistant,
+                                assistant,
+                                Part::Text {
+                                    key: key.clone(),
+                                    text: body,
+                                },
+                            );
+                            return;
+                        }
+                    }
+                }
                 let call = ToolCall::new(&key, text("name"), input);
                 self.legacy
                     .push(&key, Role::Assistant, assistant, Part::ToolCall(call));
@@ -441,15 +474,23 @@ fn push_user_record(
     body: &str,
 ) {
     match injected::classify(body) {
-        UserRecord::Prompt(text) => builder.push(
-            turn_key,
-            Role::User,
-            meta,
-            Part::Text {
-                key: key.into(),
-                text,
-            },
-        ),
+        UserRecord::Prompt(text) => {
+            if let Some(replies) = question_replies(key, &text) {
+                for part in replies {
+                    builder.push(turn_key, Role::User, meta.clone(), part);
+                }
+            } else {
+                builder.push(
+                    turn_key,
+                    Role::User,
+                    meta,
+                    Part::Text {
+                        key: key.into(),
+                        text,
+                    },
+                );
+            }
+        }
         UserRecord::Notice(text) => builder.push(
             turn_key,
             Role::Assistant,
@@ -461,6 +502,38 @@ fn push_user_record(
         ),
         UserRecord::Hidden => {}
     }
+}
+
+/// Decode only complete Codex reply records. Quoted examples and malformed messages stay intact.
+pub fn question_replies(key: &str, text: &str) -> Option<Vec<Part>> {
+    #[derive(serde::Deserialize)]
+    struct Reply {
+        question: String,
+        answer: String,
+    }
+    let body = text
+        .trim()
+        .strip_prefix("<send_user_message_question_reply>")?
+        .strip_suffix("</send_user_message_question_reply>")?;
+    let replies = serde_json::from_str::<Vec<Reply>>(body).ok()?;
+    if replies.is_empty()
+        || replies
+            .iter()
+            .any(|r| r.question.trim().is_empty() || r.answer.trim().is_empty())
+    {
+        return None;
+    }
+    Some(
+        replies
+            .into_iter()
+            .enumerate()
+            .map(|(index, reply)| Part::Answer {
+                key: format!("{key}/answer/{index}"),
+                question: reply.question,
+                answer: reply.answer,
+            })
+            .collect(),
+    )
 }
 
 fn content_text(content: Option<&Value>) -> String {
@@ -694,6 +767,30 @@ mod tests {
         assert_eq!(call.status, ToolStatus::Failed, "exit code 1");
         assert_eq!(call.output.as_deref(), Some("a.rs:1"));
         assert_eq!(call.exit_code, Some(1));
+    }
+
+    #[test]
+    fn question_replies_decode_once_in_both_codex_formats() {
+        let body = r#"<send_user_message_question_reply>
+[{"answer":"I’ll wake it","question":"Can you wake it?","questionItemId":"[\"request_user_input_async\",\"call_1\",0]"},{"question":"When?","answer":"Now"}]
+</send_user_message_question_reply>"#;
+        let old=serde_json::json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":body}]}}).to_string();
+        let new=serde_json::json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"t1","item":{"type":"UserMessage","id":"u","content":[{"type":"text","text":body}]}}}).to_string();
+        for transcript in [parse(&[&old]), parse(&[&old, &new])] {
+            assert_eq!(transcript.turns.len(), 1);
+            let turn = &transcript.turns[0];
+            assert_eq!(turn.role, Role::User);
+            assert!(
+                matches!(turn.parts.as_slice(),[Part::Answer{question,answer,..},Part::Answer{answer:next,..}] if question=="Can you wake it?" && answer=="I’ll wake it" && next=="Now")
+            );
+        }
+        for text in [
+            format!("Example: {body}"),
+            body.replace("answer", "other"),
+            body.replace("[{", "["),
+        ] {
+            assert!(question_replies("key", &text).is_none());
+        }
     }
 
     #[test]

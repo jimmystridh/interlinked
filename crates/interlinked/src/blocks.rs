@@ -76,7 +76,7 @@ pub fn blocks(transcript: &Transcript) -> Vec<Block> {
                     BlockKind::SubAgent(index)
                 }
                 Part::ToolCall(_) => BlockKind::Edit(index),
-                Part::Text { .. } => BlockKind::Prose(index),
+                Part::Text { .. } | Part::Answer { .. } => BlockKind::Prose(index),
                 Part::Thinking { .. } => BlockKind::Thinking(index),
                 Part::Notice { .. } => BlockKind::Notice(index),
             };
@@ -104,6 +104,12 @@ fn part_revision(part: &Part, hasher: &mut DefaultHasher) {
     match part {
         Part::Text { text, .. } | Part::Thinking { text, .. } | Part::Notice { text, .. } => {
             text.hash(hasher)
+        }
+        Part::Answer {
+            question, answer, ..
+        } => {
+            question.hash(hasher);
+            answer.hash(hasher);
         }
         Part::ToolCall(call) => {
             call.key.hash(hasher);

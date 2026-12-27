@@ -15,9 +15,49 @@ pub enum Prompt {
     Command,
     FileChange(String),
     Permissions,
-    Question { secret: bool },
+    Question {
+        secret: bool,
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        options: Vec<QuestionOption>,
+    },
     Form,
     Url,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct QuestionOption {
+    pub label: String,
+    pub description: String,
+}
+
+impl Prompt {
+    pub fn notice(&self) -> &'static str {
+        if matches!(self, Self::Question { .. }) {
+            "Answer needed"
+        } else {
+            "Approval needed"
+        }
+    }
+
+    pub fn private(&self) -> bool {
+        matches!(self, Self::Question { secret: true, .. })
+    }
+
+    pub fn question_id(&self) -> &str {
+        match self {
+            Self::Question { id, .. } if !id.trim().is_empty() => id.trim(),
+            _ => "answer",
+        }
+    }
+
+    pub fn options(&self) -> &[QuestionOption] {
+        match self {
+            Self::Question { options, .. } => options,
+            _ => &[],
+        }
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -63,6 +103,52 @@ impl Channel {
             _ = self.stopped() => Reply::Decline,
             reply = response => reply.unwrap_or_default(),
         }
+    }
+
+    pub(super) async fn async_questions(
+        &self,
+        item: String,
+        questions: Vec<Value>,
+    ) -> Option<String> {
+        let mut replies = Vec::new();
+        for (index, q) in questions.into_iter().enumerate() {
+            if q["isSecret"] == true || q["is_secret"] == true {
+                continue;
+            }
+            let Some(title) = q["title"].as_str().filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            let options = q["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| QuestionOption {
+                    label: s.into(),
+                    description: String::new(),
+                })
+                .collect();
+            let prompt = Prompt::Question {
+                id: index.to_string(),
+                secret: false,
+                options,
+            };
+            let Reply::Answer(answer) = self.ask(prompt, "Question".into(), title.into()).await
+            else {
+                continue;
+            };
+            let id = json!(["request_user_input_async", item, index]).to_string();
+            replies.push(json!({"questionItemId":id,"question":title,"answer":answer}));
+        }
+        (!replies.is_empty()).then(|| {
+            format!(
+                "<send_user_message_question_reply>
+{}
+</send_user_message_question_reply>",
+                Value::Array(replies)
+            )
+        })
     }
 
     pub(super) async fn review(&self, thread: &str, request: ApprovalRequest) -> ApprovalResponse {
@@ -129,14 +215,21 @@ impl Channel {
             ApprovalRequest::UserInput(req) if req.thread_id == thread => {
                 let mut answers = BTreeMap::new();
                 for q in req.questions {
-                    let mut detail = q.question;
-                    for option in q.options.unwrap_or_default() {
-                        detail.push_str(&format!("\n• {} — {}", option.label, option.description));
-                    }
                     let prompt = Prompt::Question {
                         secret: q.is_secret,
+                        id: q.id.clone(),
+                        options: q
+                            .options
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|o| !o.label.trim().is_empty())
+                            .map(|o| QuestionOption {
+                                label: o.label,
+                                description: o.description,
+                            })
+                            .collect(),
                     };
-                    let Reply::Answer(answer) = self.ask(prompt, q.header, detail).await else {
+                    let Reply::Answer(answer) = self.ask(prompt, q.header, q.question).await else {
                         return decline;
                     };
                     answers.insert(q.id, vec![answer]);
@@ -286,12 +379,18 @@ mod tests {
     async fn questions_are_answered_by_id_and_forms_require_an_object() {
         let (ui, _stop) = Channel::new(|update| {
             if let Update::Approval(a) = update {
+                if a.title == "blue" {
+                    assert_eq!(a.prompt.question_id(), "a");
+                    assert_eq!(a.detail, "Color?");
+                    assert_eq!(a.prompt.options()[0].label, "blue");
+                    assert_eq!(a.prompt.options()[0].description, "Sky");
+                }
                 a.answer.send(Reply::Answer(a.title)).unwrap();
             }
         });
         let input = ApprovalRequest::UserInput(serde_json::from_value(json!({
             "threadId":"t","turnId":"turn","itemId":"i",
-            "questions":[{"id":"a","header":"blue","question":"Color?"},{"id":"b","header":"42","question":"Size?"}]
+            "questions":[{"id":"a","header":"blue","question":"Color?","options":[{"label":"blue","description":"Sky"}]},{"id":"b","header":"42","question":"Size?"}]
         })).unwrap());
         assert_eq!(
             ui.review("t", input).await,

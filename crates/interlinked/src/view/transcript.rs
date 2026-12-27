@@ -132,19 +132,7 @@ fn block_row(s: &App, i: usize, k: &'static Kit, second: bool) -> El {
         };
         let content = ctx.block(block, expanded);
         let message = match block.kind {
-            BlockKind::User => Some(
-                turn.parts
-                    .iter()
-                    .filter_map(|p| {
-                        if let Part::Text { text, .. } = p {
-                            Some(text.as_str())
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n\n"),
-            ),
+            BlockKind::User => Some(crate::state::block_text(open, block)),
             BlockKind::Prose(j) => ctx.part(block, j).and_then(|p| {
                 if let Part::Text { text, .. } = p {
                     Some(text.clone())
@@ -157,9 +145,11 @@ fn block_row(s: &App, i: usize, k: &'static Kit, second: bool) -> El {
         let content = if let Some(message) = message {
             let key = open.key.clone();
             let writable = s.composers.contains_key(&key);
-            let rewind =
-                (writable && matches!(block.kind, BlockKind::User) && !message.trim().is_empty())
-                    .then(|| turn.key.clone());
+            let rewind = (writable
+                && matches!(block.kind, BlockKind::User)
+                && turn.parts.iter().any(|p| matches!(p, Part::Text { .. }))
+                && !message.trim().is_empty())
+            .then(|| turn.key.clone());
             content.on_secondary_press(move |_: &mut App, press, tx: &mut rune::Tx| {
                 let mut menu =
                     rune::PopupMenu::new().item(rune::PopupItem::new("copy", "Copy message"));
@@ -331,14 +321,32 @@ impl Ctx<'_> {
     fn user(&self, block: &Block) -> El {
         let k = self.k;
         let turn = &self.transcript.turns[block.turn];
-        let body: Vec<&str> = turn
-            .parts
-            .iter()
-            .filter_map(|part| match part {
-                Part::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
+        let mut body = col().gap(8.).shrink();
+        for part in &turn.parts {
+            let value = match part {
+                Part::Answer {
+                    question, answer, ..
+                } => {
+                    body = body.child(
+                        text(question.clone())
+                            .font(k.ty.ui)
+                            .color(k.c.text_muted)
+                            .wrap_anywhere()
+                            .selectable(true),
+                    );
+                    answer
+                }
+                Part::Text { text, .. } => text,
+                _ => continue,
+            };
+            body = body.child(
+                text(value.clone())
+                    .font(k.ty.body)
+                    .color(k.c.text_base)
+                    .wrap_anywhere()
+                    .selectable(true),
+            );
+        }
         row().w_full().justify_end().pt(6.0).pb(18.0).child(
             col()
                 .max_w(COLUMN_WIDTH * 0.8)
@@ -348,13 +356,7 @@ impl Ctx<'_> {
                 .radius(k.radius.lg)
                 .fill(k.c.surface_raised_base)
                 .border(1.0, k.c.border_weak)
-                .child(
-                    text(body.join("\n\n"))
-                        .font(k.ty.body)
-                        .color(k.c.text_base)
-                        .wrap_anywhere()
-                        .selectable(true),
-                ),
+                .child(body),
         )
     }
 

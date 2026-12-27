@@ -752,12 +752,13 @@ impl App {
                 if approval.answer.is_closed() {
                     return false;
                 }
+                let notice = approval.prompt.notice();
                 composer.approvals.push_back(approval);
-                self.notify_session(&key, "Approval needed");
+                self.notify_session(&key, notice);
                 self.set_snooze(&key, None);
                 if self.selected.as_ref() != Some(&key) {
                     self.toast(
-                        "Approval needed",
+                        notice,
                         self.catalog.get(&key).map(|entry| entry.title.clone()),
                         false,
                     );

@@ -288,6 +288,48 @@ fn remote_decisions_are_scoped_to_the_current_request_and_never_raise_the_mode()
 }
 
 #[test]
+fn the_phone_cannot_answer_private_questions_or_reply_to_the_wrong_id() {
+    let mut app = fixture();
+    let key = app.selected.clone().unwrap();
+    let id = format!("{}-{}", key.harness.badge(), key.id);
+    for secret in [true, false] {
+        let (send, mut receive) = oneshot::channel();
+        let c = app.composers.get_mut(&key).unwrap();
+        c.approvals.push_back(Approval {
+            id: 10,
+            title: "Question".into(),
+            detail: "Which tests?".into(),
+            prompt: Prompt::Question {
+                secret,
+                id: "tests".into(),
+                options: vec![],
+            },
+            answer: send,
+        });
+        let mut cmd = json!({"type":"runtime-request.respond","threadId":id,"requestId":format!("{}-10",Uuid::nil()),"commandId":"a"});
+        for answers in [
+            json!({"answer":"other"}),
+            json!({"tests":" "}),
+            json!({"tests":["a","b"]}),
+        ] {
+            cmd["answers"] = answers;
+            assert!(bridge::execute(&mut app, &cmd, false, [0; 32]).is_err());
+        }
+        cmd["answers"] = json!({"tests":"All"});
+        assert_eq!(
+            bridge::execute(&mut app, &cmd, false, [0; 32]).is_err(),
+            secret
+        );
+        if secret {
+            assert!(receive.try_recv().is_err());
+            app.composers.get_mut(&key).unwrap().approvals.clear();
+        } else {
+            assert_eq!(receive.try_recv(), Ok(Reply::Answer("All".into())));
+        }
+    }
+}
+
+#[test]
 fn the_phone_loses_access_to_existing_threads_and_projects_when_sharing_stops() {
     let mut app = fixture();
     crate::computers::demo(&mut app);
@@ -381,6 +423,7 @@ fn t3_client_interop() {
         Ipv4Addr::LOCALHOST
     };
     scenes::open(&mut app, "Retry billing client");
+    scenes::example_answer(&mut app);
     let key = app.selected.clone().unwrap();
     let (answer, mut received) = oneshot::channel();
     let (stop, stopped) = tokio::sync::watch::channel(false);
@@ -397,6 +440,27 @@ fn t3_client_interop() {
         prompt: Prompt::Command,
         answer,
     });
+    let (answer, mut reply) = oneshot::channel();
+    c.approvals.push_back(Approval {
+        id: 42,
+        title: "Tests".into(),
+        detail: "Which tests?".into(),
+        prompt: Prompt::Question {
+            secret: false,
+            id: "tests".into(),
+            options: vec![
+                crate::runner::QuestionOption {
+                    label: "All tests".into(),
+                    description: "".into(),
+                },
+                crate::runner::QuestionOption {
+                    label: "Quick tests".into(),
+                    description: "Smoke tests only".into(),
+                },
+            ],
+        },
+        answer,
+    });
     let url = start(&mut app, ip);
     let status = pump(&mut app, move || {
         Command::new("bun")
@@ -408,6 +472,7 @@ fn t3_client_interop() {
     });
     assert!(status.success());
     assert_eq!(received.try_recv(), Ok(Reply::Decline));
+    assert_eq!(reply.try_recv(), Ok(Reply::Answer("Quick tests".into())));
     assert!(*stopped.borrow());
     assert!(app
         .work

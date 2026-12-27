@@ -314,6 +314,43 @@ await Effect.runPromise(
       requestId: request.id,
       decision: "decline",
     });
+    const asked = yield* projection(waiting.id);
+    const question = asked.turnItems.at(-1);
+    assert.equal(question.type, "user_input_request");
+    assert.equal(asked.runtimeRequests.length, 1);
+    assert.equal(asked.runtimeRequests[0].kind, "user_input");
+    assert.equal(asked.runtimeRequests[0].id, question.requestId);
+    const [q] = question.questions;
+    assert.equal(q.question, "Which tests?");
+    assert.equal(q.options[1].description, "Smoke tests only");
+    const saved = live.projection.turnItems.find((i) => i.questionAnswer);
+    assert.equal(saved.questions[0].question, "Can you wake the Linux machine for testing?");
+    assert.equal(saved.status, "completed");
+    let selected = q.options[1].label;
+    if (runtime) {
+      const { derivePendingThreadRequests } = yield* Effect.promise(
+        () => import(runtime + "/src/state/threadRequests.ts"),
+      );
+      const { userInputs } = derivePendingThreadRequests(asked);
+      assert.equal(userInputs.length, 1);
+      assert.equal(userInputs[0].questions[0].id, "tests");
+      const { getQuestionAnswerHistory } = yield* Effect.promise(
+        () => import(runtime + "/src/work-log/userInput.ts"),
+      );
+      assert.equal(getQuestionAnswerHistory(saved.questionAnswer, saved.questions).preview, "I’ll wake it");
+      const { resolvePendingUserInputAnswer } = yield* Effect.promise(
+        () => import(runtime + "/src/state/pendingUserInput.ts"),
+      );
+      selected = resolvePendingUserInputAnswer(q, { selectedOptionValues: [selected] });
+      assert.equal(selected, "Quick tests");
+      assert.equal(resolvePendingUserInputAnswer(q, { customAnswer: "Other" }), "Other");
+    }
+    yield* dispatch("runtime-request.respond", "answer", {
+      requestId: question.requestId,
+      answers: { [q.id]: selected },
+    });
+    assert.equal((yield* projection(waiting.id)).runtimeRequests.length, 0);
+    console.log("Question history, choices, custom answers and live response passed");
     yield* client["orchestration.dispatchCommand"]({
       commandId: "stop",
       type: "run.interrupt",

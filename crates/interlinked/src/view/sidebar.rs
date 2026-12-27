@@ -371,11 +371,9 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
             {
                 crate::snooze::wake_label(ms)
             } else if let Some(c) = s.composers.get(key).filter(|c| c.running()) {
-                if c.approvals.is_empty() {
-                    c.status.clone()
-                } else {
-                    "Approval needed".into()
-                }
+                c.approvals
+                    .front()
+                    .map_or_else(|| c.status.clone(), |a| a.prompt.notice().into())
             } else if let Some((native, owner)) = owner {
                 owner.label(native.harness)
             } else {

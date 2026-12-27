@@ -371,6 +371,33 @@ pub const SCENES: &[Scene] = &[
         open(s, "Retry billing client");
         s.toasts.clear();
     }),
+    ("question", |s| {
+        open(s, "Fix flaky webhook");
+        example_answer(s);
+        if let Some(c) = s.selected.as_ref().and_then(|key| s.composers.get_mut(key)) {
+            c.cancel = Some(tokio::sync::watch::channel(false).0);
+            c.approvals.push_back(crate::runner::Approval {
+                id: 1,
+                title: "Test coverage".into(),
+                detail: "Which tests should I run before submitting the fix?".into(),
+                prompt: crate::runner::Prompt::Question {
+                    secret: false,
+                    id: "tests".into(),
+                    options: vec![
+                        crate::runner::QuestionOption {
+                            label: "Webhook tests".into(),
+                            description: "Check signatures and event delivery.".into(),
+                        },
+                        crate::runner::QuestionOption {
+                            label: "Full suite".into(),
+                            description: "Include the integration tests.".into(),
+                        },
+                    ],
+                },
+                answer: tokio::sync::oneshot::channel().0,
+            });
+        }
+    }),
     ("approval", |s| {
         open(s, "Fix flaky webhook");
         if let Some(c) = s.selected.as_ref().and_then(|key| s.composers.get_mut(key)) {
@@ -491,6 +518,29 @@ pub fn open(s: &mut App, needle: &str) {
     };
     s.select(key);
     s.read_selected_now();
+}
+
+pub fn example_answer(s: &mut App) {
+    let Some(open) = s.open.as_mut() else {
+        return;
+    };
+    let Some(transcript) = open.transcript.as_mut() else {
+        return;
+    };
+    open.generation = 0;
+    let transcript = std::sync::Arc::make_mut(transcript);
+    transcript.turns.push(agent_history_lib::Turn {
+        key: "question-example".into(),
+        role: agent_history_lib::Role::User,
+        timestamp_ms: None,
+        model: None,
+        parts: vec![agent_history_lib::Part::Answer {
+            key: "answer-example".into(),
+            question: "Can you wake the Linux machine for testing?".into(),
+            answer: "I’ll wake it".into(),
+        }],
+    });
+    open.blocks = crate::blocks::blocks(transcript);
 }
 
 fn expand_first(

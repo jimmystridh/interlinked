@@ -159,6 +159,9 @@ impl Formattable for ConversationOutput {
 
 fn part_markdown(part: &Part) -> String {
     match part {
+        Part::Answer {
+            question, answer, ..
+        } => format!("> {}\n\n{answer}", question.replace('\n', "\n> ")),
         Part::Text { text, .. } => text.clone(),
         Part::Thinking { text, .. } => format!("> _Thinking:_ {}", text.replace('\n', "\n> ")),
         Part::Notice { text, .. } => format!("_{text}_"),

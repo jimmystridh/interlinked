@@ -2,7 +2,7 @@
 //! its writer lock when the turn ends.
 mod antigravity;
 mod approvals;
-pub use approvals::{Approval, Prompt, Reply};
+pub use approvals::{Approval, Prompt, QuestionOption, Reply};
 
 use crate::models::{Choice, Model, ModelId};
 use crate::workspace::{ContextUsage, Draft, Mode};
@@ -410,11 +410,21 @@ async fn codex(mut req: Request, ui: &Channel) -> Result<()> {
         if !req.new_session {(ui.emit)(Update::Bound(thread.id.clone()));}
         ui.working("Working");
         let mut events = turn.stream()?;
+        let mut questions = tokio::task::JoinSet::<Option<String>>::new();
         loop {
             let event = tokio::select! {
                 _ = ui.stopped() => {
                     let _ = timeout(INTERRUPT_WAIT, turn.interrupt()).await;
                     return Ok(());
+                }
+                Some(reply) = questions.join_next(), if !questions.is_empty() => {
+                    if let Some(text) = reply? {
+                        match timeout(Duration::from_secs(10),turn.steer(text)).await {
+                            Ok(Ok(_)) => ui.working("Answer sent"),
+                            _ => ui.working("Could not confirm answer. Check the conversation."),
+                        }
+                    }
+                    continue;
                 }
                 Some(text)=req.steering.recv()=>{
                     let result=timeout(Duration::from_secs(10),turn.steer(text)).await
@@ -453,6 +463,12 @@ async fn codex(mut req: Request, ui: &Channel) -> Result<()> {
                 }
                 NotificationPayload::ItemCompleted(item) => {
                     if let ThreadItem::AgentMessage(message) = item.item {
+                        if message.delivery.as_ref().and_then(|v|v.as_str())==Some("async") {
+                            if let Some(batch) = message.questions.filter(|q| !q.is_empty()) {
+                                let ui=ui.clone();
+                                questions.spawn(async move {ui.async_questions(message.id,batch).await});
+                            }
+                        }
                         (ui.emit)(Update::Text(message.text));
                     }
                 }
@@ -1238,6 +1254,37 @@ mod tests {
             .unwrap()
             .unwrap_err();
         assert!(error.to_string().contains("different session"));
+    }
+
+    #[tokio::test]
+    async fn async_questions_steer_the_live_turn_and_round_trip_as_answers() {
+        let (dir, req) = fixture(Harness::Codex);
+        fs::write(dir.path().join("questions"), "").unwrap();
+        let (channel, _stop) = Channel::new(|update| {
+            if let Update::Approval(a) = update {
+                let text = match a.prompt.question_id() {
+                    "0" => a.prompt.options()[1].label.clone(),
+                    "1" => "Two \"machines\"".into(),
+                    _ => panic!("unexpected question"),
+                };
+                a.answer.send(Reply::Answer(text)).unwrap();
+            }
+        });
+        timeout(Duration::from_secs(8), codex(req, &channel))
+            .await
+            .unwrap()
+            .unwrap();
+        let requests = calls(&dir);
+        let steer = requests
+            .iter()
+            .find(|r| r["method"] == "turn/steer")
+            .unwrap();
+        assert_eq!(steer["params"]["expectedTurnId"], "turn-1");
+        let text = steer["params"]["input"][0]["text"].as_str().unwrap();
+        let parts = agent_history_lib::question_replies("k", text).unwrap();
+        assert!(
+            matches!(parts.as_slice(), [agent_history_lib::Part::Answer{question,answer,..},agent_history_lib::Part::Answer{answer:other,..}] if question=="Wake it?" && answer=="Yes" && other=="Two \"machines\"")
+        );
     }
 
     #[tokio::test]

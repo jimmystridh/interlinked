@@ -1870,6 +1870,9 @@ pub fn block_text(open: &OpenSession, block: &Block) -> String {
             Part::Text { text, .. } | Part::Thinking { text, .. } | Part::Notice { text, .. } => {
                 text.clone()
             }
+            Part::Answer {
+                question, answer, ..
+            } => format!("{question}\n{answer}"),
             Part::ToolCall(call) => format!("{} {}", call.name, call.target),
         }
     };
@@ -1879,7 +1882,7 @@ pub fn block_text(open: &OpenSession, block: &Block) -> String {
             .iter()
             .map(part_text)
             .collect::<Vec<_>>()
-            .join("\n"),
+            .join("\n\n"),
         BlockKind::Steps(indices) => indices
             .iter()
             .filter_map(|i| turn.parts.get(*i))

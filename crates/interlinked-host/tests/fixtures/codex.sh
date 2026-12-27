@@ -28,6 +28,10 @@ while IFS= read -r line; do
       *'"method":"turn/start"'*)
         printf '{"id":"%s","result":{"turn":{"id":"turn-1","status":"inProgress","items":[]}}}\n' "$id"
         echo '{"method":"item/agentMessage/delta","params":{"threadId":"session-1","turnId":"turn-1","itemId":"hello","delta":"Hi"}}'
+        if [ -f questions ]; then
+            echo '{"method":"item/completed","params":{"threadId":"session-1","turnId":"turn-1","completedAtMs":1,"item":{"id":"ask","type":"agentMessage","delivery":"async","text":"Wake it?","questions":[{"title":"Wake it?","options":["No","Yes"]},{"title":"How many?"}]}}}'
+            continue
+        fi
         if [ -f steer ]; then continue; fi
         echo '{"id":"check","method":"item/commandExecution/requestApproval","params":{"threadId":"session-1","turnId":"turn-1","itemId":"command-1","command":"example"}}' ;;
       *'"id":"check"'*)

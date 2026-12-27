@@ -28,6 +28,13 @@ pub fn render_html(title: &str, cwd: &str, transcript: &Transcript) -> String {
         let mut content = String::new();
         for part in &turn.parts {
             match part {
+                Part::Answer {
+                    question, answer, ..
+                } => content.push_str(&format!(
+                    "<blockquote>{}</blockquote><p>{}</p>",
+                    esc(question),
+                    esc(answer)
+                )),
                 Part::Text { text, .. } => content.push_str(&md_to_html(text)),
                 Part::Thinking { text, .. } => content.push_str(&format!(
                     "<details><summary>Thinking</summary>{}</details>",

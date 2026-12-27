@@ -179,6 +179,30 @@ fn remote_tools_keep_their_order_and_status_without_shipping_private_details() {
 }
 
 #[test]
+fn remote_replies_survive_structured_and_legacy_history() {
+    use agent_history_lib::{Part, Role, Turn};
+    let raw = r#"<send_user_message_question_reply>[{"question":"Which tests?","answer":"All"}]</send_user_message_question_reply>"#;
+    let turn = Turn {
+        key: "u".into(),
+        role: Role::User,
+        model: None,
+        timestamp_ms: None,
+        parts: agent_history_lib::question_replies("u", raw).unwrap(),
+    };
+    let summary = protocol::Message::from_turn(&turn, true).unwrap();
+    let bytes = protocol::encode(&summary).unwrap();
+    let decoded: protocol::Message = serde_json::from_slice(&bytes).unwrap();
+    let mut legacy = protocol::Message::from_turn(&turn, false).unwrap();
+    assert_eq!(legacy.body, "Which tests?\nAll");
+    legacy.body = raw.into();
+    for message in [decoded, legacy] {
+        assert!(
+            matches!(message.into_turn().parts.as_slice(), [Part::Answer{question,answer,..}] if question=="Which tests?" && answer=="All")
+        );
+    }
+}
+
+#[test]
 fn reads_the_selected_native_session_and_rejects_a_moved_or_missing_target() {
     let temp = tempfile::tempdir().unwrap();
     let key = sample(temp.path());

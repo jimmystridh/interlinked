@@ -435,9 +435,10 @@ pub fn merge_all<'a>(
         turn.key = format!("{badge}/{}", turn.key);
         for part in &mut turn.parts {
             let id = match part {
-                Part::Text { key, .. } | Part::Thinking { key, .. } | Part::Notice { key, .. } => {
-                    key
-                }
+                Part::Answer { key, .. }
+                | Part::Text { key, .. }
+                | Part::Thinking { key, .. }
+                | Part::Notice { key, .. } => key,
                 Part::ToolCall(call) => &mut call.key,
             };
             *id = format!("{badge}/{id}");

@@ -50,6 +50,9 @@ fn blocks(transcript: &Transcript) -> Vec<Block> {
                 model: turn.model.clone(),
             };
             match part {
+                Part::Answer {
+                    question, answer, ..
+                } => out.push(block(kind, format!("{question}\n{answer}"))),
                 Part::Text { text, .. } => out.push(block(kind, text.clone())),
                 Part::Thinking { text, .. } => out.push(block(kind, format!("💭 {text}"))),
                 Part::Notice { text, .. } => out.push(block(kind, format!("· {text}"))),

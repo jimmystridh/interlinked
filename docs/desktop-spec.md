@@ -154,8 +154,11 @@ requests and active turns. Stop interrupts the selected turn. The app refuses
 to archive, move or rename a Session during a turn. In-app approvals ask for
 one decision per request. In Supervised mode Codex routes approvals to a human reviewer. The
 SDK cancels withdrawn requests. Each pending prompt has its own reply channel
-and key so late clicks cannot answer a different prompt. Questions are
-answered by ID, and MCP requests support URL confirmation and JSON forms.
+and key so late clicks cannot answer a different prompt. For Codex questions,
+choose an option or type an answer on the Mac or the paired phone. Private
+questions stay on the Mac. A question can pause the turn or leave it running.
+While it runs, answers go to the same turn. Saved replies show the question
+and answer together. MCP requests support URL confirmation and JSON forms.
 Closing a request without answering grants nothing.
 
 ### MCP servers
