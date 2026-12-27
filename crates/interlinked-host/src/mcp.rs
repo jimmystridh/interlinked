@@ -12,6 +12,113 @@ use toml_edit::{Array, InlineTable};
 
 pub const SECTION: &str = "mcp";
 
+pub fn auth_args(
+    h: Harness,
+    name: &str,
+    managed: Option<&Server>,
+    logout: bool,
+) -> Result<Vec<String>> {
+    ensure!(
+        matches!(h, Harness::Codex | Harness::Claude)
+            && !name.starts_with('-')
+            && !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':' | '.')),
+        "Invalid MCP name"
+    );
+    let mut args = Vec::new();
+    if let Some(server) = managed {
+        server.validate()?;
+        ensure!(
+            server.name == name && server.harness.is_none_or(|v| v == h),
+            "Select the configured server"
+        );
+        let Transport::Http { url, bearer: None } = &server.transport else {
+            anyhow::bail!("OAuth requires an HTTP server without a bearer token")
+        };
+        let address = url::Url::parse(url)?;
+        ensure!(
+            address.scheme() == "https"
+                || matches!(
+                    address.host_str(),
+                    Some("localhost" | "127.0.0.1" | "[::1]")
+                ),
+            "Use HTTPS to sign in"
+        );
+        ensure!(
+            address.query().is_none() && !url.chars().any(|c| c.is_control()),
+            "Remove URL parameters before signing in"
+        );
+        if h == Harness::Claude {
+            // Claude's non-interactive mcp login ignores --mcp-config. Open its
+            // interactive authentication picker with only the requested server.
+            let config = serde_json::json!({"mcpServers":{(name):{"type":"http","url":url}}});
+            return Ok(vec![
+                format!("--mcp-config={config}"),
+                "--strict-mcp-config".into(),
+                "/mcp".into(),
+            ]);
+        }
+        args.extend(["-c".into(), server.codex()]);
+    }
+    args.extend([
+        "mcp".into(),
+        if logout { "logout" } else { "login" }.into(),
+        name.to_owned(),
+    ]);
+    Ok(args)
+}
+
+pub fn project_change(
+    settings: &Settings,
+    cwd: &str,
+    before: Option<Server>,
+    after: Option<Server>,
+) -> Result<()> {
+    let selected = after
+        .as_ref()
+        .or(before.as_ref())
+        .context("Select a server")?;
+    ensure!(
+        std::path::Path::new(cwd).is_absolute() && std::path::Path::new(cwd).is_dir(),
+        "Missing project"
+    );
+    for server in before.iter().chain(after.iter()) {
+        server.validate()?;
+        ensure!(
+            server.name == selected.name
+                && server.folder.as_deref() == Some(cwd)
+                && server.harness == selected.harness,
+            "Server scope changed"
+        );
+    }
+    let old = read(settings)?;
+    let mut list = old.clone();
+    let index = list.iter().position(|s| {
+        s.harness == selected.harness && s.folder == selected.folder && s.name == selected.name
+    });
+    ensure!(
+        index.map(|i| &list[i]) == before.as_ref(),
+        "Server changed. Refresh first."
+    );
+    if let Some(i) = index {
+        list.remove(i);
+    }
+    if let Some(server) = after {
+        list.push(server);
+    }
+    let mut changed = false;
+    settings.update_section(SECTION, |section| {
+        if section.get("servers").cloned().unwrap_or(json!([])) == json!(old) {
+            section.insert("servers".into(), json!(list));
+            changed = true;
+        }
+    })?;
+    ensure!(changed, "Concurrent change. Refresh first.");
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Server {
     pub name: String,
@@ -200,4 +307,32 @@ pub fn enabled(settings: &Settings, harness: Harness, cwd: &str) -> Result<Vec<S
         }
     }
     Ok(matched.into_values().filter_map(|(_, s)| s).collect())
+}
+
+#[test]
+fn remote_changes_are_scoped_and_reject_stale_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = Settings::at(dir.path().join("settings.json"));
+    let cwd = dir.path().to_str().unwrap();
+    let mut server = Server {
+        name: "demo".into(),
+        folder: None,
+        harness: None,
+        enabled: false,
+        transport: Transport::Http {
+            url: "https://example.test/".into(),
+            bearer: None,
+        },
+    };
+    assert!(project_change(&settings, cwd, None, Some(server.clone())).is_err());
+    server.folder = Some(cwd.into());
+    project_change(&settings, cwd, None, Some(server.clone())).unwrap();
+    assert!(project_change(&settings, cwd, None, Some(server.clone())).is_err());
+    let old = server.clone();
+    server.enabled = true;
+    project_change(&settings, cwd, Some(old.clone()), Some(server.clone())).unwrap();
+    assert!(project_change(&settings, cwd, Some(old), None).is_err());
+    assert_eq!(enabled(&settings, Harness::Codex, cwd).unwrap().len(), 1);
+    project_change(&settings, cwd, Some(server), None).unwrap();
+    assert!(read(&settings).unwrap().is_empty());
 }

@@ -1,12 +1,15 @@
-use std::path::PathBuf;
-
-use agent_history_lib::{Harness, ResumeCommand};
-use anyhow::{bail, ensure, Context, Result};
+use agent_history_lib::Harness;
+use anyhow::{bail, Context, Result};
+#[cfg(any(test, target_os = "macos"))]
+use interlinked_host::mcp::auth_args;
 use interlinked_host::mcp::catalog::Catalog;
 use interlinked_host::protocol::{Event as Response, Request};
 use uuid::Uuid;
 
-use super::{Server, Transport};
+use super::Server;
+#[cfg(test)]
+use super::Transport;
+#[cfg(target_os = "macos")]
 use crate::providers::{env_home, home};
 use crate::state::App;
 use crate::workers::Message;
@@ -15,6 +18,7 @@ use crate::workers::Message;
 pub enum Page {
     #[default]
     Managed,
+    Computer,
     Discovered,
     Skills,
 }
@@ -40,64 +44,6 @@ impl Event {
         }
         true
     }
-}
-
-fn auth_args(
-    h: Harness,
-    name: &str,
-    managed: Option<&Server>,
-    logout: bool,
-) -> Result<Vec<String>> {
-    ensure!(
-        matches!(h, Harness::Codex | Harness::Claude)
-            && !name.starts_with('-')
-            && !name.is_empty()
-            && name
-                .chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':' | '.')),
-        "Invalid MCP name"
-    );
-    let mut args = Vec::new();
-    if let Some(server) = managed {
-        server.validate()?;
-        ensure!(
-            server.name == name && server.harness.is_none_or(|v| v == h),
-            "Select the configured server"
-        );
-        let Transport::Http { url, bearer: None } = &server.transport else {
-            bail!("OAuth requires an HTTP server without a bearer token")
-        };
-        let address = url::Url::parse(url)?;
-        ensure!(
-            address.scheme() == "https"
-                || matches!(
-                    address.host_str(),
-                    Some("localhost" | "127.0.0.1" | "[::1]")
-                ),
-            "Use HTTPS to sign in"
-        );
-        ensure!(
-            address.query().is_none() && !url.chars().any(|c| c.is_control()),
-            "Remove URL parameters before signing in"
-        );
-        if h == Harness::Claude {
-            // Claude's non-interactive mcp login ignores --mcp-config. Open its
-            // interactive authentication picker with only the requested server.
-            let config = serde_json::json!({"mcpServers":{(name):{"type":"http","url":url}}});
-            return Ok(vec![
-                format!("--mcp-config={config}"),
-                "--strict-mcp-config".into(),
-                "/mcp".into(),
-            ]);
-        }
-        args.extend(["-c".into(), server.codex()]);
-    }
-    args.extend([
-        "mcp".into(),
-        if logout { "logout" } else { "login" }.into(),
-        name.to_owned(),
-    ]);
-    Ok(args)
 }
 
 impl App {
@@ -126,6 +72,7 @@ impl App {
         let Some(m) = self.mcp_mut() else { return };
         m.page = page;
         m.confirm = None;
+        m.catalog = None;
         if page == Page::Managed {
             return;
         }
@@ -164,43 +111,105 @@ impl App {
         });
     }
 
-    pub fn mcp_auth(&mut self, h: Harness, name: String, managed: Option<Server>, logout: bool) {
+    pub fn update_computer_mcp(&mut self, before: Option<Server>, after: Option<Server>) {
+        let Some(open) = &self.open else { return };
+        let route = self.session_route(&open.key);
+        self.mcp_work(move || {
+            let route = route?.context("Select a remote session")?;
+            let request = Request::ManageMcp {
+                cwd: route.cwd.clone(),
+                before: before.map(Box::new),
+                after: after.map(|mut server| {
+                    server.folder = Some(route.cwd);
+                    Box::new(server)
+                }),
+            };
+            let Response::ProjectTools(catalog) =
+                crate::computers::ssh::fetch(&route.host.destination, request)?
+            else {
+                bail!("Update interlinked-host")
+            };
+            Ok(Some(catalog))
+        });
+    }
+
+    pub fn mcp_auth(&mut self, h: Harness, name: String, managed: Option<Server>, remote: bool) {
         if self.demo.is_some() {
             return;
         }
-        let terminal = self.terminal();
+        #[cfg(target_os = "macos")]
+        if let Err(e) = self.start_mcp_auth(h, name, managed, remote) {
+            self.toast("Could not sign in", Some(e.to_string()), true);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (h, name, managed, remote);
+    }
+    #[cfg(target_os = "macos")]
+    fn start_mcp_auth(
+        &mut self,
+        h: Harness,
+        name: String,
+        managed: Option<Server>,
+        remote: bool,
+    ) -> Result<()> {
+        use crate::computers::ssh;
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        use portable_pty::CommandBuilder;
+        let open = self.open.as_ref().context("Select a session to sign in")?;
+        if remote {
+            let route = self
+                .session_route(&open.key)?
+                .context("Select a remote session")?;
+            ssh::validate(&route.host.destination)?;
+            let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&(
+                &route.cwd,
+                h,
+                name,
+                managed.is_some(),
+            ))?);
+            return self.auth_terminal(route.cwd, move || {
+                let mut cmd = CommandBuilder::new("/usr/bin/ssh");
+                cmd.arg("-tt");
+                for opt in ssh::OPTIONS {
+                    cmd.arg(*opt);
+                }
+                cmd.arg("--");
+                cmd.arg(route.host.destination);
+                cmd.arg(format!("interlinked-host --mcp-login {payload}"));
+                Ok(cmd)
+            });
+        }
+        let args = auth_args(h, &name, managed.as_ref(), false)?;
         let dir = home(&self.roots, h);
-        let cwd = if let Some(server) = &managed {
-            server.folder.as_ref().map(PathBuf::from)
-        } else {
-            self.open
-                .as_ref()
-                .and_then(|o| o.meta.path.as_deref())
-                .map(PathBuf::from)
-        };
-        self.mcp_work(move || {
-            let args = auth_args(h, &name, managed.as_ref(), logout)?;
+        let cwd = managed
+            .as_ref()
+            .and_then(|v| v.folder.clone())
+            .or_else(|| {
+                if managed.is_none() {
+                    open.meta.path.clone()
+                } else {
+                    None
+                }
+            })
+            .or_else(|| dirs::home_dir().map(|p| p.to_string_lossy().into_owned()))
+            .context("Missing project")?;
+        anyhow::ensure!(
+            std::path::Path::new(&cwd).is_absolute() && std::path::Path::new(&cwd).is_dir(),
+            "Missing project folder"
+        );
+        self.auth_terminal(cwd.clone(), move || {
             let (binary, path) = crate::runner::executable(h)?;
-            let mut argv = vec!["/usr/bin/env".to_owned()];
+            let mut cmd = CommandBuilder::new(binary);
             if let Some((var, path)) = env_home(h, &dir) {
-                argv.push(format!("{var}={}", path.display()));
+                cmd.env(var, path);
             } else if h == Harness::Claude {
-                argv.extend(["-u".into(), "CLAUDE_CONFIG_DIR".into()]);
+                cmd.env_remove("CLAUDE_CONFIG_DIR");
             }
-            argv.push(format!("PATH={}", path.to_string_lossy()));
-            argv.push(binary.display().to_string());
-            argv.extend(args);
-            let working_directory = cwd.or_else(dirs::home_dir).context("No home directory")?;
-            ensure!(
-                working_directory.is_absolute() && working_directory.is_dir(),
-                "Missing project folder"
-            );
-            terminal.launch(&ResumeCommand {
-                argv,
-                working_directory: Some(working_directory),
-            })?;
-            Ok(None)
-        });
+            cmd.env("PATH", path);
+            cmd.cwd(cwd);
+            cmd.args(args);
+            Ok(cmd)
+        })
     }
 }
 

@@ -426,6 +426,11 @@ pub enum Request {
         cwd: String,
         request: Box<crate::source::Request>,
     },
+    ManageMcp {
+        cwd: String,
+        before: Option<Box<crate::mcp::Server>>,
+        after: Option<Box<crate::mcp::Server>>,
+    },
     ProjectTools {
         cwd: String,
         toggle: Option<(String, bool)>,

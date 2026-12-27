@@ -393,6 +393,18 @@ fn serve() -> Result<()> {
         Request::Source { cwd, request } => send(Event::Source(Box::new(
             interlinked_host::source::execute(&history, &cwd, *request)?,
         ))),
+        Request::ManageMcp { cwd, before, after } => {
+            let settings = Settings::discover();
+            interlinked_host::mcp::project_change(
+                &settings,
+                &cwd,
+                before.map(|v| *v),
+                after.map(|v| *v),
+            )?;
+            send(Event::ProjectTools(Box::new(
+                interlinked_host::mcp::catalog::Catalog::load(&roots, &settings, Some(&cwd), None)?,
+            )))
+        }
         Request::ProjectTools { cwd, toggle } => send(Event::ProjectTools(Box::new(
             interlinked_host::mcp::catalog::Catalog::load(
                 &roots,
@@ -457,6 +469,35 @@ fn main() -> Result<()> {
     }
     let mut args = std::env::args().skip(1);
     let command = args.next();
+    if command.as_deref() == Some("--mcp-login") {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        let raw = URL_SAFE_NO_PAD.decode(args.next().context("Missing login request")?)?;
+        let (cwd, harness, name, managed): (String, agent_history_lib::Harness, String, bool) =
+            serde_json::from_slice(&raw)?;
+        ensure!(
+            Path::new(&cwd).is_absolute() && Path::new(&cwd).is_dir(),
+            "Invalid project"
+        );
+        let server = if managed {
+            Some(
+                interlinked_host::mcp::enabled(&Settings::discover(), harness, &cwd)?
+                    .into_iter()
+                    .find(|s| s.name == name)
+                    .context("Server unavailable")?,
+            )
+        } else {
+            None
+        };
+        let args = interlinked_host::mcp::auth_args(harness, &name, server.as_ref(), false)?;
+        let (program, path) = interlinked_host::runner::executable(harness)?;
+        let status = std::process::Command::new(program)
+            .args(args)
+            .current_dir(cwd)
+            .env("PATH", path)
+            .status()?;
+        ensure!(status.success(), "Authentication failed");
+        return Ok(());
+    }
     if command.as_deref() == Some("--shell") {
         return shell(&args.next().context("Missing working directory")?);
     }

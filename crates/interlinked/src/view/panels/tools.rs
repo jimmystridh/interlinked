@@ -6,6 +6,7 @@ pub(super) fn tabs(k: &'static Kit, m: &Manager) -> El {
     for (page, label) in [
         (Page::Managed, "Managed"),
         (Page::Discovered, "From CLIs"),
+        (Page::Computer, "Remote"),
         (Page::Skills, "Project skills"),
     ] {
         bar = bar.child(
@@ -58,6 +59,60 @@ pub(super) fn catalog(s: &App, k: &'static Kit, m: &Manager, mut body: El) -> El
     let Some(catalog) = &m.catalog else {
         return body;
     };
+    if m.page == Page::Computer {
+        if !remote {
+            return body.child(note(k, "Open a session on another computer first."));
+        }
+        body=body.child(note(k,"Copy a Mac server to this folder, then enable it there. Commands run on that computer. Environment names refer to its own variables."));
+        for server in &catalog.managed {
+            let mut updated = server.clone();
+            updated.enabled = !updated.enabled;
+            let old = server.clone();
+            let remove = old.clone();
+            let mut controls = line().child(action(
+                k,
+                if server.enabled { "Disable" } else { "Enable" },
+                move |s| s.update_computer_mcp(Some(old.clone()), Some(updated.clone())),
+            ));
+            if server.enabled && matches!(server.transport, Transport::Http { bearer: None, .. }) {
+                for (h, label) in [
+                    (Harness::Codex, "Codex sign-in"),
+                    (Harness::Claude, "Claude /mcp"),
+                ] {
+                    if server.harness.is_some_and(|v| v != h) {
+                        continue;
+                    }
+                    let copy = server.clone();
+                    controls = controls.child(action(k, label, move |s| {
+                        s.mcp_auth(h, copy.name.clone(), Some(copy.clone()), true)
+                    }));
+                }
+            }
+            controls = controls.child(action(k, "Remove", move |s| {
+                s.update_computer_mcp(Some(remove.clone()), None)
+            }));
+            body = body.child(card(k).child(title(k, &server.name)).child(controls));
+        }
+        for server in m.servers.iter().filter(|v| {
+            v.folder.is_none()
+                && !catalog
+                    .managed
+                    .iter()
+                    .any(|r| r.name == v.name && r.harness == v.harness)
+        }) {
+            let mut copy = server.clone();
+            copy.enabled = false;
+            body = body.child(
+                line()
+                    .justify_between()
+                    .child(title(k, &server.name))
+                    .child(action(k, "Copy disabled", move |s| {
+                        s.update_computer_mcp(None, Some(copy.clone()))
+                    })),
+            );
+        }
+        return body;
+    }
     if m.page == Page::Skills {
         if path.is_none() {
             return body.child(note(k, "Select a session to manage its project skills."));
@@ -110,11 +165,11 @@ pub(super) fn catalog(s: &App, k: &'static Kit, m: &Manager, mut body: El) -> El
         if let Some(origin) = &server.origin {
             card = card.child(note(k, origin));
         }
-        if server.oauth && !remote {
+        if server.oauth {
             let name = server.name.clone();
             let h = server.harness;
             card = card.child(action(k, "Sign in", move |s| {
-                s.mcp_auth(h, name.clone(), None, false)
+                s.mcp_auth(h, name.clone(), None, remote)
             }));
         }
         body = body.child(card);

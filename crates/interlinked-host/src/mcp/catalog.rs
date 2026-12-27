@@ -22,6 +22,8 @@ pub struct Found {
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Catalog {
     pub servers: Vec<Found>,
+    #[serde(default)]
+    pub managed: Vec<super::Server>,
     pub skills: BTreeMap<String, Vec<PathBuf>>,
     pub hidden: BTreeSet<String>,
     pub errors: Vec<PathBuf>,
@@ -71,6 +73,10 @@ impl Catalog {
         );
         let mut catalog = Self::discover(roots, dirs::home_dir().as_deref(), dir);
         if let Some(cwd) = cwd {
+            catalog.managed = super::read(settings)?
+                .into_iter()
+                .filter(|s| s.folder.as_deref() == Some(cwd))
+                .collect();
             catalog.hidden = hidden(settings, cwd);
             if let Some((name, hide)) = toggle {
                 ensure!(

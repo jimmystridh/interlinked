@@ -361,6 +361,27 @@ impl App {
         self.focus_terminal(tx);
     }
 
+    pub fn auth_terminal(
+        &mut self,
+        cwd: String,
+        build: impl FnOnce() -> Result<portable_pty::CommandBuilder> + Send + 'static,
+    ) -> Result<()> {
+        let key = self
+            .open
+            .as_ref()
+            .context("Select a session to sign in")?
+            .key
+            .clone();
+        self.terminals.sequence += 1;
+        let id = self.terminals.sequence;
+        let mut tab = Tab::new(id, key, cwd)?;
+        tab.shell = Some(Shell::spawn(self.workers.waker(), build));
+        self.terminals.tabs.push(tab);
+        self.terminals.visible = Some(id);
+        self.panel = None;
+        Ok(())
+    }
+
     pub fn new_terminal(&mut self) -> Result<()> {
         self.open_terminal(None)
     }
