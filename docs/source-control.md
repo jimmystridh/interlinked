@@ -2,7 +2,7 @@
 
 Click the branch in the footer or right-click a live session and choose **Source control…**. You can also use the command palette or enter `/git`, `/files`, `/worktree` or `/pr` in the composer.
 
-The Mac sends operations to the computer that owns the session. For an SSH session, update `interlinked-host` there and make sure Git is available to the SSH user. Use a trusted repository. Git uses the checkout's configuration, credentials and hooks. These are your own actions, independent of the agent's permissions. No source control commands are exposed to paired phones.
+The Mac sends operations to the computer that owns the session. For an SSH session, update `interlinked-host` there and make sure Git is available to the SSH user. Use a trusted repository. Git uses the checkout's configuration, credentials and hooks. These are your own actions, independent of the agent's permissions. Paired phones require a separate [files and Git grant](#t3-mobile).
 
 ## Review and commit
 
@@ -54,3 +54,25 @@ computer or another client using the Session prevents dispatch. **Activity**
 shows linked PRs and retry errors. **Stop waking** keeps the link. **Unlink**
 removes it. Enable the Mac background service to keep checking after quitting
 while the Mac is awake.
+
+## T3 Mobile
+
+Grant **Allow phone files and Git** under **Settings → T3 Remote**, then
+reconnect the T3 Code app. This grants filesystem read, filesystem write
+and source control write for shared Git checkouts. It works through the Mac
+for SSH computers. Changing a grant restarts the listener and ends mobile shells.
+
+- Use a Session rooted at the Git checkout. Browse tracked and non-ignored
+  files and edit existing UTF-8 files up to 512 KiB. Edits check the file
+  revision. Reload after an external change. Protected paths and symlinks
+  are refused.
+- Review working tree and branch changes, list and switch branches, pull,
+  commit a selection or all changes, push and open a PR. These actions run
+  as the account on the checkout computer, including Git hooks.
+- New worktrees get a managed directory. Moving a thread into one carries
+  context into a fork. The original native Session and checkout remain
+  available. A draft can move before its first turn.
+- Sign in with GitHub CLI on the checkout computer to read PRs, checks,
+  discussion and diffs. The phone supports overall comments and reviews,
+  marking a draft ready, and merging. Use GitHub for inline review threads
+  and reviewer assignment.

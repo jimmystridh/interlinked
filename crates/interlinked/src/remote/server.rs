@@ -25,8 +25,15 @@ const SUBJECT: &str = "urn:t3:params:oauth:token-type:environment-bootstrap";
 const ACCESS: &str = "urn:ietf:params:oauth:token-type:access_token";
 const SCOPES: [&str; 2] = ["orchestration:read", "orchestration:operate"];
 
-fn scopes(terminal: bool) -> Vec<&'static str> {
+fn scopes(terminal: bool, source: bool) -> Vec<&'static str> {
     let mut list = SCOPES.to_vec();
+    if source {
+        list.extend([
+            "source-control:write",
+            "filesystem:read",
+            "filesystem:write",
+        ]);
+    }
     if terminal {
         list.extend(["terminal:read", "terminal:operate"]);
     }
@@ -40,6 +47,8 @@ struct Credentials {
 }
 
 pub(super) struct Host {
+    pub source: bool,
+    pub writes: Mutex<()>,
     pub desktop: Desktop,
     pub shells: super::terminals::Manager,
     pub terminal: bool,
@@ -70,6 +79,8 @@ pub(super) async fn serve(
         .map(|b| (b.digest, b.until))
         .or_else(|| code.as_ref().map(|c| (digest(c), now() + PAIR_SECONDS)));
     let host = Arc::new(Host {
+        source: store.source(),
+        writes: Default::default(),
         terminal: store.grant.as_ref().is_some_and(|g| g.terminal)
             || store.bootstrap.as_ref().is_some_and(|b| b.terminal),
         desktop: desktop.clone(),
@@ -100,6 +111,7 @@ pub(super) async fn serve(
         .route("/api/orchestration/threads/{id}", get(thread))
         .route("/api/orchestration/threads/{id}/bounded", get(thread))
         .route("/api/orchestration/threads/{id}/history", get(history))
+        .route("/api/pull-requests/diff", post(diff))
         .route("/ws", get(upgrade))
         .layer(DefaultBodyLimit::max(16384))
         .route(
@@ -214,6 +226,7 @@ async fn exchange(
     }
     let token = secret();
     let grant = Grant {
+        source: host.source,
         terminal: host.terminal,
         digest: digest(&token),
         expires: now() + ACCESS_SECONDS,
@@ -245,7 +258,7 @@ async fn exchange(
     });
     Json(
         json!({"access_token":token,"issued_token_type":ACCESS,"token_type":"Bearer",
-        "expires_in":ACCESS_SECONDS,"scope":scopes(host.terminal).join(" ")}),
+        "expires_in":ACCESS_SECONDS,"scope":scopes(host.terminal,host.source).join(" ")}),
     )
     .into_response()
 }
@@ -271,7 +284,7 @@ async fn session(State(host): State<Arc<Host>>, headers: HeaderMap) -> Json<Valu
     Json(match auth.authorize(&headers) {
         Some(grant) => {
             json!({"authenticated":true,"auth":wire::auth(),"sessionMethod":"bearer-access-token",
-            "sessionId":grant.session.to_string(),"scopes":scopes(host.terminal),"expiresAt":wire::date(grant.expires*1000)})
+            "sessionId":grant.session.to_string(),"scopes":scopes(host.terminal,host.source),"expiresAt":wire::date(grant.expires*1000)})
         }
         None => json!({"authenticated":false,"auth":wire::auth()}),
     })
@@ -332,6 +345,23 @@ async fn upgrade(
         .on_upgrade(move |socket| protocol::socket(host, socket))
 }
 
+async fn diff(
+    State(host): State<Arc<Host>>,
+    headers: HeaderMap,
+    Json(input): Json<Value>,
+) -> Response {
+    if !host.source || host.credentials.lock().await.authorize(&headers).is_none() {
+        return denied();
+    }
+    match super::source::command(&host, "pullRequests.diff", &input).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"_tag":"PullRequestOperationError","message":e.to_string()})),
+        )
+            .into_response(),
+    }
+}
 async fn shell(State(host): State<Arc<Host>>, headers: HeaderMap) -> Response {
     if host.credentials.lock().await.authorize(&headers).is_none() {
         return denied();

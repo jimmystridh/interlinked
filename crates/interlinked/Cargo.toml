@@ -20,6 +20,7 @@ ureq = { version = "2.12", default-features = false, features = ["tls"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "form", "query", "tokio", "ws"] }
 portable-pty = "0.9"
 qrcode = { version = "0.14", default-features = false }
+futures-util = { version = "0.3", features = ["sink"] }
 sha2 = "0.10"
 which = "8"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros","process","io-util"] }
@@ -49,7 +50,6 @@ agent-history-lib = { path = "../agent-history-lib", features = ["semantic"] }
 ghostty-vt = { version = "=0.9.0", default-features = false }
 
 
-futures-util = { version = "0.3", features = ["sink"] }
 tokio-tungstenite = "0.29"
 
 [dependencies.similar]

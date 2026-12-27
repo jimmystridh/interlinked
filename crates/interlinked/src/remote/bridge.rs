@@ -55,6 +55,8 @@ fn computer_group(app: &App, entry: &Entry) -> Option<ComputerGroup> {
 }
 
 pub(super) struct Row {
+    pub root: Option<String>,
+    pub branch: Option<String>,
     pub id: String,
     pub parent: Option<String>,
     pub queue: VecDeque<Draft>,
@@ -81,7 +83,7 @@ pub(super) struct Pending {
     pub prompt: Prompt,
 }
 
-fn thread_id(app: &App, key: &SessionKey) -> String {
+pub(super) fn thread_id(app: &App, key: &SessionKey) -> String {
     app.work
         .records
         .get(&key.row_key())
@@ -167,6 +169,8 @@ pub(super) fn row(app: &App, entry: &Entry) -> Row {
         .map(|p| p.started_ms);
     let id = thread_id(app, &key);
     Row {
+        root: record.and_then(|r| r.phone_root.clone()),
+        branch: record.and_then(|r| r.phone_branch.clone()),
         parent: record
             .and_then(|r| r.relation.as_ref())
             .filter(|r| r.kind == crate::workspace::Kind::Delegate)
@@ -247,6 +251,7 @@ pub(super) enum Read {
     Item(String),
     Diff { from: usize, to: usize },
     Family,
+    Seed,
 }
 
 impl Desktop {
@@ -607,6 +612,11 @@ impl Desktop {
                 Read::Diff { from, to } => {
                     super::review::diff(&info, &transcript, from, to, detail)
                 }
+                Read::Seed => Ok(Value::String(handoff::excerpt(
+                    &info.entry.key(),
+                    &transcript,
+                    None,
+                ))),
                 Read::Family => Ok(wire::family(&info, &transcript, &related)),
             }
         })
@@ -615,6 +625,35 @@ impl Desktop {
 
     pub async fn command(&self, command: Value, launch: bool) -> Result<String> {
         let hash = digest(&command.to_string());
+        let mut command = command;
+        if launch && command["workspaceStrategy"]["type"] == "worktree" {
+            let token = field(&command, "commandId")?.to_owned();
+            let previous = self
+                .request(move |app| {
+                    ensure!(
+                        app.remote.source && app.scope == SessionScope::Live,
+                        "Enable phone files and Git first"
+                    );
+                    Ok(app
+                        .remote
+                        .commands
+                        .0
+                        .iter()
+                        .find(|(k, _, _)| k == &token)
+                        .cloned())
+                })
+                .await?;
+            if let Some((_, old, id)) = previous {
+                ensure!(hash == old, "Command ID already used");
+                return Ok(id);
+            }
+            super::source::launch(self, &mut command).await?;
+        }
+        if command["type"] == "thread.metadata.update" && command["worktreePath"].is_string() {
+            let id = field(&command, "threadId")?.to_owned();
+            let seed = self.project(id, Read::Seed).await?;
+            command["_context"] = seed;
+        }
         if !launch
             && matches!(
                 command["type"].as_str(),
@@ -827,10 +866,9 @@ fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
         "Thread already exists or workspace unavailable"
     );
     ensure!(
-        cmd["worktreePath"].is_null()
-            && cmd["workspaceStrategy"]["type"]
-                .as_str()
-                .is_none_or(|s| s == "root")
+        cmd["workspaceStrategy"]["type"]
+            .as_str()
+            .is_none_or(|s| matches!(s, "root" | "existing_worktree"))
             && cmd["reuseExistingThread"] != true,
         "Select an existing project folder"
     );
@@ -847,6 +885,19 @@ fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
         .find(|path| wire::project_id(path) == project)
         .context("Unknown project")?
         .clone();
+    let target = cmd["worktreePath"]
+        .as_str()
+        .or_else(|| cmd["workspaceStrategy"]["worktreePath"].as_str());
+    let root = target.map(|_| cwd.clone());
+    let cwd = if let Some(target) = target {
+        ensure!(
+            app.remote.source && app.remote.checkouts.get(target) == Some(&cwd),
+            "Choose a worktree created in this connection"
+        );
+        target.to_owned()
+    } else {
+        cwd
+    };
     let model = choice(app, &cmd["modelSelection"], None)?;
     if let Some((name, _)) = crate::computers::split(&cwd) {
         ensure!(
@@ -872,6 +923,11 @@ fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
         }),
         choice: Some(model),
         remote_id: Some(id.to_owned()),
+        phone_root: root,
+        phone_branch: cmd["branch"]
+            .as_str()
+            .or_else(|| cmd["workspaceStrategy"]["branch"].as_str())
+            .map(str::to_owned),
         ..Default::default()
     };
     app.catalog.insert_local(record.entry().unwrap());
@@ -1096,6 +1152,8 @@ pub(super) fn execute(app: &mut App, cmd: &Value, launch: bool, hash: [u8; 32]) 
             }
         }
         "thread.create" => {}
+        "thread.metadata.update" => super::source::metadata(app, &key, cmd, &id)?,
+
         "run.interrupt" | "thread.stop" => {
             ensure!(
                 app.running(&key) && (kind == "thread.stop" || cmd["runId"] == run_id(app, &key)),

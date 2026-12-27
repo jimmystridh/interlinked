@@ -13,6 +13,7 @@ fn fixture() -> App {
 }
 
 fn start(app: &mut App, ip: Ipv4Addr) -> String {
+    let source = app.remote.source;
     let run = Uuid::new_v4();
     let desktop = Desktop {
         out: app.workers.outbox(),
@@ -20,11 +21,21 @@ fn start(app: &mut App, ip: Ipv4Addr) -> String {
     };
     let (tx, rx) = oneshot::channel();
     app.remote = Remote {
+        source,
         run: Some(run),
         _stop: Some(tx),
         ..Default::default()
     };
-    let store = Store::load(&app.roots.data_dir).unwrap();
+    let mut store = Store::load(&app.roots.data_dir).unwrap();
+    let code = secret();
+    if source {
+        store.bootstrap = Some(direct::Pairing {
+            terminal: false,
+            source: true,
+            digest: digest(&code),
+            until: Utc::now().timestamp() + 120,
+        });
+    }
     let addr = SocketAddr::from((ip, 0));
     std::thread::spawn(move || {
         tokio::runtime::Builder::new_current_thread()
@@ -37,6 +48,9 @@ fn start(app: &mut App, ip: Ipv4Addr) -> String {
     let started = Instant::now();
     loop {
         app.drain();
+        if let Some(addr) = app.remote.address.filter(|_| source) {
+            return format!("http://{addr}/#token={code}");
+        }
         if let Some(url) = app.remote.pairing_url.take() {
             return url;
         }
@@ -422,6 +436,52 @@ fn t3_client_interop() {
     } else {
         Ipv4Addr::LOCALHOST
     };
+    let project = app.roots.data_dir.join("phone repo");
+    std::fs::create_dir_all(&project).unwrap();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .current_dir(&project)
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success())
+    };
+    git(&["init", "--initial-branch=main"]);
+    let mock = which::which("gh").is_ok_and(|bin| {
+        bin == std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mobile-bin/gh")
+    });
+    if mock {
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/mobile-fixture.git",
+        ]);
+    }
+
+    for (name, value) in [
+        ("user.email", "mobile@example.invalid"),
+        ("user.name", "Example"),
+        ("commit.gpgsign", "false"),
+        ("core.hooksPath", "disabled-hooks"),
+        ("core.autocrlf", "false"),
+    ] {
+        git(&["config", name, value]);
+    }
+    std::fs::write(project.join("example.txt"), "one 🪴\n").unwrap();
+    git(&["add", "example.txt"]);
+    git(&["commit", "-m", "fixture"]);
+    let cwd = project.to_str().unwrap().to_owned();
+    app.create_local(
+        cwd.clone(),
+        crate::models::Choice::default_for(agent_history_lib::Harness::Codex),
+        None,
+        None,
+        None,
+        String::new(),
+    );
+    let phone = app.selected.clone().unwrap();
     scenes::open(&mut app, "Retry billing client");
     scenes::example_answer(&mut app);
     let key = app.selected.clone().unwrap();
@@ -461,16 +521,35 @@ fn t3_client_interop() {
         },
         answer,
     });
+    app.remote.source = true;
     let url = start(&mut app, ip);
     let status = pump(&mut app, move || {
         Command::new("bun")
             .args(["-e", include_str!("../../tests/t3-client.ts")])
+            .env("T3_TEST_PROJECT", cwd)
+            .env("T3_MOCK_GITHUB", if mock { "yes" } else { "no" })
             .env("PAIR_URL", url)
             .current_dir(path)
             .status()
             .unwrap()
     });
     assert!(status.success());
+    if mock {
+        let log = std::fs::read_to_string(project.join(".git/fixture-reviews")).unwrap();
+        assert!(log.contains("event=APPROVE") && log.contains("commit_id="));
+    }
+    assert_ne!(
+        app.work.records[&phone.row_key()]
+            .start
+            .as_ref()
+            .unwrap()
+            .cwd,
+        project.to_str().unwrap()
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.join("example.txt")).unwrap(),
+        "two 🪴\n"
+    );
     assert_eq!(received.try_recv(), Ok(Reply::Decline));
     assert_eq!(reply.try_recv(), Ok(Reply::Answer("Quick tests".into())));
     assert!(*stopped.borrow());

@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+[ "$(git remote get-url origin)" = "https://github.com/example/mobile-fixture.git" ] || exit 1
+head=$(git rev-parse HEAD)
+case "$1 $2" in
+  'api --hostname')
+    if [ "$4" = user ]; then
+      echo '{"login":"reviewer","id":123}'
+    elif [ "$4" = repos/example/mobile-fixture ]; then
+      echo '{"permissions":{"push":true},"allow_merge_commit":true,"allow_squash_merge":true,"allow_rebase_merge":false}'
+    else
+      [ "$5" = POST ] && [ "$6" = repos/example/mobile-fixture/pulls/7/reviews ]
+      printf '%s\n' "$*" >>.git/fixture-reviews
+    fi
+    ;;
+  'pr diff')
+    git diff HEAD~ HEAD
+    ;;
+  'pr list'|'pr view')
+    [ "$2" != list ] || printf '['
+    cat <<EOF
+{"number":7,"title":"Fix the example","url":"https://github.com/example/mobile-fixture/pull/7","author":{"login":"sam"},"state":"OPEN","isDraft":false,"headRefName":"topic","baseRefName":"main","headRefOid":"$head","isCrossRepository":false,"body":"Details","createdAt":"2026-01-01T10:00:00Z","updatedAt":"2026-01-01T10:00:00Z","mergeable":"MERGEABLE","changedFiles":1,"additions":1,"deletions":1,"labels":[],"reviewRequests":[],"statusCheckRollup":[{"name":"build","status":"COMPLETED","conclusion":"FAILURE"}],"reviews":[],"comments":[{"id":"one","author":{"login":"sam"},"body":"Look here","createdAt":"2026-01-01T10:00:00Z"}],"commits":[]}
+EOF
+    if [ "$2" = list ]; then printf ']'; fi
+    ;;
+  *) exit 2 ;;
+esac

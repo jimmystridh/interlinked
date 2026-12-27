@@ -404,6 +404,10 @@ the host-resolved Session directory and remain open across socket reconnects.
 Restarting the service, revoking the grant or losing the underlying SSH
 connection closes those shells.
 
+Phone file and source control access has a separate grant. It is off by
+default. The server checks the current shared project on every request.
+See [T3 Mobile](source-control.md#t3-mobile) for the available operations.
+
 ### Snooze and archive
 
 The clock button, Z or the Session menu offers snooze presets. Wake deadlines
@@ -435,10 +439,6 @@ and MCP Apps open on request in a separate sandboxed WebKit window.
 The [interactive preview](interactive-tools.md) can render saved tool data
 but cannot call tools or access the network.
 
-## Mac integrations
-
-Activity contains the opt-in notification switch, Voice and Jira Cloud.
-Alerts identify the session and event. Dictation is an explicit action,
 ## Session browser
 
 A Session can have isolated WebKit windows. The palette and `/browser` open
@@ -453,6 +453,10 @@ turn uses reverse SSH forwarding. Tools can inspect, navigate, type, click,
 scroll and capture the viewport. Taking control or closing the window
 revokes access, including requests from a running turn.
 
+## Mac integrations
+
+Activity contains the opt-in notification switch, Voice and Jira Cloud.
+Alerts identify the session and event. Dictation is an explicit action,
 ends after one minute and inserts into the originating session without
 sending. The microphone stops when the voice panel or window closes.
 The app can also read the latest assistant reply aloud.

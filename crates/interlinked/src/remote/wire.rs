@@ -181,11 +181,11 @@ impl Row {
         let updated = date(self.entry.activity_ms.max(self.started.unwrap_or_default()));
         let path = self.entry.meta.path.as_deref().unwrap_or_default();
         let title = self.entry.title.trim();
-        json!({"id":self.id,"createdBy":"user","creationSource":"server","projectId":project_id(path),
+        json!({"id":self.id,"createdBy":"user","creationSource":"server","projectId":project_id(self.root.as_deref().unwrap_or(path)),
             "group":self.group,
             "title":if title.is_empty() {"Session"} else {title},"providerInstanceId":instance(self.choice.id.harness),
             "modelSelection":selection(&self.choice),"runtimeMode":mode(self.mode),"interactionMode":"default",
-            "branch":null,"worktreePath":null,"activeProviderThreadId":null,"forkedFrom":null,
+            "branch":self.branch,"worktreePath":self.root.as_ref().map(|_|path),"activeProviderThreadId":null,"forkedFrom":null,
             "lineage":{"rootThreadId":self.parent.as_ref().unwrap_or(&self.id),"parentThreadId":self.parent,"relationshipToParent":self.parent.as_ref().map(|_|"subagent")},
             "createdAt":created,"updatedAt":updated,"archivedAt":self.entry.meta.archived.then_some(&updated),"deletedAt":null,"settledAt":null,
             "settledOverride":null,"snoozedUntil":self.snooze.map(date),"lastVisitedAt":self.visited.map(date)})
@@ -258,7 +258,11 @@ pub fn shell(run: Uuid, rows: Vec<Row>) -> Value {
     let mut archived = Vec::new();
     for row in rows {
         let thread = row.shell();
-        let path = row.entry.meta.path.as_deref().unwrap_or_default();
+        let path = row
+            .root
+            .as_deref()
+            .or(row.entry.meta.path.as_deref())
+            .unwrap_or_default();
         projects.entry(path.to_owned()).or_insert_with(|| {
             let title = match (&row.group, crate::computers::split(path)) {
                 (Some(group), Some((_, cwd))) => {

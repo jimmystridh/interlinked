@@ -130,13 +130,31 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 let mut buttons = line();
                 if !card.busy && card.qr.is_none() {
                     let dest = name.clone();
-                    buttons = buttons.child(action(k, "Sessions only", move |s| {
-                        s.request_direct(&dest, false)
-                    }));
-                    let dest = name.clone();
-                    buttons = buttons.child(action(k, "Sessions and terminal", move |s| {
-                        s.request_direct(&dest, true)
-                    }));
+                    item = item.child(
+                        line()
+                            .child(
+                                rune_kit::Switch::new(card.source)
+                                    .label("Files and Git")
+                                    .on_toggle(|s: &mut App| {
+                                        if let Some(card) = s.computers.direct.as_mut() {
+                                            card.source = !card.source
+                                        }
+                                    })
+                                    .build(k),
+                            )
+                            .child(
+                                rune_kit::Switch::new(card.terminal)
+                                    .label("Terminal")
+                                    .on_toggle(|s: &mut App| {
+                                        if let Some(card) = s.computers.direct.as_mut() {
+                                            card.terminal = !card.terminal
+                                        }
+                                    })
+                                    .build(k),
+                            ),
+                    );
+                    buttons =
+                        buttons.child(action(k, "Show QR code", move |s| s.request_direct(&dest)));
                 }
                 buttons = buttons.child(action(k, "Close", |s| s.computers.direct = None));
                 item = item.child(note(k, &card.message));

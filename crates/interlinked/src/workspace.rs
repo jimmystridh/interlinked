@@ -53,6 +53,10 @@ pub struct Record {
     pub goal: Option<crate::goal::Goal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone_root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone_branch: Option<String>,
     #[serde(skip_serializing_if = "VecDeque::is_empty")]
     pub phone_sends: VecDeque<([u8; 32], [u8; 32], String)>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -516,11 +520,11 @@ impl App {
             if let Some(tab) = self.tabs.iter_mut().find(|k| **k == key) {
                 *tab = native.clone();
             }
+            self.browser.rebind(&key, &native);
             r.start = None;
             if let Some(recording) = self.voice.recording.as_mut().filter(|r| r.key == key) {
                 recording.key = native.clone();
             }
-            self.browser.rebind(&key, &native);
             if let Some(choice) = &r.choice {
                 if let Err(e) = self
                     .models

@@ -1,5 +1,6 @@
 //! Repository operations are executed on the computer that owns the checkout.
 pub mod git;
+pub mod mobile;
 pub mod pulls;
 pub mod review;
 pub mod trees;
@@ -14,6 +15,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Request {
+    Mobile(mobile::Call),
     Git(git::Request),
     Review(review::Request),
     Pulls(String, pulls::Request),
@@ -22,6 +24,7 @@ pub enum Request {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Response {
+    Mobile(serde_json::Value),
     Git(git::Response),
     Review(review::Response),
     Pulls(pulls::Response),
@@ -35,6 +38,13 @@ pub fn execute(
 ) -> Result<Response> {
     let repo = Repo::open(Path::new(cwd))?;
     Ok(match request {
+        Request::Mobile(call) => {
+            ensure!(
+                Path::new(cwd).canonicalize()? == repo.root.canonicalize()?,
+                "Use a session at the Git checkout root"
+            );
+            Response::Mobile(mobile::execute(&repo, history, call)?)
+        }
         Request::Git(r) => Response::Git(git::execute(&repo, r)?),
         Request::Review(r) => Response::Review(review::execute(&repo, r)?),
         Request::Pulls(name, r) => Response::Pulls(pulls::execute(&repo, &name, r)?),

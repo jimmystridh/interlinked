@@ -160,6 +160,7 @@ impl Window {
 
     fn accept(&mut self, response: Response, request: Request) -> Option<Request> {
         match response {
+            Response::Mobile(_) => unreachable!(),
             Response::Git(reply) => {
                 if self.value(Field::Base).is_empty() {
                     self.set(Field::Base, &reply.status.base);

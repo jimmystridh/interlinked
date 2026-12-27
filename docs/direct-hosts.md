@@ -22,9 +22,15 @@ For manual use, run `interlinked --serve` in a terminal and keep it open. Only o
 
 ## Pair an iPhone
 
-1. On the Mac, open **Settings → Computers**. Under the connected host, click **Pair phone directly…**. Choose **Sessions only** or **Sessions and terminal**. A paired phone can send prompts, approve actions and read live and archived sessions. Terminal access also permits unrestricted shell commands as the host user.
+1. On the Mac, open **Settings → Computers**. Under the connected host, click **Pair phone directly…**. Choose **Files and Git** or **Terminal** as needed, then **Show QR code**. Both switches start off for Session access alone. A paired phone can send prompts, approve actions and read live and archived sessions. Terminal access also permits unrestricted shell commands as the host user.
 2. In T3 Code on the phone, choose **Add environment → Scan QR code**. Scan within five minutes. Repeat for the next computer.
 3. Pick the new environment in T3 Code. Turn off **Share with T3** for that host on your Mac to remove duplicate listings from the Mac environment. This leaves the direct pairing intact.
+
+To include files and Git in a direct pairing, run
+`interlinked --pair --source-control` on that host. Add `--terminal` for
+shell access too. Each new grant requires its own pairing. A phone paired
+through the Mac uses **Settings → T3 Remote → Allow phone files and Git**
+for the Mac and computers shared through it.
 
 Alternatively, on the host run `interlinked --pair` or `interlinked --pair --terminal` in a second terminal and scan the printed QR code. Keep the one-time pairing link private. The phone grant expires in 30 days. Run `interlinked --forget-phone` on that host to revoke it before pairing another phone or changing direct terminal access.
 

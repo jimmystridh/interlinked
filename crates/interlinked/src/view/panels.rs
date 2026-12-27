@@ -217,7 +217,9 @@ fn remote(s: &App, k: &'static Kit) -> El {
     }
     if remote.paired {
         body=body.child(note(k,"Terminal access lets the paired phone run shell commands as you on this Mac and on shared computers. Changing it reconnects the phone and ends mobile shells."))
-            .child(action(k,if remote.terminal{"Disable phone terminal"} else {"Allow phone terminal"}, App::toggle_phone_terminal));
+            .child(action(k,if remote.terminal{"Disable phone terminal"} else {"Allow phone terminal"}, App::toggle_phone_terminal))
+            .child(note(k,"Files and source control let this phone edit project files, run Git and publish GitHub changes on shared computers."))
+            .child(action(k,if remote.source{"Disable phone files and Git"}else{"Allow phone files and Git"},App::toggle_phone_source));
     }
     body.child(buttons)
 }

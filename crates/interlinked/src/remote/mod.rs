@@ -7,6 +7,7 @@ pub mod external;
 mod protocol;
 mod review;
 mod server;
+mod source;
 mod terminals;
 mod wire;
 
@@ -38,6 +39,8 @@ const FILE: &str = "t3-remote.json";
 #[derive(Serialize, Deserialize)]
 struct Grant {
     #[serde(default)]
+    source: bool,
+    #[serde(default)]
     terminal: bool,
     digest: [u8; 32],
     expires: i64,
@@ -53,6 +56,10 @@ struct Store {
 }
 
 impl Store {
+    fn source(&self) -> bool {
+        self.grant.as_ref().is_some_and(|g| g.source)
+            || self.bootstrap.as_ref().is_some_and(|p| p.source)
+    }
     fn load(dir: &Path) -> Result<Self> {
         match std::fs::read(dir.join(FILE)) {
             Ok(data) => Ok(serde_json::from_slice(&data)?),
@@ -76,6 +83,10 @@ impl Store {
 
 #[derive(Default)]
 pub struct Remote {
+    pub source: bool,
+    stats: std::collections::BTreeMap<(String, String, u64), (u64, u64)>,
+    checkouts: std::collections::HashMap<String, String>,
+    revisions: std::collections::HashMap<(String, String), String>,
     pub terminal: bool,
     #[cfg(test)]
     pairing_url: Option<String>,
@@ -243,6 +254,7 @@ impl App {
             started_ms: self.now_ms(),
             _stop: Some(stop),
             paired: store.grant.is_some(),
+            source: store.source(),
             terminal: store.grant.as_ref().is_some_and(|g| g.terminal)
                 || store.bootstrap.as_ref().is_some_and(|b| b.terminal),
             ..Default::default()
@@ -271,19 +283,26 @@ impl App {
     }
 
     pub fn toggle_phone_terminal(&mut self) {
+        self.change_phone_scope(false)
+    }
+    pub fn toggle_phone_source(&mut self) {
+        self.change_phone_scope(true)
+    }
+    fn change_phone_scope(&mut self, source: bool) {
         if self.demo.is_some() || !self.remote.paired {
             return;
         }
         let result = Store::load(&self.roots.data_dir).and_then(|mut s| {
-            s.grant.as_mut().context("No paired phone")?.terminal = !self.remote.terminal;
+            let g = s.grant.as_mut().context("No paired phone")?;
+            if source {
+                g.source = !g.source
+            } else {
+                g.terminal = !g.terminal
+            }
             s.save(&self.roots.data_dir)
         });
         if let Err(e) = result {
-            self.toast(
-                "Could not change terminal access",
-                Some(e.to_string()),
-                true,
-            );
+            self.toast("Could not update phone access", Some(e.to_string()), true);
             return;
         }
         self.remote = Remote {

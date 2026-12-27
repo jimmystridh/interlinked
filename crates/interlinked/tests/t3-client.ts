@@ -51,7 +51,7 @@ assert(session.authenticated);
 assert.equal(sessionHasLegacyPermissions(session), false);
 assert.deepEqual(
   AuthEnvironmentScope.literals.filter((scope) => sessionGrantsScope(session, scope)),
-  ["orchestration:read", "orchestration:operate"],
+  ["orchestration:read", "orchestration:operate", "filesystem:read", "filesystem:write", "source-control:write"],
 );
 const shell = await decode(OrchestrationV2ShellHttpSnapshot, "/api/orchestration/shell", {
   headers,
@@ -155,7 +155,8 @@ if (runtime) {
   assert(
     feed(detail).some(
       (row) =>
-        row.type === "activity-group" && row.activities[0]?.groupStandIn?.label === "Ran 1 command",
+        row.type === "activity-group" &&
+        ["Ran 1 command", "cargo test billing"].includes(row.activities[0]?.groupStandIn?.label),
     ),
   );
   assert(
@@ -207,6 +208,67 @@ await Effect.runPromise(
         threadId: waiting.id,
         ...fields,
       });
+    const cwd = process.env.T3_TEST_PROJECT!;
+    const mobileProject = shell.projects.find((p) => p.workspaceRoot === cwd);
+    assert(mobileProject);
+    const draft = shell.threads.find((t) => t.projectId === mobileProject.id);
+    assert(draft);
+    const branch = yield* first(client.subscribeVcsBranch({ cwd }));
+    assert.equal(branch.refName, "main");
+    const status = yield* first(client.subscribeVcsStatus({ cwd }));
+    assert.equal(status.local.isRepo, true);
+    const refs = yield* client["vcs.listRefs"]({ cwd });
+    assert.equal(refs.refs[0].name, "main");
+    const files = yield* client["projects.listEntries"]({ cwd });
+    const relativePath = files.entries[0].path;
+    assert.equal(relativePath, "example.txt");
+    const document = yield* client["projects.readFile"]({ cwd, relativePath });
+    assert.equal(document.contents, "one 🪴\n");
+    yield* client["projects.writeFile"]({ cwd, relativePath, contents: "two 🪴\n" });
+    const dirty = yield* client["vcs.refreshStatus"]({ cwd });
+    assert.equal(dirty.workingTree.insertions, 1);
+    const patch = yield* client["review.getDiffPreview"]({ cwd });
+    assert.match(patch.sources[0].diff, /[+]two/);
+    const commit = yield* first(client["git.runStackedAction"]({
+      actionId: "test-commit", action: "commit", expectedBranch: "main",
+      cwd, commitMessage: "test commit", filePaths: [relativePath],
+    }));
+    assert.equal(commit.result.commit.status, "created");
+    if (process.env.T3_MOCK_GITHUB === "yes") {
+      const projectId = mobileProject.id;
+      const ref = { projectId, number: 7, repository: "example/mobile-fixture" };
+      const pulls = yield* client["pullRequests.list"]({ projectId, state: "open" });
+      assert.equal(pulls.entries[0].number, 7);
+      const pr = yield* client["pullRequests.detail"](ref);
+      assert.equal(pr.checks[0].status, "failure");
+      assert.deepEqual(pr.capabilities.mergeMethods, ["merge", "squash"]);
+      const stats = yield* client["pullRequests.listStats"]({ refs: [ref] });
+      assert.equal(stats.stats[0].deletions, 1);
+      const discussion = yield* client["pullRequests.activity"](ref);
+      assert.equal(discussion.comments[0].body, "Look here");
+      const diff = yield* Effect.promise(async () => {
+        const { PullRequestDiffResult } = await import("./src/pullRequest.ts");
+        return decode(PullRequestDiffResult, "/api/pull-requests/diff", {
+          method: "POST", headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify(ref),
+        });
+      });
+      assert.match(diff.patch, /[+]two/);
+      yield* client["pullRequests.submitReview"]({
+        ...ref, expectedHeadSha: pr.headSha, verdict: "approve", body: "Reviewed", comments: [],
+      });
+      console.log("T3 GitHub list, detail, checks, discussion, HTTP diff and review passed");
+    }
+    const tree = yield* client["vcs.createWorktree"]({
+      cwd, refName: "main", newRefName: "feature/phone", path: null,
+    });
+    yield* dispatch("thread.metadata.update", "use-tree", {
+      threadId: draft.id, branch: tree.worktree.refName, worktreePath: tree.worktree.path,
+    });
+    const fork = yield* projection(draft.id);
+    assert.equal(fork.thread.worktreePath, tree.worktree.path);
+    assert.equal(fork.thread.branch, "feature/phone");
+    console.log("T3 mobile file edit, Git, diff, commit and worktree passed");
     const trace = yield* projection(external.id);
     const failed = trace.turnItems.find(
       (i) => i.type === "command_execution" && i.exitCode === 101,

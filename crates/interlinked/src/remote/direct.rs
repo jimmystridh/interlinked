@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 pub struct Card {
+    pub source: bool,
+    pub terminal: bool,
     pub name: String,
     pub message: String,
     pub busy: bool,
@@ -18,6 +20,8 @@ pub struct Card {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Pairing {
+    #[serde(default)]
+    pub source: bool,
     pub digest: [u8; 32],
     pub until: i64,
     pub terminal: bool,
@@ -66,10 +70,11 @@ fn submit(request: Option<Pairing>) -> Result<()> {
     bail!("No response from the host service")
 }
 
-pub fn pair(terminal: bool, raw: bool) -> Result<()> {
+pub fn pair(terminal: bool, source: bool, raw: bool) -> Result<()> {
     let ip = tailscale_ip()?;
     let token = secret();
     submit(Some(Pairing {
+        source,
         digest: digest(&token),
         until: Utc::now().timestamp() + PAIR_SECONDS,
         terminal,
@@ -153,13 +158,14 @@ pub fn serve() -> Result<()> {
     }
 }
 
-fn request(name: &str, terminal: bool) -> Result<String> {
+fn request(name: &str, terminal: bool, source: bool) -> Result<String> {
     use crate::computers::ssh;
     ssh::validate(name)?;
-    let cmd = if terminal {
-        "interlinked --pair-url --terminal"
-    } else {
-        "interlinked --pair-url"
+    let cmd = match (terminal, source) {
+        (false, false) => "interlinked --pair-url",
+        (true, false) => "interlinked --pair-url --terminal",
+        (false, true) => "interlinked --pair-url --source-control",
+        (true, true) => "interlinked --pair-url --terminal --source-control",
     };
     let output = std::process::Command::new("/usr/bin/ssh")
         .arg("-T")
@@ -191,17 +197,20 @@ impl App {
     pub fn prepare_direct(&mut self, name: &str) {
         self.computers.direct = Some(Card {
             name: name.into(),
+            source: false,
+            terminal: false,
             message: concat!(
                 "Pair T3 Code with this computer so it works while the Mac sleeps. ",
                 "A paired phone can send prompts and approve actions. ",
-                "Terminal access also allows unrestricted shell commands on this computer."
+                "Files and Git lets the phone edit code and publish changes. ",
+                "Terminal access lets it run unrestricted shell commands."
             )
             .into(),
             busy: false,
             qr: None,
         });
     }
-    pub fn request_direct(&mut self, name: &str, terminal: bool) {
+    pub fn request_direct(&mut self, name: &str) {
         if self.demo.is_some() {
             return;
         }
@@ -213,12 +222,13 @@ impl App {
         else {
             return;
         };
+        let (terminal, source) = (card.terminal, card.source);
         card.busy = true;
         card.message = "Requesting a pairing code…".into();
         let name = name.to_owned();
         let out = self.workers.outbox();
         thread::spawn(move || {
-            let result = request(&name, terminal).map_err(|e| e.to_string());
+            let result = request(&name, terminal, source).map_err(|e| e.to_string());
             out.send(Message::DirectPair(name, result));
         });
     }

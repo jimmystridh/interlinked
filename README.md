@@ -400,13 +400,20 @@ the phone.
 
 Review shows recorded edits in order. Counts reflect the individual edits,
 including repeated changes to a file. Use the Mac to rewind from an eligible worktree checkpoint. Use the Mac to change permissions and
-answer secret questions. Git actions, browser previews, background push
-and T3 Connect relay features are unavailable over this local connection.
+answer secret questions. Browser previews, background push and T3 Connect
+relay features are unavailable over this local connection.
+
+**Phone files and Git** is optional. In **Settings → T3 Remote**, choose
+**Allow phone files and Git** and reconnect in T3. The phone can edit
+files, switch branches, create worktrees, commit, push and review GitHub
+pull requests in shared checkouts. This includes publishing comments,
+reviews and merges using the checkout computer’s GitHub login.
+See [mobile source control](docs/source-control.md#t3-mobile).
 
 **Phone terminal** is optional. In **Settings → T3 Remote**, choose **Allow
 phone terminal** and reconnect in T3. It grants the paired phone full
 shell access on the Mac and computers shared through it. Direct hosts
-have their own **Sessions and terminal** pairing option. Each phone shell
+have a separate **Terminal** pairing switch. Each phone shell
 starts in the selected session's folder and keeps up to 512 KiB of output
 across phone reconnects while the host stays running.
 
@@ -646,18 +653,23 @@ client and HTTP schemas. With Bun and a T3 Code checkout with its dependencies
 installed, run the following from the Interlinked root.
 
 ```sh
-T3_CONTRACTS="$HOME/code/3rd/t3code/packages/contracts" \
+PATH="$PWD/crates/interlinked/tests/mobile-bin:$PATH" \
+  T3_CONTRACTS="$HOME/code/3rd/t3code/packages/contracts" \
   T3_CLIENT_RUNTIME="$HOME/code/3rd/t3code/packages/client-runtime" \
   cargo test --workspace --bin interlinked t3_client_interop -- --ignored
 ```
 
-The test uses a temporary fixture profile and loopback. The optional
-`T3_CLIENT_RUNTIME` enables checks for collapsing groups and finding
+The test uses a temporary fixture profile and loopback. The fixture
+`gh` on this command’s path enables GitHub tests without contacting GitHub.
+For the native WebKit test on a logged-in Mac, run
+`cargo test -p interlinked --test browser -- --ignored`.
+
+The optional `T3_CLIENT_RUNTIME` enables checks for collapsing groups and finding
 sessions by operating system in T3's thread list. Set
 `T3_TEST_TAILSCALE=1` to bind the test server to this Mac's Tailscale
 address. The client contracts from iOS 2.6.2 (`695890a4554`) and 2.6.3
 (`3cc1bfe2f72`) cover pairing, visibility, activity, live updates,
-approvals and dispatch. See [desktop behavior](docs/desktop-spec.md)
+approvals, dispatch, file editing, Git, worktrees and PR review. See [desktop behavior](docs/desktop-spec.md)
 for protocol coverage.
 
 This is a fork of [Agent History](https://github.com/jimmystridh/agent-history)

@@ -59,7 +59,7 @@ pub enum Response {
     },
 }
 
-fn document(repo: &Repo, path: &str) -> Result<Document> {
+pub(super) fn document(repo: &Repo, path: &str) -> Result<Document> {
     let file = checked_path(&repo.root, path)?;
     ensure!(file.is_file(), "Select a regular file");
     let mut bytes = Vec::new();
@@ -80,7 +80,7 @@ fn document(repo: &Repo, path: &str) -> Result<Document> {
     })
 }
 
-fn save(repo: &Repo, path: &str, revision: String, text: String) -> Result<Document> {
+pub(super) fn save(repo: &Repo, path: &str, revision: String, text: String) -> Result<Document> {
     ensure!(
         text.len() <= MAX_FILE && !text.contains('\0'),
         "Only UTF-8 text up to 512 KiB can be saved"

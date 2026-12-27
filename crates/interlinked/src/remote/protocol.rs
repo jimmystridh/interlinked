@@ -1,6 +1,6 @@
 //! Effect RPC JSON frames. A subscription replaces its snapshot on change, so
 //! reconnects never depend on an event log that the native harness doesn't keep.
-use super::{bridge::Read, digest, server::Host, terminals, wire};
+use super::{bridge::Read, digest, server::Host, source, terminals, wire};
 use anyhow::{bail, Context, Result};
 use axum::extract::ws::{Message, WebSocket};
 use serde_json::{json, Value};
@@ -65,6 +65,14 @@ impl Subscription {
     }
 
     async fn refresh(&mut self, host: &Host) -> Result<Option<Value>> {
+        if source::stream(&self.tag) {
+            let v = source::command(host, &self.tag, &self.payload).await?;
+            let sum = digest(&v.to_string());
+            if self.last.replace(sum) == Some(sum) {
+                return Ok(None);
+            }
+            return Ok(Some(chunk(&self.id, json!([v]))));
+        }
         if terminals::stream(&self.tag) {
             let Some(values) =
                 terminals::refresh(host, &self.tag, &self.payload, &mut self.cursor)?
@@ -190,6 +198,16 @@ fn failure(id: &Value, tag: &str, p: &Value, err: anyhow::Error) -> Value {
         LAUNCH => {
             json!({"_tag":"OrchestrationV2ThreadLaunchError","commandId":p["commandId"],"projectId":p["projectId"],"message":message})
         }
+        t if source::supports(t) => {
+            let scope = if t == "projects.writeFile" {
+                "filesystem:write"
+            } else if t.starts_with("projects.") {
+                "filesystem:read"
+            } else {
+                "source-control:write"
+            };
+            json!({"_tag":"EnvironmentAuthorizationError","message":message,"requiredScope":scope})
+        }
         t if terminals::stream(t) || t.starts_with("terminal.") => {
             json!({"_tag":"EnvironmentAuthorizationError","message":message,"requiredScope":"terminal:operate"})
         }
@@ -217,7 +235,9 @@ async fn frame(host: &Host, streams: &mut Vec<Subscription>, m: Value) -> Result
     if !(id.is_string() || id.is_number()) || streams.iter().any(|s| s.id == *id) {
         bail!("Invalid RPC ID");
     }
-    if (matches!(tag, SHELL | THREAD | CONFIG | LIFECYCLE) || terminals::stream(tag))
+    if (matches!(tag, SHELL | THREAD | CONFIG | LIFECYCLE)
+        || terminals::stream(tag)
+        || source::stream(tag))
         && streams.len() < 32
     {
         if terminals::stream(tag) {
@@ -256,11 +276,15 @@ async fn send(socket: &mut WebSocket, frame: Value) -> Result<()> {
 }
 
 pub(super) async fn socket(host: Arc<Host>, mut socket: WebSocket) {
-    let _ = connected(&host, &mut socket).await;
+    let _ = connected(host, &mut socket).await;
     let _ = socket.send(Message::Close(None)).await;
 }
 
-async fn connected(host: &Host, socket: &mut WebSocket) -> Result<()> {
+async fn connected(host: Arc<Host>, socket: &mut WebSocket) -> Result<()> {
+    let mut source_jobs = tokio::task::JoinSet::new();
+    let mut refresh = tokio::time::interval(Duration::from_secs(12));
+    refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    refresh.tick().await;
     let mut events = host.shells.updates.subscribe();
     let mut streams = vec![];
     let mut changes = host
@@ -278,18 +302,43 @@ async fn connected(host: &Host, socket: &mut WebSocket) -> Result<()> {
         tokio::select! {
             msg = socket.recv() => {
                 let Some(msg) = msg else {break};
-                let data = match msg? {
+                let data:Value = match msg? {
                     Message::Text(s) => serde_json::from_str(&s)?,
                     Message::Binary(b) => serde_json::from_slice(&b)?,
                     Message::Close(_) => break,
                     _=>continue,
                 };
-                if let Some(response)=frame(host,&mut streams,data).await? {send(socket,response).await?;}
+                let tag=data["tag"].as_str().unwrap_or_default();
+                if data["_tag"]=="Request" && source::supports(tag) && !source::stream(tag) {
+                    if source_jobs.len()>=12{
+                        send(socket,failure(&data["id"],tag,&data["payload"],anyhow::anyhow!("Too many requests"))).await?;
+                        continue
+                    }
+                    let h=host.clone();
+                    source_jobs.spawn(async move{
+                        let id=&data["id"];
+                        let tag=data["tag"].as_str().unwrap();
+                        let p=&data["payload"];
+                        match source::command(&h,tag,p).await{
+                            Ok(value) if tag=="git.runStackedAction"=>vec![chunk(id,json!([value])),json!({"_tag":"Exit","requestId":id,"exit":{"_tag":"Success","value":null}})],
+                            Ok(value)=>vec![json!({"_tag":"Exit","requestId":id,"exit":{"_tag":"Success","value":value}})],
+                            Err(e)=>vec![failure(id,tag,p,e)]
+                        }
+                    });
+                }else if let Some(response)=frame(&host,&mut streams,data).await? {send(socket,response).await?;}
+            }
+            Some(result)=source_jobs.join_next(),if !source_jobs.is_empty()=>{
+                for response in result?{send(socket,response).await?;}
+            }
+            _=refresh.tick(),if host.source=>{
+                for sub in streams.iter_mut().filter(|s|source::stream(&s.tag)){
+                    if let Ok(Some(value))=sub.refresh(&host).await{send(socket,value).await?;}
+                }
             }
             event=events.changed(), if host.terminal=>{
                 event?;
                 for sub in streams.iter_mut().filter(|s|terminals::stream(&s.tag)){
-                    if let Ok(Some(value))=sub.refresh(host).await{send(socket,value).await?;}
+                    if let Ok(Some(value))=sub.refresh(&host).await{send(socket,value).await?;}
                 }
             }
             changed = async {
@@ -300,7 +349,7 @@ async fn connected(host: &Host, socket: &mut WebSocket) -> Result<()> {
                 let revision = *changes.borrow_and_update();
                 for sub in &mut streams {
                     if terminals::stream(&sub.tag)|| sub.tag==LIFECYCLE || (sub.tag!=THREAD && revision==shell) { continue; }
-                    if let Ok(Some(value))=sub.refresh(host).await {send(socket,value).await?;}
+                    if let Ok(Some(value))=sub.refresh(&host).await {send(socket,value).await?;}
                 }
                 shell = revision;
                 next = tokio::time::Instant::now() + Duration::from_millis(350);

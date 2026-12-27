@@ -190,14 +190,14 @@ pub fn command() -> Option<Result<()>> {
         "--follow-turn" => Some(follow()),
         "--background-service" => Some(serve()),
         "--serve" => Some(crate::remote::direct::serve()),
-        "--pair" => Some(crate::remote::direct::pair(
-            args.next().as_deref() == Some("--terminal"),
-            false,
-        )),
-        "--pair-url" => Some(crate::remote::direct::pair(
-            args.next().as_deref() == Some("--terminal"),
-            true,
-        )),
+        mode @ ("--pair" | "--pair-url") => {
+            let flags: Vec<_> = args.collect();
+            Some(crate::remote::direct::pair(
+                flags.iter().any(|a| a == "--terminal"),
+                flags.iter().any(|a| a == "--source-control"),
+                mode == "--pair-url",
+            ))
+        }
         "--forget-phone" => Some(crate::remote::direct::revoke()),
         _ => None,
     }
