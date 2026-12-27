@@ -647,3 +647,149 @@ fn project_tools_returns_local_servers_without_secrets() {
         .unwrap()
         .contains("private-value"));
 }
+
+#[cfg(unix)]
+#[test]
+fn code_and_conversation_arrive_together_at_the_verified_worktree() {
+    use interlinked_host::source::Repo;
+    use interlinked_host::transfer::{
+        code::{Request as Code, Response as Reply},
+        Operation, Response, Source,
+    };
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let remote = dest.path();
+    let cli = remote.join("fixture");
+    fs::write(&cli, include_str!("fixtures/codex.sh")).unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let source = Source {
+        key: sample(root),
+        cwd: root.display().to_string(),
+        peer: None,
+    };
+    let project = Repo {
+        root: root.to_owned(),
+    };
+    let cwd = remote.join("repo").display().to_string();
+    project.git(&["init", "--initial-branch=main"]).unwrap();
+    for (name, value) in [
+        ("user.email", "test@example.invalid"),
+        ("user.name", "Example"),
+        ("commit.gpgsign", "false"),
+        ("core.hooksPath", "disabled-hooks"),
+    ] {
+        project.git(&["config", name, value]).unwrap();
+    }
+    fs::write(
+        root.join(".gitignore"),
+        ".codex/\n.claude/\ninterlinked/\nmeta-harness/\n",
+    )
+    .unwrap();
+    project.git(&["add", ".gitignore"]).unwrap();
+    project.git(&["commit", "-m", "base"]).unwrap();
+    project.git(&["clone", "--no-local", ".", &cwd]).unwrap();
+    fs::write(root.join("new.txt"), "unpublished").unwrap();
+    let transfer = |path: &Path, op| {
+        let events = invoke(path, Request::Transfer(op));
+        assert!(
+            matches!(events.last(), Some(Event::Done(Ok(())))),
+            "{:?}",
+            events.last()
+        );
+        let Some(Event::Transfer(reply)) = events.into_iter().next() else {
+            panic!()
+        };
+        reply
+    };
+    let code = |path: &Path, op| {
+        let Response::Code(reply) = transfer(path, Operation::Code(op)) else {
+            panic!()
+        };
+        reply
+    };
+    let Response::Exported(sessions) = transfer(root, Operation::Export(source.clone())) else {
+        panic!()
+    };
+    let Reply::Base(base) = code(remote, Code::Base(cwd.clone())) else {
+        panic!()
+    };
+    let Reply::Prepared {
+        ticket,
+        total,
+        digest,
+        workspace,
+    } = code(
+        root,
+        Code::Prepare {
+            source: source.clone(),
+            base,
+        },
+    )
+    else {
+        panic!()
+    };
+    assert!(total > 0 && total < 4 * 1024 * 1024);
+    let Reply::Data(data) = code(root, Code::Read { ticket, offset: 0 }) else {
+        panic!()
+    };
+    code(
+        remote,
+        Code::Write {
+            ticket,
+            offset: 0,
+            data,
+        },
+    );
+    let prior = interlinked_host::transfer::revision(&sessions);
+    let Reply::Imported {
+        keys,
+        cwd: worktree,
+    } = code(
+        remote,
+        Code::Import {
+            ticket,
+            digest,
+            cwd: cwd.clone(),
+            sessions,
+        },
+    )
+    else {
+        panic!()
+    };
+    assert_ne!(worktree, cwd);
+    assert_eq!(
+        fs::read_to_string(Path::new(&worktree).join("new.txt")).unwrap(),
+        "unpublished"
+    );
+    assert!(!Path::new(&cwd).join("new.txt").exists());
+    let events = invoke(
+        remote,
+        Request::Read {
+            key: keys[0].clone(),
+            cwd: worktree,
+            before: None,
+            structured: false,
+        },
+    );
+    assert!(
+        matches!(&events[..],[Event::Transcript{messages,..},Event::Done(Ok(()))] if messages[0].body=="Remote project")
+    );
+    fs::write(root.join("new.txt"), "changed during transfer").unwrap();
+    let events = invoke(
+        root,
+        Request::Transfer(Operation::Code(Code::Archive {
+            source: source.clone(),
+            history: prior,
+            workspace,
+        })),
+    );
+    assert!(matches!(events.last(), Some(Event::Done(Err(_)))));
+    assert!(matches!(
+        transfer(root, Operation::Export(source)),
+        Response::Exported(_)
+    ));
+    code(root, Code::Discard(ticket));
+    code(remote, Code::Discard(ticket));
+}

@@ -1,4 +1,5 @@
 //! Native Session copies. Only this computer resolves paths and opens its own Harness storage.
+pub mod code;
 use std::fs;
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
@@ -163,6 +164,7 @@ pub struct Source {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Operation {
+    Code(code::Request),
     Browse {
         path: Option<String>,
     },
@@ -186,6 +188,7 @@ pub struct Folders {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Response {
+    Code(code::Response),
     Folders(Folders),
     Exported(Vec<Snapshot>),
     Imported(Vec<SessionKey>),
@@ -257,6 +260,7 @@ fn browse(path: Option<String>) -> Result<Folders> {
 pub fn execute(roots: &HistoryRoots, op: Operation) -> Result<Response> {
     let history = AgentHistory::with_roots(roots.clone());
     match op {
+        Operation::Code(req) => Ok(Response::Code(code::execute(roots, &history, req)?)),
         Operation::Browse { path } => Ok(Response::Folders(browse(path)?)),
         Operation::Export(source) => Ok(Response::Exported(export(&history, &source)?)),
         Operation::Import { cwd, sessions } => {

@@ -315,7 +315,7 @@ remote to remote. The destination picker excludes the source computer.
 Each destination supplies its own directory listing. The editable absolute
 path defaults to a unique matching folder name in that computer’s catalog.
 The destination verifies a readable, existing directory and installed
-Harness before writing. No project checkout or folder creation is implied.
+Harness before writing. The default transfer uses that folder as it stands.
 
 Native JSONL records travel compressed over SSH, subject to a 256 MiB limit
 per uncompressed transcript and the 16 MiB encoded SSH frame limit for the
@@ -324,8 +324,16 @@ keeps message content and tool calls, and reopens the files to verify the
 IDs, paths and turn counts. Linked Codex and Claude Code Sessions get new
 links and retain their active Harness. Move archives the source only after
 verification and a new source revision and blocker check. A lost reply
-never triggers an automatic retry. Project files, child Session files,
-drafts and local annotations stay on their original computer.
+never triggers an automatic retry. Child Session files, drafts and local annotations stay
+on their original computer.
+
+**Include Git commits and local changes** negotiates a common commit, sends
+a verified Git bundle and separate binary patches for the index and working
+tree, then restores non-ignored new files. The receiver checks the destination
+revision and creates a managed worktree under a fresh branch. It preserves
+the Session’s relative working directory. Move rechecks code and transcript
+revisions before archiving the original. The compressed code package travels
+in 4 MiB blocks with a 256 MiB limit.
 
 A new turn reserves a UUID before the helper invokes the Harness. Followers
 read the worker's event log. Reconnecting only follows the saved ID. A lost

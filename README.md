@@ -279,16 +279,24 @@ the session’s **⋯** menu. Update the helper on each remote computer first.
    a folder if exactly one known project folder matches by name. Pick a
    recent folder, choose **Home** or **Browse…** to navigate, or enter an
    absolute path. The destination folder must already exist.
-3. Choose **Copy session** to keep both sessions live. **Move session**
+3. To take your code with you, turn on **Include Git commits and local
+   changes**. Pick a checkout of the same repository on the other computer.
+   Interlinked creates a new worktree there with the source commit, staged
+   and unstaged edits and non-ignored new files. It leaves the existing
+   checkouts in place. Check your changes for secrets before you transfer.
+4. Choose **Copy session** to keep both sessions live. **Move session**
    verifies the new copy and archives the original if it is still idle
    and unchanged. Restore the original from **Archived** if needed.
 
 Each copy gets a new native ID and keeps the conversation and tool history.
 Linked Codex and Claude Code sessions travel together. The destination
 computer receives the full transcript, including any sensitive tool output.
-Only transfer to a computer you trust. Project files, separate child sessions,
-drafts, labels and account settings stay on the original computer. Check out the
-project on the destination before continuing. If the connection drops, check
+Only transfer to a computer you trust. Without the Git option, the transfer
+uses the destination folder as it stands. Child sessions, drafts, labels
+and account settings stay on the original computer. Code transfers need
+a common Git commit and are limited to 256 MiB compressed. Resolve conflicts
+first. Projects with submodules require a session-only transfer.
+If the connection drops, check
 both session lists before retrying.
 
 ### Reconnecting

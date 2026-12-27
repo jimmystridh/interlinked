@@ -181,7 +181,27 @@ pub fn view(s: &App, k: &'static Kit, edit: &Editor) -> El {
     if edit.folders.is_some() || edit.recent.iter().any(|cwd| *cwd != edit.path.text) {
         body = body.child(folders(k, edit));
     }
-    let help = if edit.moving {
+    body = body.child(
+        line().child(
+            rune_kit::Switch::new(edit.code)
+                .label("Include Git commits and local changes")
+                .on_toggle(|s: &mut App| {
+                    if let Some(e) = editor(s) {
+                        e.code = !e.code;
+                        e.error = None;
+                    }
+                })
+                .build(k)
+                .key("transfer-code"),
+        ),
+    );
+    let help = if edit.code {
+        if edit.moving {
+            "A new worktree in the destination repository receives your commits, edits and non-ignored files. Check for secrets first. Only the original conversation will be archived."
+        } else {
+            "Copy commits, edits and non-ignored files to a new worktree in the destination repository. Check for secrets first."
+        }
+    } else if edit.moving {
         "Interlinked will verify the copy, then archive the original. Project files and child sessions stay on the source computer."
     } else {
         "Only the conversation history is copied. The original, project files and child sessions stay on the source computer."

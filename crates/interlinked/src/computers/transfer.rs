@@ -4,6 +4,7 @@ use std::thread;
 use agent_history_lib::{Harness, HistoryRoots, SessionOperation};
 use anyhow::{bail, ensure, Context, Result};
 use interlinked_host::protocol::{Event, Request};
+use interlinked_host::transfer::code::{self, Request as Code, Response as Reply};
 use interlinked_host::transfer::{self, Folders, Operation, Response, Source};
 use rune::TextEdit;
 use uuid::Uuid;
@@ -62,6 +63,13 @@ impl Computer {
         }
     }
 
+    fn code(&self, roots: &HistoryRoots, request: Code) -> Result<Reply> {
+        let Response::Code(reply) = self.request(roots, Operation::Code(request))? else {
+            bail!("Update interlinked-host for code transfer")
+        };
+        Ok(reply)
+    }
+
     fn refresh(&self, s: &mut App) {
         if let Some(host) = &self.0 {
             if s.computers
@@ -80,6 +88,7 @@ impl Computer {
 pub struct Editor {
     pub key: SessionKey,
     pub moving: bool,
+    pub code: bool,
     pub targets: Vec<Computer>,
     pub index: usize,
     pub path: TextEdit,
@@ -192,6 +201,7 @@ impl App {
         self.panel = Some(Panel::Transfer(Box::new(Editor {
             key: key.clone(),
             moving,
+            code: false,
             targets,
             index: 0,
             path: TextEdit::default(),
@@ -315,11 +325,14 @@ pub struct Plan {
     to: Computer,
     cwd: String,
     moving: bool,
+    code: bool,
 }
 
 pub struct Receipt {
     keys: Vec<SessionKey>,
     revision: String,
+    workspace: Option<String>,
+    cwd: String,
 }
 
 impl Plan {
@@ -343,7 +356,76 @@ impl Plan {
             to,
             cwd,
             moving: edit.moving,
+            code: edit.code,
         })
+    }
+
+    fn copy_code(
+        &self,
+        roots: &HistoryRoots,
+        sessions: Vec<transfer::Snapshot>,
+    ) -> Result<(Vec<SessionKey>, String, Option<String>)> {
+        let Reply::Base(base) = self.to.code(roots, Code::Base(self.cwd.clone()))? else {
+            bail!("Choose a Git checkout")
+        };
+        let Reply::Prepared {
+            ticket,
+            total,
+            digest,
+            workspace,
+        } = self.from.code(
+            roots,
+            Code::Prepare {
+                source: self.source.clone(),
+                base,
+            },
+        )?
+        else {
+            bail!("Could not prepare code")
+        };
+        let incoming = Uuid::new_v4();
+        let result = (|| {
+            ensure!(
+                total > 0 && total <= 256 * 1024 * 1024,
+                "Invalid transfer size"
+            );
+            for offset in (0..total).step_by(code::BLOCK) {
+                let Reply::Data(data) = self.from.code(roots, Code::Read { ticket, offset })?
+                else {
+                    bail!("Missing transfer data")
+                };
+                ensure!(
+                    matches!(
+                        self.to.code(
+                            roots,
+                            Code::Write {
+                                ticket: incoming,
+                                offset,
+                                data
+                            }
+                        )?,
+                        Reply::Ok
+                    ),
+                    "Could not write transfer data"
+                );
+            }
+            let Reply::Imported { keys, cwd } = self.to.code(
+                roots,
+                Code::Import {
+                    ticket: incoming,
+                    digest,
+                    cwd: self.cwd.clone(),
+                    sessions,
+                },
+            )?
+            else {
+                bail!("Check the destination before retrying")
+            };
+            Ok((keys, cwd, Some(workspace)))
+        })();
+        let _ = self.from.code(roots, Code::Discard(ticket));
+        let _ = self.to.code(roots, Code::Discard(incoming));
+        result
     }
 
     fn copy(&self, roots: &HistoryRoots) -> Result<Receipt> {
@@ -358,15 +440,20 @@ impl Plan {
             "Wrong source session"
         );
         let revision = transfer::revision(&sessions);
-        let Response::Imported(keys) = self.to.request(
-            roots,
-            Operation::Import {
-                cwd: self.cwd.clone(),
-                sessions,
-            },
-        )?
-        else {
-            bail!("Copy was not confirmed. Check the destination before retrying.")
+        let (keys, cwd, workspace) = if self.code {
+            self.copy_code(roots, sessions)?
+        } else {
+            let Response::Imported(keys) = self.to.request(
+                roots,
+                Operation::Import {
+                    cwd: self.cwd.clone(),
+                    sessions,
+                },
+            )?
+            else {
+                bail!("Copy was not confirmed. Check the destination before retrying.")
+            };
+            (keys, self.cwd.clone(), None)
         };
         ensure!(
             keys.iter()
@@ -377,12 +464,36 @@ impl Plan {
             "Could not verify the new session IDs"
         );
         Ok(Receipt {
+            cwd,
+            workspace,
             keys: keys.into_iter().map(|k| self.to.scoped(k)).collect(),
             revision,
         })
     }
 
-    fn archive(&self, roots: &HistoryRoots, revision: String) -> Result<()> {
+    fn archive(
+        &self,
+        roots: &HistoryRoots,
+        revision: String,
+        workspace: Option<String>,
+    ) -> Result<()> {
+        if let Some(workspace) = workspace {
+            ensure!(
+                matches!(
+                    self.from.code(
+                        roots,
+                        Code::Archive {
+                            source: self.source.clone(),
+                            history: revision,
+                            workspace
+                        }
+                    )?,
+                    Reply::Ok
+                ),
+                "Archive not confirmed"
+            );
+            return Ok(());
+        }
         let response = self.from.request(
             roots,
             Operation::FinishMove {
@@ -424,7 +535,7 @@ impl App {
         });
     }
 
-    pub fn copy_received(&mut self, plan: Box<Plan>, result: Result<Receipt, String>) {
+    pub fn copy_received(&mut self, mut plan: Box<Plan>, result: Result<Receipt, String>) {
         let receipt = match result {
             Ok(receipt) => receipt,
             Err(error) => {
@@ -442,6 +553,7 @@ impl App {
         if attached {
             self.panel = None;
         }
+        plan.cwd = receipt.cwd;
         let key = &receipt.keys[0];
         let linked = if let Some(peer) = receipt.keys.get(1) {
             self.pairs
@@ -498,7 +610,7 @@ impl App {
         let out = self.workers.outbox();
         thread::spawn(move || {
             let result = plan
-                .archive(&roots, receipt.revision)
+                .archive(&roots, receipt.revision, receipt.workspace)
                 .map_err(|e| format!("{e:#}"));
             out.send(Message::TransferFinished(plan, result));
         });
