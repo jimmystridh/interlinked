@@ -161,6 +161,7 @@ pub struct Find {
 }
 
 pub enum Dialog {
+    Group { key: SessionKey, edit: TextEdit },
     Rename { key: SessionKey, edit: TextEdit },
     Repath { key: SessionKey, edit: TextEdit },
     Settings(SettingsForm),
@@ -1142,6 +1143,7 @@ impl App {
             &self.collapsed,
             self.now_ms(),
             (self.scope == SessionScope::Live).then_some(&self.stars),
+            &self.work.records,
         );
         let mut counts = HashMap::new();
         for entry in self.catalog.entries().filter(|e| self.matches_location(e)) {
@@ -1744,6 +1746,7 @@ impl App {
                 } else {
                     self.stars.remove(key);
                 }
+                self.remote.notify(false);
                 self.rebuild_items();
             }
             Err(error) => self.toast("Couldn't change the star", Some(error.to_string()), true),

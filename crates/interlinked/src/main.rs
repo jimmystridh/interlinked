@@ -13,6 +13,7 @@ mod computers;
 mod conversation;
 mod dashboard;
 mod goal;
+mod groups;
 mod handoff;
 mod jira;
 mod labeling;

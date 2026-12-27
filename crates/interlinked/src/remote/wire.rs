@@ -182,7 +182,7 @@ impl Row {
         let path = self.entry.meta.path.as_deref().unwrap_or_default();
         let title = self.entry.title.trim();
         json!({"id":self.id,"createdBy":"user","creationSource":"server","projectId":project_id(self.root.as_deref().unwrap_or(path)),
-            "group":self.group,
+            "group":self.group,"activeOrderKey":self.order,"pinOrderKey":self.order,"pinnedAt":self.pinned.then_some(&created),
             "title":if title.is_empty() {"Session"} else {title},"providerInstanceId":instance(self.choice.id.harness),
             "modelSelection":selection(&self.choice),"runtimeMode":mode(self.mode),"interactionMode":"default",
             "branch":self.branch,"worktreePath":self.root.as_ref().map(|_|path),"activeProviderThreadId":null,"forkedFrom":null,
@@ -264,7 +264,7 @@ pub fn shell(run: Uuid, rows: Vec<Row>) -> Value {
             .or(row.entry.meta.path.as_deref())
             .unwrap_or_default();
         projects.entry(path.to_owned()).or_insert_with(|| {
-            let title = match (&row.group, crate::computers::split(path)) {
+            let title = match (&row.computer, crate::computers::split(path)) {
                 (Some(group), Some((_, cwd))) => {
                     format!("{} · {}", group.name, crate::computers::project_folder(cwd))
                 }

@@ -693,11 +693,52 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
             collapsed,
         }) => {
             let group = key.clone();
-            SidebarHeader::new(title.clone())
+            let header = SidebarHeader::new(title.clone())
                 .count(*count)
                 .collapsed(*collapsed)
                 .on_toggle(move |s: &mut App, _| s.toggle_group(&group))
-                .build(k)
+                .build(k);
+            if !key.starts_with("custom/") {
+                return header;
+            }
+            let custom = key.clone();
+            row()
+                .w_full()
+                .center_y()
+                .child(col().grow(1.).min_w(0.).child(header))
+                .child(
+                    text("•••")
+                        .font(k.ty.small_medium)
+                        .color(k.c.text_muted)
+                        .px(8.)
+                        .h(22.)
+                        .center_y()
+                        .cursor(Cursor::Pointer)
+                        .role("button")
+                        .label("Group actions")
+                        .help("Group actions")
+                        .on_press(move |_: &mut App, tx: &mut Tx| {
+                            let options = [
+                                ("star", "Star group"),
+                                ("unstar", "Unstar group"),
+                                ("snooze", "Snooze group for an hour"),
+                                ("wake", "Wake group"),
+                                ("clear", "Ungroup sessions"),
+                            ];
+                            let menu = PopupMenu::picker(
+                                options
+                                    .into_iter()
+                                    .map(|(id, label)| (id.to_string(), label.to_string())),
+                                "",
+                            );
+                            let group = custom.clone();
+                            tx.popup_menu(menu, "group-actions", move |s: &mut App, picked, _| {
+                                if let Some(action) = picked {
+                                    s.group_action(&group, action);
+                                }
+                            });
+                        }),
+                )
         }
         Some(SidebarItem::Session(key)) => {
             let Some(entry) = s.catalog.get(key) else {
@@ -824,6 +865,8 @@ fn row_actions(s: &App, key: &SessionKey, entry: &Entry, k: &'static Kit) -> El 
         )
         .group_opacity(1.0, 0.0);
 
+    let drag_key = key.clone();
+    let row_height = height(s);
     let star_key = key.clone();
     let star = IconButton::from_el_with(move |ink| {
         if starred {
@@ -854,6 +897,21 @@ fn row_actions(s: &App, key: &SessionKey, entry: &Entry, k: &'static Kit) -> El 
         .absolute(0.0, 0.0)
         .group_opacity(0.0, 1.0)
         .child(star);
+    if s.scope == SessionScope::Live && s.supports(key, SessionOperation::Continue) {
+        hovered = hovered.child(
+            text("⠿")
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .help("Drag to move or group")
+                .w(14.)
+                .h(22.)
+                .on_drag(move |s: &mut App, d, _| {
+                    if matches!(d.phase, rune::Phase::Up) && !d.cancelled() {
+                        s.drop_session(&drag_key, (d.dy / row_height).round() as isize);
+                    }
+                }),
+        );
+    }
     if let Some(box_button) = archive_button(s, key, k) {
         hovered = hovered.child(box_button);
     }

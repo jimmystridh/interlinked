@@ -89,6 +89,23 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
         .item(hinted(PopupItem::new("star", star), Command::Star))
         .submenu("Labels", label_menu)
         .separator();
+    if !meta.archived && supports(SessionOperation::Continue) {
+        let mut group = PopupMenu::new().item(PopupItem::new("new-group", "New group…"));
+        for (name, id) in s.groups() {
+            group = group.item(PopupItem::new(format!("group/{id}"), name));
+        }
+        if s.work
+            .records
+            .get(&key.row_key())
+            .and_then(|r| r.group.as_ref())
+            .is_some()
+        {
+            group = group
+                .separator()
+                .item(PopupItem::new("ungroup", "Remove from group"));
+        }
+        menu = menu.submenu("Session group", group);
+    }
     if supports(SessionOperation::Resume) {
         let terminals = Terminal::ALL
             .into_iter()
@@ -276,6 +293,24 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
         "reveal" => {
             if let Err(error) = tx.reveal_path(&meta.file) {
                 s.toast("Couldn't show the file", Some(error.to_string()), true);
+            }
+        }
+        "new-group" => {
+            let mut edit = TextEdit::new("");
+            edit.focused = true;
+            s.dialog = Some(Dialog::Group {
+                key: key.clone(),
+                edit,
+            });
+        }
+        "ungroup" => {
+            if let Err(e) = s.set_group(key, None) {
+                s.toast("Could not leave group", Some(e.to_string()), true);
+            }
+        }
+        _ if action.starts_with("group/") => {
+            if let Some((name, _)) = s.groups().into_iter().find(|(_, id)| id == &action[6..]) {
+                s.name_group(key, &name);
             }
         }
         "rename" => {
@@ -596,6 +631,7 @@ pub fn submit_dialog(s: &mut App) {
         return;
     };
     match dialog {
+        Dialog::Group { key, edit } => s.name_group(&key, &edit.text),
         Dialog::Rename { key, edit } => {
             let Some(entry) = s.catalog.get(&key) else {
                 return;
@@ -738,9 +774,11 @@ mod tests {
         let text = text.to_string();
         rt.update(move |s, _| {
             match &mut s.dialog {
-                Some(Dialog::Rename { edit, .. } | Dialog::Repath { edit, .. }) => {
-                    *edit = TextEdit::new(text)
-                }
+                Some(
+                    Dialog::Group { edit, .. }
+                    | Dialog::Rename { edit, .. }
+                    | Dialog::Repath { edit, .. },
+                ) => *edit = TextEdit::new(text),
                 other => panic!("expected a text dialog, got {}", other.is_some()),
             }
             submit_dialog(s);

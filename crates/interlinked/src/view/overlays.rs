@@ -321,6 +321,15 @@ fn highlighted(snippet: &str, matches: &[std::ops::Range<usize>], k: &Kit) -> El
 pub fn dialog(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
     let Some(dialog) = &s.dialog else { return };
     match dialog {
+        Dialog::Group { edit, .. } => text_dialog(
+            k,
+            layer,
+            "group",
+            "Session group",
+            Some("Enter a new name or join an existing group."),
+            edit,
+            "Group",
+        ),
         Dialog::Rename { edit, .. } => {
             text_dialog(k, layer, "rename", "Rename session", None, edit, "Rename")
         }
@@ -413,7 +422,11 @@ fn text_dialog(
 ) {
     let input = TextInput::new(edit)
         .on_edit_opt(|s: &mut App| match &mut s.dialog {
-            Some(Dialog::Rename { edit, .. } | Dialog::Repath { edit, .. }) => Some(edit),
+            Some(
+                Dialog::Group { edit, .. }
+                | Dialog::Rename { edit, .. }
+                | Dialog::Repath { edit, .. },
+            ) => Some(edit),
             _ => None,
         })
         .on_submit(|s: &mut App, _| crate::actions::submit_dialog(s))

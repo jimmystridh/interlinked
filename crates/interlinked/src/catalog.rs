@@ -319,6 +319,7 @@ impl Catalog {
         collapsed: &HashSet<String>,
         now_ms: i64,
         starred: Option<&HashSet<SessionKey>>,
+        records: &HashMap<String, crate::workspace::Record>,
     ) -> Vec<SidebarItem> {
         let visible = self.entries().filter(|entry| keep(entry));
         let mut groups: Vec<(String, String, Vec<SessionKey>)> = Vec::new();
@@ -329,13 +330,20 @@ impl Catalog {
                 stars.2.push(entry.key());
                 continue;
             }
-            let (key, title) = match mode {
-                SidebarMode::ByProject => {
-                    let key = entry.project_key();
-                    let title = project_title(&key);
-                    (key.into_owned(), title)
+            let custom = records
+                .get(&entry.key().row_key())
+                .and_then(|r| r.group.as_ref());
+            let (key, title) = if let Some(g) = custom {
+                (g.key(), g.name.clone())
+            } else {
+                match mode {
+                    SidebarMode::ByProject => {
+                        let key = entry.project_key();
+                        let title = project_title(&key);
+                        (key.into_owned(), title)
+                    }
+                    SidebarMode::ByDate => date_group(entry.time_ms(self.order_by), now_ms),
                 }
-                SidebarMode::ByDate => date_group(entry.time_ms(self.order_by), now_ms),
             };
             let index = *group_index.entry(key.clone()).or_insert_with(|| {
                 groups.push((key, title, Vec::new()));
@@ -346,11 +354,16 @@ impl Catalog {
         if mode == SidebarMode::ByDate {
             groups.sort_by_key(|(key, _, _)| DATE_GROUPS.iter().position(|(k, _)| k == key));
         }
+        groups.sort_by_key(|(k, _, _)| !k.starts_with("custom/"));
         if !stars.2.is_empty() {
             groups.insert(0, stars);
         }
         let mut items = Vec::new();
-        for (key, title, sessions) in groups {
+        for (key, title, mut sessions) in groups {
+            sessions.sort_by_cached_key(|k| {
+                let rank = records.get(&k.row_key()).and_then(|r| r.order.as_deref());
+                (rank.is_none(), rank)
+            });
             let is_collapsed = collapsed.contains(&key);
             items.push(SidebarItem::Group {
                 key,
@@ -663,7 +676,14 @@ mod tests {
 
         assert_eq!(shown(&catalog), ["new-and-quiet", "old-but-busy"]);
         let groups: Vec<String> = catalog
-            .items(SidebarMode::ByDate, &|_| true, &HashSet::new(), now, None)
+            .items(
+                SidebarMode::ByDate,
+                &|_| true,
+                &HashSet::new(),
+                now,
+                None,
+                &HashMap::new(),
+            )
             .into_iter()
             .filter_map(|item| match item {
                 SidebarItem::Group { title, .. } => Some(title),
@@ -694,7 +714,14 @@ mod tests {
             entry("b", "/p", 200),
         ]);
         let collapsed: HashSet<String> = ["/q".to_string()].into();
-        let items = catalog.items(SidebarMode::ByProject, &|_| true, &collapsed, 1000, None);
+        let items = catalog.items(
+            SidebarMode::ByProject,
+            &|_| true,
+            &collapsed,
+            1000,
+            None,
+            &HashMap::new(),
+        );
         let keys: Vec<String> = items.iter().map(SidebarItem::key).collect();
         assert_eq!(
             keys,
@@ -739,6 +766,7 @@ mod tests {
                     &HashSet::new(),
                     1000,
                     starred,
+                    &HashMap::new(),
                 )
                 .iter()
                 .map(SidebarItem::key)

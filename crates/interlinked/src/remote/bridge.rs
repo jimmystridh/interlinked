@@ -25,11 +25,7 @@ impl Commands {
     }
 }
 
-#[derive(serde::Serialize)]
-pub(super) struct ComputerGroup {
-    id: Uuid,
-    pub name: String,
-}
+use crate::groups::Group as ComputerGroup;
 
 fn computer_group(app: &App, entry: &Entry) -> Option<ComputerGroup> {
     let (destination, _) = crate::computers::split(entry.meta.path.as_deref()?)?;
@@ -51,7 +47,10 @@ fn computer_group(app: &App, entry: &Entry) -> Option<ComputerGroup> {
     } else {
         system.to_owned()
     };
-    Some(ComputerGroup { id, name })
+    Some(ComputerGroup {
+        id: id.to_string(),
+        name,
+    })
 }
 
 pub(super) struct Row {
@@ -63,6 +62,9 @@ pub(super) struct Row {
     pub held: bool,
     pub uploads: Vec<super::Upload>,
     pub group: Option<ComputerGroup>,
+    pub pinned: bool,
+    pub order: Option<String>,
+    pub computer: Option<ComputerGroup>,
     pub entry: Entry,
     pub choice: Choice,
     pub mode: Mode,
@@ -178,7 +180,12 @@ pub(super) fn row(app: &App, entry: &Entry) -> Row {
         queue: VecDeque::new(),
         held: composer.is_none_or(|c| c.paused),
         uploads: Vec::new(),
-        group: computer_group(app, entry),
+        group: record
+            .and_then(|r| r.group.clone())
+            .or_else(|| computer_group(app, entry)),
+        computer: computer_group(app, entry),
+        pinned: app.is_starred(&key),
+        order: record.and_then(|r| r.order.clone()),
         notice: app.remote.controls.notice(&id),
         visited: record.and_then(|r| r.reading.as_ref()?.visited),
         opened: record.and_then(|r| r.reading.as_ref()?.opened()),
@@ -1162,6 +1169,49 @@ pub(super) fn execute(app: &mut App, cmd: &Value, launch: bool, hash: [u8; 32]) 
             }
         }
         "thread.create" => {}
+        "thread.group.set" => {
+            let current = app.composers[&key].record.group.clone().or_else(|| {
+                app.catalog
+                    .live()
+                    .get(&key)
+                    .and_then(|e| computer_group(app, e))
+            });
+            if let Some(expected) = cmd.get("expectedGroup") {
+                ensure!(
+                    serde_json::from_value::<Option<ComputerGroup>>(expected.clone())? == current,
+                    "Group changed. Refresh first."
+                );
+            }
+            let group: Option<ComputerGroup> =
+                serde_json::from_value(cmd.get("group").context("Missing group")?.clone())?;
+            app.set_group(&key, group)?;
+        }
+        "thread.pin" | "thread.unpin" | "thread.active.reorder" | "thread.pin.reorder" => {
+            if kind == "thread.pin.reorder" {
+                ensure!(app.is_starred(&key), "Pin the session first");
+            }
+            if kind.ends_with("reorder") || cmd.get("orderKey").is_some() {
+                let rank = field(cmd, "orderKey")?;
+                ensure!(
+                    rank.len() <= 128
+                        && !rank.is_empty()
+                        && rank.bytes().all(|b| b.is_ascii_alphanumeric()),
+                    "Invalid order key"
+                );
+                app.composers.get_mut(&key).unwrap().record.order = Some(rank.to_string());
+                app.save_draft(&key);
+                app.rebuild_items();
+            }
+            if matches!(kind, "thread.pin" | "thread.unpin")
+                && app.is_starred(&key) != (kind == "thread.pin")
+            {
+                app.toggle_star(&key);
+                ensure!(
+                    app.is_starred(&key) == (kind == "thread.pin"),
+                    "Cannot update star"
+                );
+            }
+        }
         "thread.metadata.update" => super::source::metadata(app, &key, cmd, &id)?,
 
         "run.interrupt" | "thread.stop" => {
