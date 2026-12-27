@@ -6,6 +6,7 @@
 mod actions;
 mod background;
 mod blocks;
+mod browser;
 mod catalog;
 mod compose;
 mod computers;
@@ -24,8 +25,8 @@ mod providers;
 mod remote;
 mod rewind;
 use interlinked_host::runner;
-mod scenes;
 mod pr_watch;
+mod scenes;
 mod semantic;
 mod service;
 #[path = "terminal/shell.rs"]
@@ -201,6 +202,13 @@ fn show_icon_when_unbundled() {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--browser-mcp") {
+        if let Err(e) = interlinked_host::browser::stdio() {
+            eprintln!("{e:#}");
+            std::process::exit(1)
+        }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--mcp") {
         if let Err(e) = remote::external::stdio() {
             eprintln!("{e:#}");

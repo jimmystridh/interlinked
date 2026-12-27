@@ -1,3 +1,4 @@
+pub mod browser;
 pub mod catalog;
 pub mod handoff;
 pub mod jobs;

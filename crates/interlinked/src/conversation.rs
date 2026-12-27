@@ -457,6 +457,7 @@ impl App {
             .cloned()
             .collect();
         let spec = runner::RunSpec {
+            browser: self.browser.access(key),
             linked,
             settings: self.settings.clone(),
             source,

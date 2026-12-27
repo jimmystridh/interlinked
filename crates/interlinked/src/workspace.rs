@@ -520,6 +520,7 @@ impl App {
             if let Some(recording) = self.voice.recording.as_mut().filter(|r| r.key == key) {
                 recording.key = native.clone();
             }
+            self.browser.rebind(&key, &native);
             if let Some(choice) = &r.choice {
                 if let Err(e) = self
                     .models

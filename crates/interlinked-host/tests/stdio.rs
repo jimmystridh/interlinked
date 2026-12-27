@@ -391,6 +391,7 @@ fn reconnecting_after_approval_never_restarts_the_turn() {
     let request = || Request::Start {
         id,
         job: Box::new(Job {
+            browser: None,
             target: Target::Resume {
                 key: key.clone(),
                 cwd: root.display().to_string(),

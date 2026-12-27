@@ -403,6 +403,8 @@ pub enum Target {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Job {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<crate::browser::Access>,
     pub target: Target,
     pub choice: Choice,
     pub mode: Mode,

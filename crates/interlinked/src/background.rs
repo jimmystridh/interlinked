@@ -23,6 +23,8 @@ const LABEL: &str = "dev.interlinked.background";
 #[derive(Serialize, Deserialize)]
 struct LocalTurn {
     #[serde(default)]
+    browser: Option<interlinked_host::browser::Access>,
+    #[serde(default)]
     linked: Vec<crate::catalog::SessionKey>,
     profile: PathBuf,
     source: ConversationMeta,
@@ -44,6 +46,7 @@ fn profile() -> (HistoryRoots, Settings) {
 pub fn launch(history: &AgentHistory, id: Uuid, spec: RunSpec, channel: Channel) -> Result<()> {
     let data = history.data_dir();
     let task = LocalTurn {
+        browser: spec.browser,
         linked: spec.linked,
         profile: data.into(),
         source: spec.source,
@@ -79,6 +82,7 @@ fn worker(id: Uuid) -> Result<()> {
         runner::run(
             &history,
             RunSpec {
+                browser: task.browser,
                 linked: task.linked,
                 settings,
                 source: task.source,

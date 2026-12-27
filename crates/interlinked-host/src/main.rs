@@ -248,6 +248,7 @@ fn prepare(
     };
     let (_, steering) = tokio::sync::mpsc::unbounded_channel();
     Ok(RunSpec {
+        browser: None,
         linked,
         settings: Settings::discover(),
         source,
@@ -451,6 +452,9 @@ fn serve() -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--browser-mcp") {
+        return interlinked_host::browser::stdio();
+    }
     let mut args = std::env::args().skip(1);
     let command = args.next();
     if command.as_deref() == Some("--shell") {
@@ -477,6 +481,7 @@ fn main() -> Result<()> {
             let mut spec = prepare(&history, job.target, job.choice, job.mode, job.text)?;
             spec.compact = job.compact;
             spec.usage = job.usage;
+            spec.browser = job.browser;
             spec.steering = steering;
             spec.draft.files = unpack(dir, job.files)?;
             runner::run(&history, spec, channel)

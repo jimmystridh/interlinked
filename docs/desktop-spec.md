@@ -45,7 +45,7 @@ and grants. The Jira Keychain service identifier stays unchanged.
 
 - Settings: `~/.config/interlinked/config.json`. Shared keys (Harness commands, preferred terminal) are read by every frontend; TUI view state keeps its existing top-level keys; GUI view state lives under `"desktop": { … }`. Writes re-read, merge only changed keys, and replace the file atomically (temp file + rename).
 - Claude desktop app (read-only): Cowork sessions are listed from the app's `local-agent-mode-sessions` records and the transcripts its VM kept, with the app's title, archive state and the user-picked folder as Working directory; they show "Cowork" instead of the Harness name and offer no Resume, rename, archive, duplicate or move. Code-tab sessions are ordinary Claude Code transcripts that the app also lists; they show "Claude desktop" instead of the Harness name and take the app's title unless renamed. Copying to "Claude Code (desktop app)" writes the Claude Code transcript and opens `claude://resume?session=<id>`, the app's own link for taking a terminal session into its Code tab: the app, launched if needed, writes its record under the account it is signed in to and opens the copy, with no restart (it reads its session list only at start). It needs the Session's folder to exist. Demo mode never opens the link; if opening fails, the copy stays in Claude Code's history and the app lists it after a restart. The app's session folders are watched.
-- Transcript links: web links open in the browser; links to local files and folders (absolute, `~/`, `file://`, or relative to the Working directory, with any `:line`, `:line:col` or `#L12` suffix dropped) open in their default app; files that would run are revealed in Finder instead; a file that is gone says so.
+- Loopback links open in the Session browser and other web links use the system browser. Links to local files and folders (absolute, `~/`, `file://`, or relative to the Working directory, with any `:line`, `:line:col` or `#L12` suffix dropped) open in their default app; files that would run are revealed in Finder instead; a file that is gone says so.
 - Data: `~/.local/share/interlinked/` — `labels.json` (Labels and which Sessions have them, written and watched like Stars), `stars.json` (Stars; the TUI marks them `★` and toggles with `*`, `ah star` / `ah unstar` / `ah list --starred` in the CLI; written like settings: re-read, merge, atomic replace; watched so other frontends' changes show live), `search.sqlite`, `semantic.sqlite` and `models/` (Semantic search, removed by turning it off), and `backups/codex/<id>/<timestamp>.jsonl` before every Codex mutation.
 - Settings window (⌘,): Harness commands, terminal, theme (system/light/dark), search-tool-output default, index status + rebuild, Semantic search (turn on, rebuild, remove).
 
@@ -439,6 +439,20 @@ but cannot call tools or access the network.
 
 Activity contains the opt-in notification switch, Voice and Jira Cloud.
 Alerts identify the session and event. Dictation is an explicit action,
+## Session browser
+
+A Session can have isolated WebKit windows. The palette and `/browser` open
+a preview. Loopback previews on an SSH computer use a local SSH forward
+that ends when the window closes. Element selections, marked regions,
+screenshots and silent GIF clips go to the owning Session’s unsent draft.
+Selecting a different Session does not move a capture or grant.
+
+The window’s Allow agent action binds access to one Session and origin.
+A subsequent non-read-only turn receives the browser MCP tools. A remote
+turn uses reverse SSH forwarding. Tools can inspect, navigate, type, click,
+scroll and capture the viewport. Taking control or closing the window
+revokes access, including requests from a running turn.
+
 ends after one minute and inserts into the originating session without
 sending. The microphone stops when the voice panel or window closes.
 The app can also read the latest assistant reply aloud.

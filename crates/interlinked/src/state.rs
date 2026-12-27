@@ -212,6 +212,7 @@ pub struct App {
     pub settings: Settings,
     pub computers: crate::computers::Computers,
     pub jira: crate::jira::Jira,
+    pub browser: crate::browser::Browser,
     pub voice: crate::native::Voice,
     pub service: crate::service::Service,
     pub dashboard: crate::dashboard::Dashboard,
@@ -352,6 +353,7 @@ impl App {
             panel: None,
             computers: crate::computers::Computers::load(&settings),
             jira: crate::jira::Jira::load(&settings),
+            browser: Default::default(),
             voice: Default::default(),
             service: crate::service::Service::load(&settings),
             dashboard: crate::dashboard::Dashboard::load(&settings),
@@ -524,6 +526,10 @@ impl App {
         match message {
             Message::PullUpdate(event) => {
                 self.pull_update(*event);
+                true
+            }
+            Message::Browser(event) => {
+                self.browser_event(*event);
                 true
             }
             Message::Source(event) => {

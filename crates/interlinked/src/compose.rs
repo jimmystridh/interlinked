@@ -12,6 +12,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("new", "New session"),
     ("model", "Switch model or provider"),
     ("permissions", "Change access"),
+    ("browser", "Open the session browser"),
     ("git", "Source control and branches"),
     ("files", "Browse and edit files"),
     ("worktree", "Isolate a new session"),
@@ -486,7 +487,7 @@ impl App {
         } else {
             args
         };
-        c.draft = TextEdit::new(if branch || matches!(cmd, "goal" | "jira") {
+        c.draft = TextEdit::new(if branch || matches!(cmd, "goal" | "jira" | "browser") {
             ""
         } else {
             &args
@@ -501,6 +502,7 @@ impl App {
                 self.open_models();
             }
             "permissions" => self.panel = Some(Panel::Permissions(false)),
+            "browser" => self.open_browser(&args),
             "git" => self.show_source(crate::source::Tab::Changes),
             "files" => self.show_source(crate::source::Tab::Files),
             "worktree" => self.show_source(crate::source::Tab::Worktrees),

@@ -140,6 +140,22 @@ on a pull request. **Enable 5 agent wakes** lets Interlinked start up to five
 turns in that session for new feedback, failing checks and merge conflicts.
 Check or stop these links in **Activity**.
 
+## Preview a website
+
+Open **Session browser** from the command palette or type
+`/browser localhost:3000`. Localhost links in a transcript open in an
+isolated WebKit window. For a remote session, Interlinked tunnels the
+preview from that computer over SSH.
+
+- **Pick** selects an element, **Annotate** marks a region and **Capture**
+  takes a screenshot. Add a note and review the attachment in the draft.
+- **Record** captures a silent animated GIF of up to 15 seconds and 8 MiB.
+  Stop the recording to add it to the draft.
+- **Allow agent…** shares the current site with the session on the next
+  turn that allows tools. The agent can inspect, click, type, scroll,
+  navigate within that origin and take screenshots. Keep sensitive data
+  out of view. **Take control** or close the window to end access.
+
 ## Use the integrated terminal
 
 Press **⌘J** or click the terminal icon to start a login shell in the

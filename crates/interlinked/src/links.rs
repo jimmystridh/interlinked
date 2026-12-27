@@ -172,6 +172,10 @@ impl App {
             .selected_entry()
             .and_then(|entry| entry.meta.path.clone())
             .map(PathBuf::from);
+        if self.demo.is_none() && crate::browser::loopback_url(link) {
+            self.open_browser(link);
+            return;
+        }
         let opened = match resolve(link, cwd.as_deref()) {
             LinkTarget::Web(url) => tx.open_url(&url).map_err(|error| error.to_string()),
             LinkTarget::Open(path) => tx.open_path(&path).map_err(|error| error.to_string()),

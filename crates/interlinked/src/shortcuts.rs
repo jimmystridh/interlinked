@@ -19,6 +19,7 @@ pub enum Command {
     Computers,
     Remote,
     Mcp,
+    Browser,
     Source,
     Usage,
     Voice,
@@ -239,6 +240,11 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
             Binding {
                 command: Command::Mcp,
                 description: "MCP servers",
+                keys: &[],
+            },
+            Binding {
+                command: Command::Browser,
+                description: "Session browser",
                 keys: &[],
             },
             Binding {
@@ -472,6 +478,7 @@ pub fn run(s: &mut App, command: Command, tx: &mut Tx) -> bool {
         Command::Remote => s.panel = Some(crate::workspace::Panel::Remote),
         Command::Computers => s.show_computers(),
         Command::Mcp => s.show_mcp(),
+        Command::Browser => s.open_browser(""),
         Command::Source => s.show_source(crate::source::Tab::Changes),
         Command::Usage => s.show_dashboard(),
         Command::Voice => s.show_voice(),
@@ -632,7 +639,7 @@ impl App {
                     PreviousTab | NextTab | CloseTab => self.tabs.len() > 1,
                     NextPane => self.split.other.is_some(),
                     Undo => self.toasts.iter().any(|t| t.undo.is_some()),
-                    Terminal => selection.is_some(),
+                    Terminal | Browser => selection.is_some(),
                     Archive => {
                         supports(SessionOperation::Archive) || supports(SessionOperation::Unarchive)
                     }

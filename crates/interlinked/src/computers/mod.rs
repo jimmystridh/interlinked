@@ -318,6 +318,7 @@ impl Route {
             let request = Request::Start {
                 id,
                 job: Box::new(interlinked_host::protocol::Job {
+                    browser: spec.browser,
                     target,
                     choice: spec.choice,
                     mode: spec.mode,

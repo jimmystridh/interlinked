@@ -124,6 +124,7 @@ pub fn executable(harness: Harness) -> Result<(PathBuf, OsString)> {
 }
 
 pub struct RunSpec {
+    pub browser: Option<crate::browser::Access>,
     pub linked: Vec<crate::catalog::SessionKey>,
     pub settings: agent_history_lib::Settings,
     pub source: ConversationMeta,
@@ -139,6 +140,7 @@ pub struct RunSpec {
 
 pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()> {
     let RunSpec {
+        browser,
         linked,
         settings,
         source,
@@ -265,8 +267,13 @@ pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()
             emit(update);
         }),
     };
+    let mut servers = crate::mcp::enabled(&settings, harness, &cwd)?;
+    let _browser_file = browser
+        .filter(|_| mode != Mode::ReadOnly && !compact)
+        .map(|access| access.provision(&mut servers))
+        .transpose()?;
     let request = Request {
-        servers: crate::mcp::enabled(&settings, harness, &cwd)?,
+        servers,
         hidden_skills,
         new_session,
         fork,

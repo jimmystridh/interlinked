@@ -263,6 +263,10 @@ impl App {
     }
 
     pub fn native_event(&mut self, Event { kind, value, token }: Event) {
+        if kind.starts_with("browser-") {
+            self.browser_native(token, &kind, &value);
+            return;
+        }
         if token == self.service.profile {
             match kind.as_str() {
                 "open" => {
