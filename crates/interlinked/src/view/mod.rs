@@ -206,14 +206,23 @@ fn footer(s: &App, k: &'static Kit) -> El {
             );
     }
     if let Some(branch) = &meta.git_branch {
-        left = left
-            .child(icon(&icons::BRANCH, 12.0).color(k.c.icon_faint).ml(8.0))
-            .child(
-                text(branch.clone())
-                    .font(k.ty.small)
-                    .color(k.c.text_faint)
-                    .truncate(),
-            );
+        left = left.child(
+            row()
+                .center_y()
+                .gap(6.)
+                .role("button")
+                .label("Source control")
+                .cursor(rune::Cursor::Pointer)
+                .hover_fill(k.c.surface_hover)
+                .on_press(|s: &mut App| s.show_source(crate::source::Tab::Changes))
+                .child(icon(&icons::BRANCH, 12.).color(k.c.icon_faint).ml(8.))
+                .child(
+                    text(branch.clone())
+                        .font(k.ty.small)
+                        .color(k.c.text_faint)
+                        .truncate(),
+                ),
+        );
     }
     let model = open
         .transcript

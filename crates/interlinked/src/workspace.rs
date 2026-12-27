@@ -115,6 +115,7 @@ impl Record {
 }
 
 pub enum Panel {
+    Source(Box<crate::source::Window>),
     Rewind(Box<crate::rewind::Editor>),
     Goal(crate::goal::Editor),
     Activity,

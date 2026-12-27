@@ -103,6 +103,15 @@ pub fn move_group(
             return Err(HistoryError::Unsupported(b.reason("move linked sessions")));
         }
     }
+    let directories: std::collections::BTreeSet<_> =
+        group.iter().filter_map(|m| m.path.clone()).collect();
+    if !archive {
+        for path in &directories {
+            crate::source::trees::restoring(history, path).map_err(|e| {
+                HistoryError::Unsupported(format!("Could not restore the worktree. {e:#}"))
+            })?;
+        }
+    }
     let change = |m: &ConversationMeta, on: bool| {
         if on {
             history.archive(m)
@@ -133,6 +142,11 @@ pub fn move_group(
                     errors.join(", ")
                 )));
             }
+        }
+    }
+    if archive {
+        for path in directories {
+            crate::source::trees::archived(history, &path);
         }
     }
     Ok(())

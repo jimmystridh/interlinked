@@ -117,7 +117,7 @@ fn protected(name: &str) -> bool {
             .any(|ext| name.ends_with(ext))
 }
 
-fn checked_path(root: &Path, relative: &str) -> Result<PathBuf> {
+pub(crate) fn checked_path(root: &Path, relative: &str) -> Result<PathBuf> {
     ensure!(
         !relative.is_empty()
             && !relative.contains(['\\', ':'])

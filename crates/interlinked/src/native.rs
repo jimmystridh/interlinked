@@ -267,6 +267,14 @@ impl App {
             match kind.as_str() {
                 "open" => {
                     mac::show();
+                    if self.source_pinned() {
+                        self.toast(
+                            "Finish in Source control before switching sessions",
+                            None,
+                            false,
+                        );
+                        return;
+                    }
                     let key = self
                         .catalog
                         .entries()
@@ -309,7 +317,9 @@ impl App {
                 }
                 if self.composers.contains_key(&key) {
                     self.insert_text(&key, &value);
-                    self.panel = None;
+                    if matches!(self.panel, Some(Panel::Voice)) {
+                        self.panel = None;
+                    }
                     if self.selected.as_ref() != Some(&key) {
                         self.toast("Added dictation to the original draft", None, false);
                     }

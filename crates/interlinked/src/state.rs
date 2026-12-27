@@ -520,6 +520,10 @@ impl App {
 
     fn apply(&mut self, message: Message) -> bool {
         match message {
+            Message::Source(event) => {
+                self.source_result(*event);
+                true
+            }
             Message::Rewind(id, restoring, result) => self.checkpoint_ready(id, restoring, result),
             Message::Folders(id, result) => self.folders_loaded(id, result),
             Message::Copied(plan, result) => {
@@ -878,7 +882,9 @@ impl App {
         self.split.second = !self.split.second;
         self.find = None;
         self.models.picker = None;
-        self.panel = None;
+        if !self.source_pinned() {
+            self.panel = None;
+        }
     }
 
     pub fn close_split(&mut self) {
@@ -1228,7 +1234,9 @@ impl App {
             return;
         }
         self.models.picker = None;
-        self.panel = None;
+        if !self.source_pinned() {
+            self.panel = None;
+        }
         let Some(entry) = self.catalog.get(&key) else {
             return;
         };

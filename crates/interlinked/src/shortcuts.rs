@@ -19,6 +19,7 @@ pub enum Command {
     Computers,
     Remote,
     Mcp,
+    Source,
     Usage,
     Voice,
     Jira,
@@ -238,6 +239,11 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
             Binding {
                 command: Command::Mcp,
                 description: "MCP servers",
+                keys: &[],
+            },
+            Binding {
+                command: Command::Source,
+                description: "Source control and pull requests",
                 keys: &[],
             },
             Binding {
@@ -466,6 +472,7 @@ pub fn run(s: &mut App, command: Command, tx: &mut Tx) -> bool {
         Command::Remote => s.panel = Some(crate::workspace::Panel::Remote),
         Command::Computers => s.show_computers(),
         Command::Mcp => s.show_mcp(),
+        Command::Source => s.show_source(crate::source::Tab::Changes),
         Command::Usage => s.show_dashboard(),
         Command::Voice => s.show_voice(),
         Command::Jira => s.show_jira(""),

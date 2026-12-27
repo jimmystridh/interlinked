@@ -12,6 +12,7 @@ type Scene = (&'static str, fn(&mut App));
 
 pub const SCENES: &[Scene] = &[
     ("projects", |_| {}),
+    ("source-control", source_control),
     ("command-palette", |s| {
         open(s, "Retry billing client");
         s.show_commands();
@@ -744,4 +745,50 @@ The fixed clock removed the longest wait."#,
     open.generation = 0;
     open.blocks = crate::blocks::blocks(&t);
     open.transcript = Some(std::sync::Arc::new(t));
+}
+
+fn source_control(s: &mut App) {
+    use crate::source::{Tab, Window};
+    use interlinked_host::source::{git, review};
+    open(s, "Retry billing client");
+    let key = s.selected.clone().unwrap();
+    let mut w = Window::new(
+        Some(key.clone()),
+        "~/code/billing".into(),
+        s.choice(&key),
+        Tab::Changes,
+    );
+    w.status = Some(git::Status {
+        branch: "fix/retry-delay".into(),
+        upstream: "origin/fix/retry-delay".into(),
+        ahead: 1,
+        remotes: vec!["origin".into()],
+        changes: vec![
+            git::Change {
+                path: "src/retry.ts".into(),
+                staged: ' ',
+                unstaged: 'M',
+                conflict: false,
+            },
+            git::Change {
+                path: "tests/client.test.ts".into(),
+                staged: 'M',
+                unstaged: ' ',
+                conflict: false,
+            },
+        ],
+        ..Default::default()
+    });
+    w.patch="diff --git a/src/retry.ts b/src/retry.ts\n--- a/src/retry.ts\n+++ b/src/retry.ts\n@@ -8,4 +8,5 @@\n export function delay(attempt: number) {\n-  const wait = attempt * 100;\n+  const backoff = 100 * 2 ** attempt;\n+  const wait = Math.min(backoff, MAX_DELAY);\n   return wait;\n }\n".into();
+    w.path = Some("src/retry.ts".into());
+    w.source = Some(review::Diff::Unstaged);
+    w.line = Some((
+        "src/retry.ts:10".into(),
+        "+  const wait = Math.min(backoff, MAX_DELAY);".into(),
+    ));
+    w.set(
+        crate::source::Field::Comment,
+        "Add a test for the maximum delay.",
+    );
+    s.panel = Some(crate::workspace::Panel::Source(Box::new(w)));
 }

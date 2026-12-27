@@ -31,6 +31,7 @@ mod service;
 mod shell;
 mod shortcuts;
 mod snooze;
+mod source;
 mod state;
 #[cfg(target_os = "macos")]
 mod terminal;
@@ -97,6 +98,9 @@ fn setup(s: &mut App, waker: rune::Waker) {
 fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let changed = s.drain();
     let ticked = s.tick(clock);
+    if s.poll_source(clock) {
+        tx.wake_after(Duration::from_secs(5));
+    }
     if let Some(delay) = s.poll_blocker(clock) {
         tx.wake_after(delay);
     }
@@ -126,6 +130,10 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.panel.is_some() {
         if event.key == Key::Escape {
+            if s.source_window().is_some() {
+                s.close_source();
+                return true;
+            }
             s.stop_voice(true);
             s.panel = None;
             return true;

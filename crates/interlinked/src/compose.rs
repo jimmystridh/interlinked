@@ -12,6 +12,10 @@ const COMMANDS: &[(&str, &str)] = &[
     ("new", "New session"),
     ("model", "Switch model or provider"),
     ("permissions", "Change access"),
+    ("git", "Source control and branches"),
+    ("files", "Browse and edit files"),
+    ("worktree", "Isolate a new session"),
+    ("pr", "GitHub pull requests and CI"),
     ("usage", "Usage dashboard"),
     ("goal", "Set or review a session goal"),
     ("voice", "Dictate or read a reply aloud"),
@@ -497,6 +501,10 @@ impl App {
                 self.open_models();
             }
             "permissions" => self.panel = Some(Panel::Permissions(false)),
+            "git" => self.show_source(crate::source::Tab::Changes),
+            "files" => self.show_source(crate::source::Tab::Files),
+            "worktree" => self.show_source(crate::source::Tab::Worktrees),
+            "pr" => self.show_source(crate::source::Tab::Pulls),
             "usage" => self.show_dashboard(),
             "goal" => self.edit_goal(&args),
             "computers" => self.show_computers(),

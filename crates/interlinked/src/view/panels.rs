@@ -3,6 +3,7 @@ mod computers;
 mod external;
 mod jira;
 mod rewind;
+mod source;
 mod tools;
 mod transfer;
 mod usage;
@@ -74,6 +75,7 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         return;
     };
     let (heading, contents) = match panel {
+        Panel::Source(w) => return source::view(w, k, layer),
         Panel::Rewind(edit) => ("Edit from here", rewind::view(edit, k)),
         Panel::New { path, harness } => ("New session", new_session(s, k, path, *harness)),
         Panel::Jira => ("Jira Cloud", jira::view(s, k)),
@@ -298,6 +300,7 @@ fn new_session(s: &App, k: &'static Kit, path: &TextEdit, harness: Harness) -> E
         .child(
             line()
                 .justify_end()
+                .child(action(k, "New worktree…", App::isolate_new).key("new-worktree"))
                 .child(submit(k, "Open draft", App::start_new).key("start-draft")),
         )
 }

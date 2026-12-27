@@ -173,6 +173,7 @@ async fn transfer(
                 return Ok(result);
             }
             data @ (Event::Presence { .. }
+            | Event::Source(_)
             | Event::ProjectTools(_)
             | Event::Rewind(_)
             | Event::UsageReport(_)
@@ -251,6 +252,7 @@ pub fn fetch(dest: &str, request: Request) -> Result<Event> {
     let cmd = command(dest)?;
     let deadline = match &request {
         Request::UsageReport => Duration::from_secs(10 * 60),
+        Request::Source { .. } => Duration::from_secs(180),
         _ => Duration::from_secs(65),
     };
     tokio::runtime::Builder::new_current_thread()

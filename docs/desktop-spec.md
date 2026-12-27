@@ -2,6 +2,17 @@
 
 Decisions from the design interview that are not recorded as ADRs. Terms are defined in [`CONTEXT.md`](../CONTEXT.md); architectural decisions live in [`docs/adr/`](adr/).
 
+## Source control
+
+The [source control panel](source-control.md) stays pinned to the selected
+Session and routes typed Git, file, worktree and GitHub operations through
+the same host implementation locally and over SSH. Request IDs prevent
+late responses from updating another panel. Git operations run off the UI
+thread. Unsent inline review comments go to the composer. Publishing to
+GitHub requires a separate confirmation. Managed worktree cleanup follows
+successful archive of the full linked Session group and retains the branch.
+Restoring the group first recovers a missing managed checkout.
+
 ## Scope
 
 - A native desktop workspace for Sessions from every Harness, built on Rune + `rune-kit` (ADR 0002), styled with `rune-theme-opencode` (OpenCode desktop look), light and dark following the system.

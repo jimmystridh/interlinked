@@ -1,0 +1,37 @@
+# Source control in a session
+
+Click the branch in the footer or right-click a live session and choose **Source control…**. You can also use the command palette or enter `/git`, `/files`, `/worktree` or `/pr` in the composer.
+
+The Mac sends operations to the computer that owns the session. For an SSH session, update `interlinked-host` there and make sure Git is available to the SSH user. Use a trusted repository. Git uses the checkout's configuration, credentials and hooks. These are your own actions, independent of the agent's permissions. No source control commands are exposed to paired phones.
+
+## Review and commit
+
+- In **Changes**, select a path to see its working tree or staged patch. Use **Edit** to open the file. Stage or unstage individual paths or all changes, enter a commit message and choose **Commit staged**. Refresh if an agent or another window has updated the index.
+- **Branches** creates and switches to a branch from the current checkout. Switching to an existing local branch requires a clean working tree. **Push** sets an upstream on the first push. **Pull** fast-forwards only. **Pull and merge** allows a merge commit if the two histories diverge.
+- If a merge stops with conflicts, refresh. **Ours** and **Theirs** replace a whole file with the chosen side and stage it. To combine both sides, use **Edit**, save, return to **Changes** and stage the resolved file. Check the staged diff and choose **Commit merge**. For rebase conflicts, Git's “ours” refers to the branch being rebased onto.
+- In **History**, select one of the last 100 commits or enter a branch or commit and choose **Compare**. The comparison shows changes from its common ancestor with HEAD to HEAD. The initial comparison branch comes from the remote's default branch when available.
+
+## Edit and discuss code
+
+**Files** searches tracked and untracked paths by name. Open and save existing UTF-8 files up to 512 KiB. Interlinked checks for external edits before replacing a file. If you see a stale file warning, copy your edits before discarding them and reopening the file. Symlinks and protected paths such as `.git` and `.env` cannot be edited here.
+
+Choose **Review lines** or open a diff. Select a line and write feedback, then choose **Add to draft**. This inserts the path, line number, snippet and comment into the current session's composer. Removed lines use the old path and line number. You can add more comments before sending. Review patches are limited to 1 MiB.
+
+## Give a session its own branch
+
+In **New session**, choose a computer, provider and project folder, then **New worktree…**. From an existing session, use **Worktrees**. Accept the generated branch name or replace it. The starting revision defaults to HEAD. **Create worktree and draft** opens a fresh draft on the new branch. Existing sessions stay where they are. Uncommitted changes stay in the original checkout.
+
+Turn on **Clean up on archive** to remove the checkout after the last live session is archived. The branch is kept. Restoring the session checks out the saved branch at its current tip in the original folder. If another checkout is using that branch, free it before restoring.
+
+Cleanup skips modified, untracked and ignored files, changed branches, live sessions, drafts and unfinished Git operations. To retry, open **Worktrees** in a different checkout of the same repository and choose **Remove checkout**. Only worktrees created by Interlinked are eligible. Worktrees and their records live under the owning computer's Interlinked data directory.
+
+## Pull requests and CI
+
+Sign in with `gh auth login --hostname github.com` on the checkout computer. The **Pull requests** tab uses its GitHub CLI and the repository's `origin`, or its only remote if no origin exists. It lists up to 100 open pull requests.
+
+1. Push your branch, choose **New pull request**, check the base branch and enter a title and description. Create a draft or open it for review.
+2. Select a pull request to see review feedback, merge status and checks. Watching refreshes the selected pull request every 45 seconds while open. Writing feedback pauses automatic refresh. Use **Diff** to discuss specific lines with your agent.
+3. Use **GitHub review** to post a comment, approve or request changes on GitHub. You can mark drafts ready, change the base branch or merge using merge commit, squash or rebase. Confirm the repository and action. The app checks the reviewed head and base again and passes the expected head to GitHub when merging.
+4. To stack a change, set the base to the branch below it. **Based on** and **Next** navigate linked requests. To manage a local stack, install the official extension with `gh extension install github/gh-stack` if `gh stack` is missing. **Stack** initializes two or more existing local branches in bottom-to-top order. You can rebase, resolve conflicts and continue or abort. **Publish stack** uses `gh stack submit --auto` to push branches, update bases and create draft PRs. Local stack operations require a single remote named `origin`.
+
+If a network operation times out, check the repository or GitHub before retrying.

@@ -7,6 +7,7 @@ pub mod protocol;
 pub mod providers;
 pub mod rewind;
 pub mod runner;
+pub mod source;
 pub mod transfer;
 pub mod usage;
 pub mod workspace;

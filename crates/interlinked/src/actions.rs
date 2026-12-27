@@ -37,17 +37,19 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
             .and_then(|r| r.start.as_ref()?.bound.as_ref())
             .is_some();
         return Some(
-            PopupMenu::new().item(
-                PopupItem::new(
-                    "discard",
-                    if waiting {
-                        "Remove local draft only"
-                    } else {
-                        "Discard unsent session"
-                    },
-                )
-                .enabled(!s.running(key)),
-            ),
+            PopupMenu::new()
+                .item(PopupItem::new("source", "Source control…"))
+                .item(
+                    PopupItem::new(
+                        "discard",
+                        if waiting {
+                            "Remove local draft only"
+                        } else {
+                            "Discard unsent session"
+                        },
+                    )
+                    .enabled(!s.running(key)),
+                ),
         );
     }
     let meta = s.catalog.get(key)?.meta.clone();
@@ -56,6 +58,9 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
     let change = |id: &str, label: &str| PopupItem::new(id, label).enabled(blocker.is_none());
     let preferred = s.terminal();
     let mut menu = PopupMenu::new().item(PopupItem::new("tab", "Open in tab"));
+    if !meta.archived && meta.path.is_some() {
+        menu = menu.item(PopupItem::new("source", "Source control…"));
+    }
     if let Some(blocker) = blocker {
         menu = menu
             .item(PopupItem::new("open-elsewhere", blocker.reason("change it")).enabled(false))
@@ -207,6 +212,13 @@ pub fn session_menu_for_tests(s: &App, key: &SessionKey) -> PopupMenu {
 }
 
 pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
+    if action == "source" {
+        if s.selected.as_ref() != Some(key) {
+            s.select(key.clone());
+        }
+        s.show_source(crate::source::Tab::Changes);
+        return;
+    }
     if action == "tab" {
         s.open_tab(key.clone());
         return;
@@ -470,15 +482,8 @@ pub(crate) fn move_group(
     archive: bool,
 ) -> agent_history_lib::Result<()> {
     use agent_history_lib::HistoryError;
-    let change = |meta: &agent_history_lib::ConversationMeta, archive: bool| {
-        if archive {
-            history.archive(meta)
-        } else {
-            history.unarchive(meta)
-        }
-    };
     let Some(pair) = pair else {
-        return change(root, archive).map(|_| ());
+        return interlinked_host::transfer::move_group(history, vec![root.clone()], archive);
     };
     let scope = if archive {
         SessionScope::Live
