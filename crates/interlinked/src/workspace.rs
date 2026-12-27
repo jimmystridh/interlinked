@@ -22,6 +22,7 @@ pub enum Kind {
     #[default]
     New,
     Fork,
+    Rewind,
     Side,
     Delegate,
 }
@@ -30,6 +31,7 @@ impl Kind {
         match self {
             Self::New => "New session",
             Self::Fork => "Fork",
+            Self::Rewind => "Rewind",
             Self::Side => "Side chat",
             Self::Delegate => "Delegate",
         }
@@ -113,6 +115,7 @@ impl Record {
 }
 
 pub enum Panel {
+    Rewind(Box<crate::rewind::Editor>),
     Goal(crate::goal::Editor),
     Activity,
     Computers,
@@ -414,7 +417,7 @@ impl App {
         self.create_local(cwd, choice, Some(relation), Some(seed), fork, prompt);
     }
 
-    fn create_local(
+    pub(crate) fn create_local(
         &mut self,
         cwd: String,
         choice: Choice,

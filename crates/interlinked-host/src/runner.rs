@@ -244,6 +244,21 @@ pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()
         _ => bail!("Unsupported harness"),
     }
     .to_owned();
+    let recording = crate::rewind::Recording::begin(history, dir, target.as_ref())?;
+    let sent = draft.display();
+    let root = cwd.clone();
+    let bound = Arc::new(OnceLock::new());
+    let Channel { emit, stop } = channel;
+    let session = bound.clone();
+    let channel = Channel {
+        stop,
+        emit: Arc::new(move |update| {
+            if let Update::Bound(id) = &update {
+                let _ = session.set(id.clone());
+            }
+            emit(update);
+        }),
+    };
     let request = Request {
         servers: crate::mcp::enabled(&settings, harness, &cwd)?,
         new_session,
@@ -270,14 +285,18 @@ pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()
         .worker_threads(2)
         .enable_all()
         .build()?;
-    runtime.block_on(async {
+    let result = runtime.block_on(async {
         match harness {
             Harness::Codex => codex(request, &channel).await,
             Harness::Claude => claude(request, &channel).await,
             Harness::Antigravity => antigravity::run(request, &channel).await,
             _ => bail!("Unsupported harness"),
         }
-    })
+    });
+    if let (Some(rec), Some(id)) = (recording, bound.get()) {
+        let _ = rec.finish(history, harness, id, &root, &sent);
+    }
+    result
 }
 
 const INTERRUPT_WAIT: Duration = Duration::from_secs(3);

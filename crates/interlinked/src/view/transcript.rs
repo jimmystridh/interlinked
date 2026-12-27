@@ -157,16 +157,29 @@ fn block_row(s: &App, i: usize, k: &'static Kit, second: bool) -> El {
         let content = if let Some(message) = message {
             let key = open.key.clone();
             let writable = s.composers.contains_key(&key);
+            let rewind =
+                (writable && matches!(block.kind, BlockKind::User) && !message.trim().is_empty())
+                    .then(|| turn.key.clone());
             content.on_secondary_press(move |_: &mut App, press, tx: &mut rune::Tx| {
                 let mut menu =
                     rune::PopupMenu::new().item(rune::PopupItem::new("copy", "Copy message"));
                 if writable {
                     menu = menu.item(rune::PopupItem::new("quote", "Quote in reply"));
                 }
+                if rewind.is_some() {
+                    menu = menu.item(rune::PopupItem::new("rewind", "Edit from here…"));
+                }
+                let rewind = rewind.clone();
                 let message = message.clone();
                 let key = key.clone();
                 tx.popup_menu(menu, press, move |s: &mut App, picked, tx| match picked {
                     Some("copy") => tx.copy(message.clone()),
+                    Some("rewind") => {
+                        if let Some(turn) = rewind.as_ref() {
+                            s.select(key.clone());
+                            s.edit_from_here(turn);
+                        }
+                    }
                     Some("quote") => {
                         s.select(key.clone());
                         let mut quote = message

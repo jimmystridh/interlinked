@@ -209,6 +209,13 @@ start read-only. A Delegate's permissions are limited by the parent mode at
 creation. Stop group interrupts the parent and running Delegates. Bringing
 an answer back inserts it into the parent draft for review.
 
+### Rewind
+
+**Edit from here…** opens a Related Session draft with the preceding context
+and the selected prompt. The source remains intact. Eligible isolated linked
+Git worktrees also support reviewed file restore from a checkpoint. See
+[rewind safeguards and retention](rewind.md).
+
 ### Models and handoffs
 
 The model control and ⇧⌘M open a searchable picker for Codex, Claude Code and Antigravity.

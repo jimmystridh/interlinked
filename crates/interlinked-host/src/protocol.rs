@@ -379,6 +379,7 @@ pub struct Attachment {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
+    Rewind(crate::rewind::Request),
     Detail {
         key: SessionKey,
         cwd: String,
@@ -476,6 +477,7 @@ impl Busy {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Event {
+    Rewind(crate::rewind::Preview),
     Detail(Box<Detail>),
     Transfer(crate::transfer::Response),
     Hello {

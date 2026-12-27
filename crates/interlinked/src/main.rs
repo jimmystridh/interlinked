@@ -22,6 +22,7 @@ mod native;
 mod presence;
 mod providers;
 mod remote;
+mod rewind;
 use interlinked_host::runner;
 mod scenes;
 mod semantic;

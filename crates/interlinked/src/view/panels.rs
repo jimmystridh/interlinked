@@ -1,6 +1,7 @@
 mod activity;
 mod computers;
 mod jira;
+mod rewind;
 mod transfer;
 
 use agent_history_lib::{Harness, Part, Role};
@@ -70,6 +71,7 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         return;
     };
     let (heading, contents) = match panel {
+        Panel::Rewind(edit) => ("Edit from here", rewind::view(edit, k)),
         Panel::New { path, harness } => ("New session", new_session(s, k, path, *harness)),
         Panel::Jira => ("Jira Cloud", jira::view(s, k)),
         Panel::Voice => ("Voice", activity::voice(s, k)),

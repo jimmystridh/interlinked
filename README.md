@@ -118,6 +118,13 @@ Droid and OpenCode keep their existing browsing and supported
 actions. **R** still opens a supported session in a terminal. **T** copies
 a conversation to a different harness with a new ID.
 
+### Edit an earlier prompt
+
+Right-click one of your prompts and choose **Edit from here…**. Interlinked
+opens a new draft with the earlier context and keeps the original session.
+In an isolated linked Git worktree you can also preview and restore files
+from an eligible checkpoint. See [rewind and file recovery](docs/rewind.md).
+
 ## Use the integrated terminal
 
 Press **⌘J** or click the terminal icon to start a login shell in the
@@ -348,8 +355,7 @@ in T3 Code to restore a session. Keep the Mac on its live list while using
 the phone.
 
 Review shows recorded edits in order. Counts reflect the individual edits,
-including repeated changes to a file. Interlinked does not take Git snapshots
-or support reverting from the phone. Use the Mac to change permissions and
+including repeated changes to a file. Use the Mac to rewind from an eligible worktree checkpoint. Use the Mac to change permissions and
 answer secret questions. Git actions, browser previews, background push
 and T3 Connect relay features are unavailable over this local connection.
 

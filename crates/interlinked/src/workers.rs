@@ -39,6 +39,11 @@ const SEMANTIC_INTERVAL: Duration = Duration::from_secs(120);
 const SEARCH_HITS: usize = 50;
 
 pub enum Message {
+    Rewind(
+        uuid::Uuid,
+        bool,
+        Result<interlinked_host::rewind::Preview, String>,
+    ),
     Folders(
         uuid::Uuid,
         Result<interlinked_host::transfer::Folders, String>,

@@ -511,6 +511,7 @@ impl App {
 
     fn apply(&mut self, message: Message) -> bool {
         match message {
+            Message::Rewind(id, restoring, result) => self.checkpoint_ready(id, restoring, result),
             Message::Folders(id, result) => self.folders_loaded(id, result),
             Message::Copied(plan, result) => {
                 self.copy_received(plan, result);

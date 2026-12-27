@@ -331,6 +331,9 @@ fn serve() -> Result<()> {
     let roots = HistoryRoots::discover();
     let history = AgentHistory::with_roots(roots.clone());
     match request {
+        Request::Rewind(req) => send(Event::Rewind(interlinked_host::rewind::execute(
+            &history, req,
+        )?)),
         Request::Start { id, job } => {
             jobs::launch(&roots.data_dir, id, &job)?;
             jobs::follow(&roots.data_dir, id, input, send)

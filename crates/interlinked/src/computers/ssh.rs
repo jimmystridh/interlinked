@@ -173,6 +173,7 @@ async fn transfer(
                 return Ok(result);
             }
             data @ (Event::Presence { .. }
+            | Event::Rewind(_)
             | Event::Catalog { .. }
             | Event::Transcript { .. }
             | Event::Detail(_)
