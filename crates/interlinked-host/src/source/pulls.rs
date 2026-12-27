@@ -7,6 +7,11 @@ use serde_json::Value;
 pub enum Request {
     List,
     View(u64),
+    ReviewBoard {
+        number: u64,
+        head: String,
+        base: String,
+    },
     Patch {
         number: u64,
         head: String,
@@ -49,6 +54,27 @@ pub enum Action {
     Changes(String),
     Retarget(String),
     Ready,
+    Inline {
+        path: String,
+        line: usize,
+        left: bool,
+        body: String,
+    },
+    Reply {
+        id: u64,
+        body: String,
+    },
+    Resolve {
+        thread: String,
+        resolved: bool,
+    },
+    Viewed {
+        path: String,
+        viewed: bool,
+    },
+    Reviewer(String),
+    AutoMerge(bool),
+    Revert,
     Merge(Method),
 }
 
@@ -89,6 +115,7 @@ pub struct Detail {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Response {
+    Board(Value),
     List {
         repo: String,
         default: String,
@@ -203,6 +230,36 @@ pub fn execute(repo: &Repo, expected: &str, request: Request) -> Result<Response
     dispatch(repo, &name, &remote, request, |args| repo.gh(args))
 }
 
+fn board(
+    name: &str,
+    number: u64,
+    head: &str,
+    base: &str,
+    gh: &impl Fn(&[&str]) -> Result<String>,
+) -> Result<Value> {
+    let (owner, repo) = name.split_once('/').context("Invalid repository")?;
+    let query="query=query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){headRefOid baseRefName files(first:100){totalCount nodes{path additions deletions viewerViewedState}} reviewThreads(first:50){totalCount nodes{id isResolved viewerCanResolve viewerCanUnresolve path line comments(first:20){nodes{databaseId body author{login}}}}}}}}";
+    let raw = gh(&[
+        "api",
+        "graphql",
+        "-f",
+        query,
+        "-f",
+        &format!("owner={owner}"),
+        "-f",
+        &format!("repo={repo}"),
+        "-F",
+        &format!("number={number}"),
+    ])?;
+    let mut result: Value = serde_json::from_str(&raw)?;
+    let data = &mut result["data"]["repository"]["pullRequest"];
+    ensure!(
+        data["headRefOid"] == head && data["baseRefName"] == base,
+        "Pull request changed. Refresh first."
+    );
+    Ok(data.take())
+}
+
 fn dispatch(
     repo: &Repo,
     name: &str,
@@ -241,6 +298,9 @@ fn dispatch(
                 default: base.trim().to_owned(),
                 pulls: serde_json::from_str(&raw)?,
             }
+        }
+        Request::ReviewBoard { number, head, base } => {
+            Response::Board(board(name, number, &head, &base, &gh)?)
         }
         Request::View(n) => {
             let v=view(n,&format!("{FIELDS},body,reviewDecision,mergeStateStatus,statusCheckRollup,comments,reviews"))?;
@@ -312,15 +372,127 @@ fn dispatch(
             base,
             action,
         } => {
-            let current = view(number, "headRefOid,baseRefName,state")?;
+            let current = view(number, "id,headRefOid,baseRefName,state")?;
+            let pr_id = || current["id"].as_str().context("Missing pull request ID");
             ensure!(
-                current["state"] == "OPEN"
+                current["state"]
+                    == if matches!(action, Action::Revert) {
+                        "MERGED"
+                    } else {
+                        "OPEN"
+                    }
                     && current["headRefOid"] == head
                     && current["baseRefName"] == base,
                 "Pull request changed. Refresh and review it first."
             );
             let n = number.to_string();
             match action {
+                Action::Inline {
+                    path,
+                    line,
+                    left,
+                    body,
+                } => {
+                    ensure!(
+                        !path.is_empty() && line > 0 && !body.trim().is_empty(),
+                        "Select a line and write feedback."
+                    );
+                    gh(&[
+                        "api",
+                        "--method",
+                        "POST",
+                        &format!("repos/{name}/pulls/{number}/comments"),
+                        "-f",
+                        &format!("commit_id={head}"),
+                        "-f",
+                        &format!("path={path}"),
+                        "-F",
+                        &format!("line={line}"),
+                        "-f",
+                        if left { "side=LEFT" } else { "side=RIGHT" },
+                        "-f",
+                        &format!("body={body}"),
+                    ])?;
+                }
+                Action::Reply { id, body } => {
+                    ensure!(id > 0 && !body.trim().is_empty(), "Enter a reply.");
+                    gh(&[
+                        "api",
+                        "--method",
+                        "POST",
+                        &format!("repos/{name}/pulls/{number}/comments/{id}/replies"),
+                        "-f",
+                        &format!("body={body}"),
+                    ])?;
+                }
+                Action::Resolve { thread, resolved } => {
+                    let data = board(name, number, &head, &base, &gh)?;
+                    let permission = if resolved {
+                        "viewerCanResolve"
+                    } else {
+                        "viewerCanUnresolve"
+                    };
+                    ensure!(
+                        data["reviewThreads"]["nodes"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|node| node["id"] == thread && node[permission] == true),
+                        "Thread changed or missing permission."
+                    );
+                    let op = if resolved {
+                        "resolveReviewThread"
+                    } else {
+                        "unresolveReviewThread"
+                    };
+                    gh(&["api","graphql","-f",&format!("query=mutation($id:ID!){{{op}(input:{{threadId:$id}}){{thread{{isResolved}}}}}}"),"-f",&format!("id={thread}")])?;
+                }
+                Action::Viewed { path, viewed } => {
+                    let op = if viewed {
+                        "markFileAsViewed"
+                    } else {
+                        "unmarkFileAsViewed"
+                    };
+                    gh(&["api","graphql","-f",&format!("query=mutation($id:ID!,$path:String!){{{op}(input:{{pullRequestId:$id,path:$path}}){{clientMutationId}}}}"),"-f",&format!("id={}",pr_id()?),"-f",&format!("path={path}")])?;
+                }
+                Action::Reviewer(login) => {
+                    ensure!(
+                        login.starts_with(|c: char| c.is_ascii_alphanumeric())
+                            && login.len() <= 39
+                            && login
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || c == b'-'),
+                        "Enter one GitHub username."
+                    );
+                    gh(&["pr", "edit", &n, "--repo", name, "--add-reviewer", &login])?;
+                }
+                Action::AutoMerge(enable) => {
+                    if enable {
+                        gh(&[
+                            "pr",
+                            "merge",
+                            &n,
+                            "--repo",
+                            name,
+                            "--auto",
+                            "--squash",
+                            "--match-head-commit",
+                            &head,
+                        ])?;
+                    } else {
+                        gh(&["pr", "merge", &n, "--repo", name, "--disable-auto"])?;
+                    }
+                }
+                Action::Revert => {
+                    let raw=gh(&["api","graphql","-f","query=mutation($id:ID!){revertPullRequest(input:{pullRequestId:$id,draft:true}){revertPullRequest{url}}}","-f",&format!("id={}",pr_id()?)])?;
+                    let v: Value = serde_json::from_str(&raw)?;
+                    return Ok(Response::Done(
+                        v["data"]["revertPullRequest"]["revertPullRequest"]["url"]
+                            .as_str()
+                            .context("Check GitHub for the revert PR.")?
+                            .into(),
+                    ));
+                }
                 Action::Merge(method) => {
                     let flag = match method {
                         Method::Merge => "--merge",
@@ -514,7 +686,24 @@ mod tests {
         assert!(writes.borrow().is_empty());
         run(act("a", "trunk", approve)).unwrap();
         run(act("a", "trunk", Action::Merge(Method::Squash))).unwrap();
+        assert!(run(act("b", "trunk", Action::AutoMerge(true))).is_err());
+        assert!(run(act("a", "trunk", Action::Reviewer("--repo".into()))).is_err());
+        assert!(run(act("a", "trunk", Action::Revert)).is_err());
+        run(act(
+            "a",
+            "trunk",
+            Action::Inline {
+                path: "file.rs".into(),
+                line: 7,
+                left: true,
+                body: "Rename".into(),
+            },
+        ))
+        .unwrap();
+        run(act("a", "trunk", Action::AutoMerge(true))).unwrap();
         let calls = writes.borrow();
+        assert!(calls[2].contains("commit_id=a -f path=file.rs -F line=7 -f side=LEFT"));
+        assert!(calls[3].contains("--auto --squash --match-head-commit a"));
         assert!(
             calls[0].contains("repos/acme/demo/pulls/7/reviews -f event=APPROVE -f commit_id=a")
         );

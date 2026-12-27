@@ -16,6 +16,11 @@ pub enum Request {
         offset: usize,
     },
     Read(String),
+    Compare(String),
+    Preview {
+        path: String,
+        member: Option<String>,
+    },
     Save {
         path: String,
         revision: String,
@@ -50,6 +55,13 @@ pub enum Response {
         total: usize,
     },
     Document(Document),
+    OnDisk(Document),
+    Pdf(String),
+    Archive {
+        path: String,
+        entries: Vec<String>,
+        preview: Option<String>,
+    },
     Saved(Document),
     History(Vec<(String, String)>),
     Patch {
@@ -170,6 +182,69 @@ fn patch(repo: &Repo, source: &Diff, path: Option<&str>) -> Result<String> {
     Ok(text)
 }
 
+fn preview(repo: &Repo, path: String, member: Option<String>) -> Result<Response> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let path_on_disk = checked_path(&repo.root, &path)?;
+    ensure!(path_on_disk.is_file(), "Select a regular file");
+    let mut file = fs::File::open(path_on_disk)?;
+    let info = file.metadata()?;
+    ensure!(
+        info.is_file() && info.len() <= 16 * 1024 * 1024,
+        "Select a regular file up to 16 MiB."
+    );
+    if path.to_lowercase().ends_with(".pdf") {
+        ensure!(
+            info.len() <= 6 * 1024 * 1024,
+            "PDF preview is limited to 6 MiB."
+        );
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take(6 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.starts_with(b"%PDF-") && bytes.len() <= 6 * 1024 * 1024,
+            "Unsupported PDF"
+        );
+        return Ok(Response::Pdf(STANDARD.encode(bytes)));
+    }
+    ensure!(
+        path.to_lowercase().ends_with(".zip"),
+        "Select a ZIP archive."
+    );
+    let mut archive = zip::ZipArchive::new(file)?;
+    let entries = archive
+        .file_names()
+        .filter_map(Result::ok)
+        .filter(|n| !n.ends_with('/'))
+        .take(2000)
+        .map(|s| s.into_owned())
+        .collect::<Vec<_>>();
+    let preview = if let Some(name) = member {
+        let mut text = String::new();
+        let entry = archive.by_name(&name)?;
+        ensure!(
+            entry.size() <= MAX_FILE as u64 && entry.is_file(),
+            "Select a text file up to 512 KiB."
+        );
+        entry
+            .take(MAX_FILE as u64 + 1)
+            .read_to_string(&mut text)
+            .context("Not UTF-8 text")?;
+        ensure!(
+            text.len() <= MAX_FILE && !text.contains('\0'),
+            "Not a previewable text file."
+        );
+        Some(format!("{name}\n\n{text}"))
+    } else {
+        None
+    };
+    Ok(Response::Archive {
+        path,
+        entries,
+        preview,
+    })
+}
+
 pub fn execute(repo: &Repo, request: Request) -> Result<Response> {
     Ok(match request {
         Request::Files { query, offset } => {
@@ -196,6 +271,8 @@ pub fn execute(repo: &Repo, request: Request) -> Result<Response> {
                 total,
             }
         }
+        Request::Preview { path, member } => preview(repo, path, member)?,
+        Request::Compare(path) => Response::OnDisk(document(repo, &path)?),
         Request::Read(path) => Response::Document(document(repo, &path)?),
         Request::Save {
             path,
@@ -216,4 +293,31 @@ pub fn execute(repo: &Repo, request: Request) -> Result<Response> {
             Response::Patch { source, path, text }
         }
     })
+}
+
+#[test]
+fn preview_reads_zip_members_without_extracting_and_checks_pdf_header() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let repo = Repo {
+        root: dir.path().to_path_buf(),
+    };
+    let file = fs::File::create(repo.root.join("bundle.zip")).unwrap();
+    let mut zip = zip::ZipWriter::new(file);
+    zip.start_file("nested/info.txt", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"hello").unwrap();
+    zip.finish().unwrap();
+    assert!(
+        matches!(preview(&repo,"bundle.zip".into(),Some("nested/info.txt".into())).unwrap(),Response::Archive{entries,preview:Some(text),..} if entries.len()==1 && text.ends_with("hello"))
+    );
+    assert!(!repo.root.join("nested").exists());
+    let path = repo.root.join("doc.pdf");
+    fs::write(&path, "text").unwrap();
+    assert!(preview(&repo, "doc.pdf".into(), None).is_err());
+    fs::write(path, "%PDF-1.6").unwrap();
+    assert!(matches!(
+        preview(&repo, "doc.pdf".into(), None).unwrap(),
+        Response::Pdf(_)
+    ));
 }

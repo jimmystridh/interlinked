@@ -16,6 +16,7 @@ path = "src/main.rs"
 interlinked-host = { path = "../interlinked-host" }
 anyhow = "1"
 base64 = "0.22"
+csv = "1.4"
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "form", "query", "tokio", "ws"] }
 portable-pty = "0.9"

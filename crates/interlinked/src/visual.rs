@@ -2,6 +2,10 @@
 mod interactive;
 pub mod resource;
 pub use interactive::tool_preview;
+
+pub fn preview_file(s: &mut App, html: String) {
+    interactive::Preview { html, app: None }.show(s, false);
+}
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{Cursor, Read};

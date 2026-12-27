@@ -35,6 +35,13 @@ fn area(w: &Window, k: &'static Kit, field: Field, label: &'static str, rows: us
         .line_home_end(true)
         .scroll_bar(true)
         .width(None)
+        .on_change(move |s: &mut App, _| {
+            let now = s.clock;
+            if let Some(w) = s.source_mut().filter(|_| matches!(field, Field::File)) {
+                w.save_after = now + 1.25;
+                w.message.clear();
+            }
+        })
         .on_edit_opt(move |s: &mut App| Some(&mut s.source_mut()?.fields[field as usize]))
         .build(k)
         .w_full()
@@ -184,7 +191,9 @@ pub fn view(s: &App, w: &Window, k: &'static Kit, layer: &mut Vec<El>) {
             body = body.child(note(k, &w.message));
         }
         match &w.status {
-            _ if w.pending.is_some() => col().h(410.).child(note(k, "Waiting for the checkout…")),
+            _ if w.pending.is_some() && !w.saving => {
+                col().h(410.).child(note(k, "Waiting for the checkout…"))
+            }
             None => note(
                 k,
                 format!("Open a Git checkout to use source control.   {}", w.cwd),

@@ -137,3 +137,31 @@ bool interlinked_confirm_app(const char *text) {
     [alert addButtonWithTitle:@"Load app"];
     return [alert runModal] == NSAlertSecondButtonReturn;
 }
+
+#import <PDFKit/PDFKit.h>
+
+void interlinked_show_pdf(const char *base64) {
+    NSData *data = [[NSData alloc] initWithBase64EncodedString:@(base64) options:0];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        PDFDocument *doc = [[PDFDocument alloc] initWithData:data];
+        if (!doc) { NSBeep(); return; }
+        NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,860,740)
+           styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskResizable|NSWindowStyleMaskMiniaturizable
+           backing:NSBackingStoreBuffered defer:NO];
+        PDFView *pdf = [[PDFView alloc] initWithFrame:window.contentView.bounds];
+        pdf.document = doc;
+        pdf.autoScales = YES;
+        window.title = @"Interlinked · PDF";
+        window.contentView = pdf;
+        window.releasedWhenClosed = NO;
+        NSWindowController *controller = [[NSWindowController alloc] initWithWindow:window];
+        __block id observer;
+        observer = [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:window queue:nil usingBlock:^(__unused NSNotification *event) {
+            controller.window.contentView = nil;
+            [NSNotificationCenter.defaultCenter removeObserver:observer];
+            observer = nil;
+        }];
+        [window center];
+        [controller showWindow:nil];
+    });
+}

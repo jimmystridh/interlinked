@@ -34,6 +34,8 @@ pub enum Field {
     Title,
     Body,
     Review,
+    Reviewer,
+    PrNumber,
     Stack,
 }
 
@@ -54,6 +56,12 @@ pub struct Window {
     pub path: Option<String>,
     pub line: Option<(String, String)>,
     pub document: Option<review::Document>,
+    pub archive: Option<(String, Vec<String>, Option<String>)>,
+    pub conflict: Option<review::Document>,
+    pub preview: bool,
+    pub autosave: bool,
+    pub saving: bool,
+    pub save_after: f64,
     pub files: Vec<String>,
     pub total: usize,
     pub offset: usize,
@@ -72,7 +80,8 @@ pub struct Window {
     pub branches: bool,
     pub page: usize,
     pub reviewing: bool,
-    pub fields: [TextEdit; 14],
+    pub board: Option<serde_json::Value>,
+    pub fields: [TextEdit; 16],
 }
 
 impl Window {
@@ -94,6 +103,12 @@ impl Window {
             path: None,
             line: None,
             document: None,
+            archive: None,
+            conflict: None,
+            preview: false,
+            autosave: false,
+            saving: false,
+            save_after: 0.,
             files: Vec::new(),
             total: 0,
             offset: 0,
@@ -112,6 +127,7 @@ impl Window {
             branches: false,
             page: 0,
             reviewing: false,
+            board: None,
             fields: std::array::from_fn(|_| TextEdit::new("")),
         };
         result.set(
@@ -137,6 +153,7 @@ impl Window {
             .is_some_and(|doc| doc.text != self.value(Field::File))
     }
     pub fn reset_patch(&mut self) {
+        self.board = None;
         self.line = None;
         self.page = 0;
         self.set(Field::Find, "");
@@ -206,10 +223,28 @@ impl Window {
                     self.source = Some(source);
                     self.path = path;
                 }
-                review::Response::Document(doc) | review::Response::Saved(doc) => {
-                    if matches!(request, Request::Review(review::Request::Save { .. })) {
-                        self.message = format!("Saved {}", doc.path);
-                    }
+                review::Response::Archive {
+                    path,
+                    entries,
+                    preview,
+                } => {
+                    self.archive = Some((path, entries, preview));
+                    self.document = None;
+                }
+                review::Response::Pdf(_) => {}
+                review::Response::OnDisk(doc) => {
+                    self.conflict = Some(doc);
+                    self.autosave = false;
+                }
+                review::Response::Saved(doc) => {
+                    self.message = format!("Saved {}", doc.path);
+                    self.conflict = None;
+                    self.document = Some(doc);
+                }
+                review::Response::Document(doc) => {
+                    self.archive = None;
+                    self.conflict = None;
+                    self.preview = false;
                     self.set(Field::File, &doc.text);
                     self.document = Some(doc);
                     self.page = 0;
@@ -258,12 +293,49 @@ impl Window {
                     self.writing = false;
                     self.stack = false;
                 }
+                pulls::Response::Board(board) => {
+                    self.board = Some(board);
+                }
                 pulls::Response::Patch(patch) => {
                     self.reset_patch();
                     self.patch = patch;
                 }
                 pulls::Response::Done(message) => {
                     self.message = message;
+                    if let Request::Pulls(
+                        repo,
+                        pulls::Request::Act {
+                            number,
+                            head,
+                            base,
+                            action,
+                        },
+                    ) = &request
+                    {
+                        use pulls::Action;
+                        if matches!(action, Action::Inline { .. }) {
+                            self.set(Field::Comment, "");
+                            self.line = None;
+                            return None;
+                        }
+                        if matches!(
+                            action,
+                            Action::Reply { .. } | Action::Viewed { .. } | Action::Resolve { .. }
+                        ) {
+                            if matches!(action, Action::Reply { .. }) {
+                                self.set(Field::Review, "");
+                            }
+                            self.board = None;
+                            return Some(Request::Pulls(
+                                repo.clone(),
+                                pulls::Request::ReviewBoard {
+                                    number: *number,
+                                    head: head.clone(),
+                                    base: base.clone(),
+                                },
+                            ));
+                        }
+                    }
                     self.writing = false;
                     self.stack = false;
                     self.set(Field::Review, "");
@@ -433,7 +505,12 @@ impl App {
         if demo {
             guard = Some("Source control is unavailable in the demo.");
         }
-        if w.dirty() && !matches!(request, Request::Review(review::Request::Save { .. })) {
+        if w.dirty()
+            && !matches!(
+                request,
+                Request::Review(review::Request::Save { .. } | review::Request::Compare(_))
+            )
+        {
             guard = Some("Save or discard your file edits first.");
         }
         let writes = matches!(
@@ -487,6 +564,7 @@ impl App {
                             pulls::Request::Act { .. } | pulls::Request::Create { .. }
                         )
                 );
+            w.saving = matches!(request, Request::Review(review::Request::Save { .. }));
             w.pending = Some(id);
             w.polling = None;
             w.confirm = None;
@@ -539,11 +617,31 @@ impl App {
             return;
         };
         w.pending = None;
+        w.saving = false;
         w.next_poll = clock + 45.;
         match event.result {
             Err(e) => {
                 w.error = e;
                 w.watch = false;
+                if let Request::Review(review::Request::Save { path, .. }) = event.request {
+                    w.autosave = false;
+                    if w.error.contains("File changed on disk") {
+                        self.source_request(Request::Review(review::Request::Compare(path)));
+                    }
+                }
+            }
+            Ok(Response::Review(review::Response::Pdf(data))) => {
+                #[cfg(target_os = "macos")]
+                if let Ok(data) = std::ffi::CString::new(data) {
+                    extern "C" {
+                        fn interlinked_show_pdf(base64: *const std::ffi::c_char);
+                    }
+                    unsafe {
+                        interlinked_show_pdf(data.as_ptr());
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                drop(data);
             }
             Ok(Response::Trees(trees::Response::Created(tree))) => {
                 let mut path = tree.path;
@@ -572,6 +670,27 @@ impl App {
     }
 
     pub fn poll_source(&mut self, clock: f64) -> bool {
+        if let Some(w) = self.source_window().filter(|w| {
+            w.autosave
+                && w.tab == Tab::Files
+                && w.dirty()
+                && w.pending.is_none()
+                && !w.discard
+                && w.confirm.is_none()
+                && w.error.is_empty()
+                && w.conflict.is_none()
+        }) {
+            if clock >= w.save_after {
+                if let Some(doc) = &w.document {
+                    self.source_request(Request::Review(review::Request::Save {
+                        path: doc.path.clone(),
+                        revision: doc.revision.clone(),
+                        text: w.value(Field::File).into(),
+                    }));
+                }
+            }
+            return true;
+        }
         let Some(w) = self.source_window().filter(|w| w.watch) else {
             return false;
         };
@@ -599,6 +718,34 @@ mod tests {
     use crate::{demo_app, scenes, spec};
     use rune::motion_gate::Run;
 
+    #[test]
+    fn saving_does_not_replace_newer_edits() {
+        let mut s = demo();
+        s.show_source(Tab::Files);
+        let w = s.source_mut().unwrap();
+        let doc = review::Document {
+            path: "a.txt".into(),
+            revision: "2".into(),
+            text: "older".into(),
+        };
+        w.set(Field::File, "typed during save");
+        w.accept(
+            Response::Review(review::Response::Saved(doc.clone())),
+            Request::Review(review::Request::Save {
+                path: doc.path.clone(),
+                text: doc.text.clone(),
+                revision: "1".into(),
+            }),
+        );
+        assert_eq!(w.value(Field::File), "typed during save");
+        assert!(w.dirty());
+        w.accept(
+            Response::Review(review::Response::OnDisk(doc)),
+            Request::Review(review::Request::Compare("a.txt".into())),
+        );
+        assert!(w.conflict.is_some());
+        assert!(w.dirty());
+    }
     fn demo() -> App {
         let mut app = demo_app(false);
         let scene = scenes::SCENES

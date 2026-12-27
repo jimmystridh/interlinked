@@ -19,6 +19,7 @@ fn main() {
             "UserNotifications",
             "Security",
             "WebKit",
+            "PDFKit",
             "ImageIO",
         ] {
             println!("cargo:rustc-link-lib=framework={framework}");

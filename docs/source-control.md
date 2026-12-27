@@ -13,7 +13,9 @@ The Mac sends operations to the computer that owns the session. For an SSH sessi
 
 ## Edit and discuss code
 
-**Files** searches tracked and untracked paths by name. Open and save existing UTF-8 files up to 512 KiB. Interlinked checks for external edits before replacing a file. If you see a stale file warning, copy your edits before discarding them and reopening the file. Symlinks and protected paths such as `.git` and `.env` cannot be edited here.
+**Files** searches tracked and untracked paths by name. Open and save existing UTF-8 files up to 512 KiB. Interlinked checks for external edits before replacing a file. Optional autosave waits for a pause in typing. An external edit suspends autosave and opens a comparison. Choose **Load disk version** to discard your edits or **Keep edits unsaved** to continue editing against the new version. Review the diff before saving again. Symlinks and protected paths such as `.git` and `.env` cannot be edited here.
+
+The Files preview renders Markdown, highlights supported code and shows CSV and TSV tables up to 500 rows and 24 columns. PDF previews use PDFKit on the Mac and accept files up to 6 MiB. Browse the first 2,000 files of a ZIP up to 16 MiB and read UTF-8 members up to 512 KiB without extracting them.
 
 Choose **Review lines** or open a diff. Select a line and write feedback, then choose **Add to draft**. This inserts the path, line number, snippet and comment into the current session's composer. Removed lines use the old path and line number. You can add more comments before sending. Review patches are limited to 1 MiB.
 
@@ -26,6 +28,8 @@ Turn on **Clean up on archive** to remove the checkout after the last live sessi
 Cleanup skips modified, untracked and ignored files, changed branches, live sessions, drafts and unfinished Git operations. To retry, open **Worktrees** in a different checkout of the same repository and choose **Remove checkout**. Only worktrees created by Interlinked are eligible. Worktrees and their records live under the owning computer's Interlinked data directory.
 
 ## Pull requests and CI
+
+On the Mac, open a pull request by number to review its files, mark them viewed, request a reviewer, comment on a diff line, reply to a thread or resolve it. The review panel lists up to 100 files and 50 threads, with up to 20 comments per thread. **Draft review guide** prepares a prompt for the selected agent. Review and send it to generate the guide. Auto-merge uses squash and may merge immediately if GitHub already allows it. Open a merged pull request by number to propose a revert as a draft pull request.
 
 Sign in with `gh auth login --hostname github.com` on the checkout computer. The **Pull requests** tab uses its GitHub CLI and the repository's `origin`, or its only remote if no origin exists. It lists up to 100 open pull requests.
 
@@ -74,5 +78,5 @@ for SSH computers. Changing a grant restarts the listener and ends mobile shells
   available. A draft can move before its first turn.
 - Sign in with GitHub CLI on the checkout computer to read PRs, checks,
   discussion and diffs. The phone supports overall comments and reviews,
-  marking a draft ready, and merging. Use GitHub for inline review threads
+  marking a draft ready, and merging. Use Interlinked on Mac or GitHub for inline review threads
   and reviewer assignment.
