@@ -249,11 +249,15 @@ async fn transfer(
 
 pub fn fetch(dest: &str, request: Request) -> Result<Event> {
     let cmd = command(dest)?;
+    let deadline = match &request {
+        Request::UsageReport => Duration::from_secs(10 * 60),
+        _ => Duration::from_secs(65),
+    };
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
         .block_on(async {
-            timeout(Duration::from_secs(65), exchange(cmd, request, None))
+            timeout(deadline, exchange(cmd, request, None))
                 .await
                 .context("Remote request timed out")??
                 .context("Missing response from remote computer")

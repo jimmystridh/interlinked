@@ -1,7 +1,9 @@
 //! Compact usage records for the desktop and SSH. Keep conversation text on its host.
 use std::collections::HashSet;
 
-use agent_history_lib::{AgentHistory, Harness, HistoryRoots, ProjectResolver, Role, TokenUsage};
+use agent_history_lib::{
+    AgentHistory, CodexReader, Harness, HistoryRoots, ProjectResolver, Role, TokenUsage,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::SessionKey;
@@ -59,7 +61,16 @@ pub fn samples(history: &AgentHistory, mut emit: impl FnMut(Sample) -> bool) {
                 continue;
             }
             let project = resolver.resolve(meta.path.as_deref());
-            let transcript = history.get_transcript_for(&meta.locator()).ok();
+            let transcript = if meta.harness == Harness::Codex {
+                // The listing already resolved the rollout. Looking it up by ID again
+                // would scan the entire thread database twice per Session.
+                CodexReader::parse_file(&meta.file)
+                    .ok()
+                    .filter(|(source, _)| source.id == meta.id)
+                    .map(|(_, transcript)| transcript)
+            } else {
+                history.get_transcript_for(&meta.locator()).ok()
+            };
             let turns = transcript
                 .as_ref()
                 .map(|t| t.turns.as_slice())

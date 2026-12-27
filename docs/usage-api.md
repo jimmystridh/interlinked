@@ -2,7 +2,7 @@
 
 ## Usage dashboard
 
-Choose **Activity → Usage dashboard** or type `/usage`. Refresh scans this Mac and each connected computer, including computers you have kept private from T3. The Mac asks each SSH helper for token counts, timestamps, model IDs and project paths. Raw prompts and replies stay on the computer that recorded them. Update `interlinked-host` on a computer that cannot provide a usage report.
+Choose **Activity → Usage dashboard** or type `/usage`. Refresh scans this Mac and each connected computer, including computers you have kept private from T3. The Mac asks each SSH helper for token counts, timestamps, model IDs and project paths. Raw prompts and replies stay on the computer that recorded them. Large histories can take several minutes to scan. Interlinked waits up to ten minutes for each remote usage report while the other computers report independently. Update `interlinked-host` on a computer that cannot provide a usage report.
 
 - **Overview** groups totals by harness, model, project, computer or day. Select one computer or all of them. The 7 and 30 day filters count whole sessions by last activity. Day boundaries use the Mac’s time zone. The chart shows up to eight groups. The list shows up to 50.
 - **Limits** asks each computer's installed CLIs for current usage windows and local reset times. The same email on different hosts counts once per harness. Each window uses the highest reported percentage. Unidentified accounts stay separate. **Accounts** opens the local sign-in and profile controls.
