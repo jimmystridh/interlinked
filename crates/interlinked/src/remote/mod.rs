@@ -3,6 +3,7 @@ mod attachments;
 pub(crate) use attachments::Upload;
 mod bridge;
 pub(crate) mod direct;
+pub mod external;
 mod protocol;
 mod review;
 mod server;

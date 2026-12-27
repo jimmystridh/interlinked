@@ -383,10 +383,16 @@ enable the service before sending a prompt you want to survive quitting.
   automatically. A stop, error, restart, queued message or missing status pauses
   the goal. Open the goal above the composer to pause, resume, add turns when
   the budget runs out, or clear it.
-- **/usage** totals input, output and cached tokens from local live and
-  archived transcripts by provider or project. The 7 and 30 day filters
-  include *whole sessions* by last activity. Missing counts are excluded.
-  Use **Refresh** to rescan or **/accounts** for current provider limits.
+- **/usage** shows token totals and estimated costs across the Mac and connected
+  computers. Group by harness, model, project, day or machine. Open **Limits**
+  to check pooled quotas and **Model prices** to download reference rates or
+  set custom prices. See [measurements and pricing](docs/usage-api.md).
+
+### External agents
+
+Open **Activity → External agents** or type **/external** to allow local
+MCP clients to list and read sessions, propose new work and monitor results.
+Review each proposed send on the Mac. See [client setup and tools](docs/usage-api.md#local-mcp-server).
 
 ## Jira Cloud
 

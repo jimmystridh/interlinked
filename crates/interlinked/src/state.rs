@@ -198,6 +198,7 @@ pub enum IndexStatus {
 
 pub struct App {
     pub remote: crate::remote::Remote,
+    pub external: crate::remote::external::Access,
     pub providers: crate::providers::Providers,
     pub work: crate::workspace::Workspace,
     pub panel: Option<crate::workspace::Panel>,
@@ -338,6 +339,12 @@ impl App {
         let work = crate::workspace::Workspace::load(&roots.data_dir, workers.outbox());
         Self {
             remote: Default::default(),
+            external: crate::remote::external::Access::load(
+                &settings,
+                &roots.data_dir,
+                workers.outbox(),
+                background && demo.is_none(),
+            ),
             providers,
             work,
             panel: None,
@@ -345,7 +352,7 @@ impl App {
             jira: crate::jira::Jira::load(&settings),
             voice: Default::default(),
             service: crate::service::Service::load(&settings),
-            dashboard: Default::default(),
+            dashboard: crate::dashboard::Dashboard::load(&settings),
             pairs: crate::handoff::Pairs::load(&settings),
             models: crate::models::Models::load(&settings, demo.is_some()),
             composers: HashMap::new(),
@@ -557,9 +564,8 @@ impl App {
                 self.native_event(event);
                 true
             }
-            Message::Usage(batch, done) => {
-                self.dashboard.samples.extend(batch);
-                self.dashboard.loading = !done;
+            Message::Usage(update) => {
+                self.dashboard.apply(update);
                 matches!(self.panel, Some(crate::workspace::Panel::Usage))
             }
             Message::Picture(path, result) => {
@@ -567,6 +573,7 @@ impl App {
                 true
             }
             Message::Remote(event) => event.handle(self),
+            Message::External(event) => event.handle(self),
             Message::DirectPair(name, result) => {
                 self.show_direct(name, result);
                 true

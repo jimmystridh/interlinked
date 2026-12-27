@@ -89,7 +89,7 @@ fn thread_id(app: &App, key: &SessionKey) -> String {
         .unwrap_or_else(|| format!("{}-{}", key.harness.badge(), key.id))
 }
 
-fn exposed(app: &App, entry: &Entry) -> bool {
+pub(super) fn exposed(app: &App, entry: &Entry) -> bool {
     let key = entry.key();
     app.scope == SessionScope::Live
         && PROVIDERS.contains(&key.harness)
@@ -141,7 +141,7 @@ fn request_id(app: &App, id: u64) -> String {
     format!("{}-{id}", app.remote.run.unwrap_or_default())
 }
 
-fn row(app: &App, entry: &Entry) -> Row {
+pub(super) fn row(app: &App, entry: &Entry) -> Row {
     let key = entry.key();
     let composer = app.composers.get(&key);
     let record = composer

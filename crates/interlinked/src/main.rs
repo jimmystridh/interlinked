@@ -192,6 +192,13 @@ fn show_icon_when_unbundled() {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--mcp") {
+        if let Err(e) = remote::external::stdio() {
+            eprintln!("{e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Some(result) = background::command() {
         if let Err(e) = result {
             eprintln!("{e:#}");

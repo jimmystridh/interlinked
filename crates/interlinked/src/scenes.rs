@@ -191,21 +191,35 @@ pub const SCENES: &[Scene] = &[
         open(s, "Fix flaky webhook");
         s.panel = Some(crate::workspace::Panel::Usage);
         s.dashboard.days = 7;
+        let when = s.now_ms();
         for (harness, input, output, cached) in [
             (Harness::Codex, 40200, 18100, 124000),
             (Harness::Claude, 38400, 6700, 80200),
             (Harness::Antigravity, 19600, 7000, 3100),
         ] {
-            s.dashboard.samples.push(crate::dashboard::Sample {
-                when: s.now_ms(),
-                harness,
-                project: "api".into(),
-                tokens: Some(TokenUsage {
-                    input,
-                    output,
-                    cached,
-                }),
-            });
+            s.dashboard.custom.insert(
+                format!("{}-demo", harness.badge()),
+                crate::dashboard::Rates {
+                    input: 2.,
+                    output: 10.,
+                    cached: 0.2,
+                },
+            );
+            s.dashboard
+                .samples
+                .entry("This Mac".into())
+                .or_default()
+                .push(interlinked_host::usage::Sample {
+                    model: Some(format!("{}-demo", harness.badge())),
+                    when,
+                    harness,
+                    project: "api".into(),
+                    tokens: Some(TokenUsage {
+                        input,
+                        output,
+                        cached,
+                    }),
+                });
         }
     }),
     ("handoff", |s| {

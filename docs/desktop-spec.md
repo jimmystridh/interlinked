@@ -394,8 +394,13 @@ and supported SSH turns have independent workers that survive this handoff. Goal
 as manual turns. A final continuation marker permits one more turn within
 the user-selected budget. Restarting requires an explicit resume.
 
-Usage groups recorded token counts by provider or project. It attributes
-each session to its last activity date and reports missing measurements.
+Usage groups recorded token counts from this Mac and connected computers by
+harness, model, project, machine or day. It attributes whole sessions to
+the date of last activity. Estimates use downloaded or custom rates and
+exclude unknown prices. Limits deduplicate identified accounts per harness.
+
+An optional [stdio MCP server](usage-api.md) lets local clients read active
+Sessions and propose new work. Each send requires review in Activity.
 The transcript and live preview render local Markdown images, simple
 Mermaid paths and bar charts in fenced visual JSON.
 

@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    dashboard::count,
-    goal::{Editor, Status},
-};
+use crate::goal::{Editor, Status};
 
 fn choice(k: &'static Kit, label: &str, selected: bool, run: impl Fn(&mut App) + 'static) -> El {
     if selected {
@@ -26,6 +23,29 @@ pub fn overview(s: &App, k: &'static Kit) -> El {
                 .child(action(k,if s.service.configuring {"Updating…"}else if s.service.background {"Turn off"} else {"Turn on"}, App::toggle_background)))
             .child(line().justify_between().child(title(k,"Mac notifications")).child(action(k,if s.service.requesting {"Waiting…"} else if s.service.alerts {"Disable alerts"} else {"Enable alerts"}, App::toggle_alerts)))
             .child(note(k,"Keep turns and T3 Remote available after quitting. Runs at login while this Mac is awake.")));
+    let pending = s.external.pending.iter().filter(|r| !r.expired()).count();
+    let button = if pending > 0 {
+        format!("Review {pending}")
+    } else {
+        "Manage".into()
+    };
+    body = body.child(
+        card(k)
+            .child(
+                line()
+                    .justify_between()
+                    .child(title(k, "External agents"))
+                    .child(action(k, button, App::show_external)),
+            )
+            .child(note(
+                k,
+                if s.external.enabled() {
+                    "Local MCP access is on. Review prompts here before sending."
+                } else {
+                    "Let local MCP clients read sessions and propose work."
+                },
+            )),
+    );
     let mut external = s
         .live
         .owners
@@ -198,89 +218,6 @@ pub fn goal(s: &App, k: &'static Kit, edit: &Editor) -> El {
                 App::start_goal,
             )),
     )
-}
-
-pub fn usage(s: &App, k: &'static Kit) -> El {
-    let d = &s.dashboard;
-    let report = d.report(s.now_ms());
-    let mut range = line();
-    for (n, label) in [(7, "7 days"), (30, "30 days"), (0, "All time")] {
-        range = range.child(choice(k, label, d.days == n, move |s| s.dashboard.days = n));
-    }
-    range =
-        range
-            .child(rune::el().grow(1.))
-            .child(action(k, "Account limits", App::show_providers));
-    if !d.loading {
-        range = range.child(action(k, "Refresh", App::show_dashboard))
-    }
-    let mut body = col().w_full().gap(12.).child(range);
-    if d.loading {
-        body = body.child(note(
-            k,
-            format!("Reading local history… {} sessions", d.samples.len()),
-        ));
-    }
-    body = body.child(
-        card(k)
-            .child(
-                line()
-                    .justify_between()
-                    .child(title(k, format!("{} tokens", compact(count(report.total)))))
-                    .child(note(
-                        k,
-                        format!(
-                            "{} sessions · {} unavailable",
-                            report.measured, report.skipped
-                        ),
-                    )),
-            )
-            .child(note(k, super::super::usage_line(report.total))),
-    );
-    let groups = report.groups;
-    body = body.child(
-        line()
-            .child(choice(k, "By provider", !d.by_project, |s| {
-                s.dashboard.by_project = false
-            }))
-            .child(choice(k, "By project", d.by_project, |s| {
-                s.dashboard.by_project = true
-            })),
-    );
-    if groups.is_empty() && !d.loading {
-        body = body.child(note(k, "No recorded token counts in this period."))
-    }
-    let bars: Vec<_> = groups
-        .iter()
-        .take(8)
-        .map(|(name, u)| {
-            let label = name
-                .rsplit('/')
-                .next()
-                .unwrap_or(name)
-                .chars()
-                .take(20)
-                .collect::<String>();
-            (label, count(*u))
-        })
-        .collect();
-    let chart = serde_json::json!({"title":"Recorded tokens","bars":bars});
-    if let Some(chart) = crate::visual::chart(&chart.to_string(), k) {
-        body = body.child(chart);
-    }
-    body=body.child(note(k,"Includes live and archived sessions. The date filter uses last activity and counts the entire session. Missing token counts are excluded."));
-    for (name, tokens) in groups.iter().take(30) {
-        body = body.child(
-            line()
-                .justify_between()
-                .child(title(k, name))
-                .child(note(k, super::super::usage_line(*tokens))),
-        );
-    }
-    if groups.len() > 30 {
-        body = body.child(note(k, "Showing the 30 largest groups."))
-    }
-    body
 }
 
 pub fn voice(s: &App, k: &'static Kit) -> El {

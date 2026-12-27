@@ -174,6 +174,8 @@ async fn transfer(
             }
             data @ (Event::Presence { .. }
             | Event::Rewind(_)
+            | Event::UsageReport(_)
+            | Event::AccountLimits(_)
             | Event::Catalog { .. }
             | Event::Transcript { .. }
             | Event::Detail(_)

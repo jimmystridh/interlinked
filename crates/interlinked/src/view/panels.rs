@@ -1,8 +1,10 @@
 mod activity;
 mod computers;
+mod external;
 mod jira;
 mod rewind;
 mod transfer;
+mod usage;
 
 use agent_history_lib::{Harness, Part, Role};
 use rune::{col, row, text, El, ScrollSpec, TextEdit, Tx};
@@ -78,7 +80,8 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         Panel::Computers => ("Remote computers", computers::view(s, k)),
         Panel::Transfer(edit) => (edit.heading(), transfer::view(s, k, edit)),
         Panel::Activity => ("Activity", activity::overview(s, k)),
-        Panel::Usage => ("Usage dashboard", activity::usage(s, k)),
+        Panel::External => ("External agents", external::view(s, k)),
+        Panel::Usage => ("Usage dashboard", usage::view(s, k)),
         Panel::Goal(edit) => ("Session goal", activity::goal(s, k, edit)),
         Panel::Mcp(m) => ("MCP servers", mcp(s, k, m)),
         Panel::Remote => ("T3 Remote", remote(s, k)),

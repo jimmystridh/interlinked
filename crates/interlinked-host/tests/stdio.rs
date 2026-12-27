@@ -568,3 +568,36 @@ fn transfer_round_trips_native_history_between_isolated_homes_over_stdio() {
         );
     }
 }
+
+#[test]
+fn usage_over_ssh_sends_measurements_without_prompt_text() {
+    use std::io::Write;
+
+    let temp = tempfile::tempdir().unwrap();
+    sample(temp.path());
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(temp.path().join(".codex/sessions/rollout-sample.jsonl"))
+        .unwrap();
+    for row in [
+        r#"{"type":"turn_context","payload":{"model":"demo-model"}}"#,
+        r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Sensitive message"}]}}"#,
+        r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":7}}}}"#,
+    ] {
+        writeln!(file, "{row}").unwrap();
+    }
+    drop(file);
+    let events = invoke(temp.path(), Request::UsageReport);
+    let [Event::UsageReport(samples), Event::Done(Ok(()))] = &events[..] else {
+        panic!("Missing usage report");
+    };
+    let encoded = serde_json::to_string(samples).unwrap();
+    assert!(!encoded.contains("Sensitive message"));
+    assert!(!encoded.contains("Remote project"));
+    let sample = samples
+        .iter()
+        .find(|s| s.model.as_deref() == Some("demo-model"))
+        .unwrap();
+    let tokens = sample.tokens.unwrap();
+    assert_eq!((tokens.input, tokens.output, tokens.cached), (40, 7, 60));
+}

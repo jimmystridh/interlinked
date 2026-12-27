@@ -67,9 +67,10 @@ pub enum Message {
     },
     Jira(Result<crate::jira::Response, String>),
     Native(crate::native::Event),
-    Usage(Vec<crate::dashboard::Sample>, bool),
+    Usage(crate::dashboard::Update),
     Picture(std::path::PathBuf, Option<crate::visual::Bitmap>),
     Remote(crate::remote::Event),
+    External(crate::remote::external::Event),
     DirectPair(String, Result<String, String>),
     Health {
         harness: agent_history_lib::Harness,

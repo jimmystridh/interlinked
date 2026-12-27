@@ -2,7 +2,7 @@ use agent_history_lib::{Harness, HistoryRoots};
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Limit {
     pub label: String,
     pub used: f64,

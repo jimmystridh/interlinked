@@ -380,6 +380,8 @@ pub struct Attachment {
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
     Rewind(crate::rewind::Request),
+    UsageReport,
+    AccountLimits,
     Detail {
         key: SessionKey,
         cwd: String,
@@ -478,6 +480,8 @@ impl Busy {
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Event {
     Rewind(crate::rewind::Preview),
+    UsageReport(Vec<crate::usage::Sample>),
+    AccountLimits(Vec<crate::usage::Quota>),
     Detail(Box<Detail>),
     Transfer(crate::transfer::Response),
     Hello {

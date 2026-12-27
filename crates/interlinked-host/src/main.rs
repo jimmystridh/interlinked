@@ -389,6 +389,12 @@ fn serve() -> Result<()> {
             before,
             structured,
         } => send(transcript(&history, key, &cwd, before, true, structured)?),
+        Request::UsageReport => send(Event::UsageReport(interlinked_host::usage::collect(
+            &history,
+        ))),
+        Request::AccountLimits => send(Event::AccountLimits(interlinked_host::usage::quotas(
+            &roots,
+        ))),
         Request::List => send(list(&history)),
         Request::Transfer(operation) => {
             send(Event::Transfer(transfer::execute(&roots, operation)?))

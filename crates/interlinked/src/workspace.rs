@@ -123,6 +123,7 @@ pub enum Panel {
     Voice,
     Jira,
     Usage,
+    External,
     Mcp(Box<crate::mcp::Manager>),
     Remote,
     Providers,
