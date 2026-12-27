@@ -1,5 +1,6 @@
 //! Direct T3 Code pairing. Only the UI thread owns sessions and starts turns.
 mod attachments;
+mod preferences;
 pub(crate) use attachments::Upload;
 mod bridge;
 mod controls;
@@ -41,6 +42,8 @@ const FILE: &str = "t3-remote.json";
 
 #[derive(Serialize, Deserialize)]
 struct Grant {
+    #[serde(default)]
+    manage: bool,
     #[serde(default)]
     source: bool,
     #[serde(default)]
@@ -87,6 +90,7 @@ impl Store {
 #[derive(Default)]
 pub struct Remote {
     pub source: bool,
+    pub manage: bool,
     stats: std::collections::BTreeMap<(String, String, u64), (u64, u64)>,
     checkouts: std::collections::HashMap<String, String>,
     revisions: std::collections::HashMap<(String, String), String>,
@@ -270,6 +274,7 @@ impl App {
             _stop: Some(stop),
             paired: store.grant.is_some(),
             source: store.source(),
+            manage: store.grant.as_ref().is_some_and(|g| g.manage),
             terminal: store.grant.as_ref().is_some_and(|g| g.terminal)
                 || store.bootstrap.as_ref().is_some_and(|b| b.terminal),
             ..Default::default()
@@ -298,22 +303,21 @@ impl App {
     }
 
     pub fn toggle_phone_terminal(&mut self) {
-        self.change_phone_scope(false)
+        self.change_phone_scope(|g| g.terminal = !g.terminal)
     }
     pub fn toggle_phone_source(&mut self) {
-        self.change_phone_scope(true)
+        self.change_phone_scope(|g| g.source = !g.source)
     }
-    fn change_phone_scope(&mut self, source: bool) {
+    pub fn toggle_phone_manage(&mut self) {
+        self.change_phone_scope(|g| g.manage = !g.manage)
+    }
+    fn change_phone_scope(&mut self, change: impl FnOnce(&mut Grant)) {
         if self.demo.is_some() || !self.remote.paired {
             return;
         }
         let result = Store::load(&self.roots.data_dir).and_then(|mut s| {
             let g = s.grant.as_mut().context("No paired phone")?;
-            if source {
-                g.source = !g.source
-            } else {
-                g.terminal = !g.terminal
-            }
+            change(g);
             s.save(&self.roots.data_dir)
         });
         if let Err(e) = result {

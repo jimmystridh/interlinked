@@ -218,6 +218,8 @@ fn remote(s: &App, k: &'static Kit) -> El {
     if remote.paired {
         body=body.child(note(k,"Send !read in T3 to save your place or !resume to continue the last session you viewed here.")).child(note(k,"Terminal access lets your phone run commands as you and preview localhost servers with !preview 3000 on this Mac and shared computers. Changing it ends phone shells."))
             .child(action(k,if remote.terminal{"Disable phone terminal"} else {"Allow phone terminal"}, App::toggle_phone_terminal))
+            .child(note(k,"Agent settings let this phone enable full access and run MCP commands as your account. Changes persist after revocation."))
+            .child(action(k,if remote.manage{"Disable phone agent settings"}else{"Allow phone agent settings"},App::toggle_phone_manage))
             .child(note(k,"With Files and Git, your phone can edit project files, run Git, publish GitHub changes and restore eligible worktree files with !rewind."))
             .child(action(k,if remote.source{"Disable phone files and Git"}else{"Allow phone files and Git"},App::toggle_phone_source));
     }

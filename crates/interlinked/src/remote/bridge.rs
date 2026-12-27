@@ -276,6 +276,7 @@ impl Desktop {
             });
             let mut config = wire::config(env, providers);
             config["settings"]["enablePreviewTunnel"] = Value::Bool(app.remote.terminal);
+            super::preferences::configure(app, &mut config)?;
             Ok(config)
         })
         .await
@@ -701,15 +702,19 @@ fn choice(app: &App, v: &Value, current: Option<&Choice>) -> Result<Choice> {
     if !matches!(slug, wire::DEFAULT | "meta-harness-default") {
         next.id.slug = slug.to_owned();
     }
-    if let Some(old) = current.filter(|old| old.id == next.id) {
-        return Ok(old.clone());
+    let old = current.filter(|old| old.id == next.id);
+    if let Some(old) = old {
+        next = old.clone();
     }
+    let available = available_models(app, harness, true);
+    let known = available.iter().find(|m| m.id == next.id);
     ensure!(
-        available_models(app, harness, true)
-            .iter()
-            .any(|m| m.id == next.id),
+        old.is_some() || known.is_some(),
         "Select an available model"
     );
+    if let Some(m) = known {
+        super::preferences::options(&mut next, m, &v["options"])?;
+    }
     Ok(next)
 }
 
@@ -879,9 +884,10 @@ fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
         "Select an existing project folder"
     );
     ensure!(
-        cmd["interactionMode"] == "default" && cmd["runtimeMode"] == "approval-required",
-        "Choose approval-required mode and default interaction"
+        cmd["interactionMode"] == "default",
+        "Choose default interaction"
     );
+    let mode = super::preferences::permission(app, &cmd["runtimeMode"])?;
     let project = field(cmd, "projectId")?;
     let cwd = app
         .catalog
@@ -929,6 +935,7 @@ fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
             bound: None,
         }),
         choice: Some(model),
+        mode,
         remote_id: Some(id.to_owned()),
         phone_root: root,
         phone_branch: cmd["branch"]
@@ -1250,8 +1257,21 @@ pub(super) fn execute(app: &mut App, cmd: &Value, launch: bool, hash: [u8; 32]) 
                 "Could not change the wake time"
             );
         }
-        "thread.runtime-mode.set"
-            if cmd["runtimeMode"] == wire::mode(app.composers[&key].record.mode) => {}
+        "thread.runtime-mode.set" => {
+            let old = app.composers[&key].record.mode;
+            if cmd["runtimeMode"] != wire::mode(old) {
+                ensure!(app.remote.manage, "Enable phone agent settings first.");
+                ensure!(
+                    !app.running(&key) && app.composers[&key].record.queue.is_empty(),
+                    "Wait for this session and its queue to finish."
+                );
+                let mode = super::preferences::permission(app, &cmd["runtimeMode"])?;
+                let record = &mut app.composers.get_mut(&key).unwrap().record;
+                ensure!(record.allows(mode), "Exceeds delegated permissions");
+                record.mode = mode;
+                app.save_draft(&key);
+            }
+        }
         "thread.interaction-mode.set" if cmd["interactionMode"] == "default" => {}
         "thread.visit" => {
             let at = cmd["visitedAt"]

@@ -148,6 +148,14 @@ async fn unary(host: &Host, tag: &str, payload: &Value) -> Result<Value> {
         "attachments.createUploadUrl" => host.files.upload_url(payload).await,
         "attachments.delete" => host.files.remove(&payload["attachmentId"]).await,
         "assets.createUrl" => host.files.asset(payload).await,
+        "server.getSettings" => Ok(desktop.config(host.environment).await?["settings"].take()),
+        "server.updateSettings" => {
+            let patch = payload["patch"].clone();
+            desktop
+                .request(move |app| super::preferences::update(app, &patch))
+                .await?;
+            Ok(desktop.config(host.environment).await?["settings"].take())
+        }
         "server.getConfig" => desktop.config(host.environment).await,
         "server.probe" => {
             Ok(json!({"serverTime":wire::date(chrono::Utc::now().timestamp_millis())}))

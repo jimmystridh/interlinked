@@ -89,7 +89,7 @@ pub fn instance(h: Harness) -> &'static str {
 pub fn provider(h: Harness, models: Vec<Model>, checked: i64, discovery_error: bool) -> Value {
     let list = models.iter().map(|m|json!({
         "slug":if m.id.slug.is_empty(){DEFAULT}else{&m.id.slug},"name":m.title,
-        "isDefault":m.id.slug.is_empty(),"isCustom":false,"isLegacy":m.legacy,"capabilities":null
+        "isDefault":m.id.slug.is_empty(),"isCustom":false,"isLegacy":m.legacy,"capabilities":super::preferences::capabilities(m)
     })).collect::<Vec<_>>();
     json!({"instanceId":instance(h),"driver":instance(h),"displayName":h.label(),"enabled":true,
         "installed":true,"version":null,"status":if discovery_error {"warning"} else {"ready"},"auth":{"status":"unknown"},
@@ -98,7 +98,18 @@ pub fn provider(h: Harness, models: Vec<Model>, checked: i64, discovery_error: b
 }
 
 fn selection(choice: &Choice) -> Value {
-    json!({"instanceId":instance(choice.id.harness),"model":choice.model().as_deref().unwrap_or(DEFAULT)})
+    let mut selection = json!({"instanceId":instance(choice.id.harness),"model":choice.model().as_deref().unwrap_or(DEFAULT)});
+    let options: Vec<_> = [
+        ("reasoningEffort", &choice.effort),
+        ("serviceTier", &choice.tier),
+    ]
+    .into_iter()
+    .filter_map(|(id, v)| v.as_ref().map(|value| json!({"id":id,"value":value})))
+    .collect();
+    if !options.is_empty() {
+        selection["options"] = json!(options);
+    }
+    selection
 }
 
 pub fn mode(mode: Mode) -> &'static str {
