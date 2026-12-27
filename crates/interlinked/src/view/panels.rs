@@ -187,7 +187,7 @@ fn remote(s: &App, k: &'static Kit) -> El {
                     .child(rune::el().size(245., 245.).pixels(pixels)),
             );
     } else if remote.paired {
-        body = body.child(note(k,"In a phone conversation, send !actions for reading positions, previews, shared drafts and file rewind."));
+        body = body.child(note(k,"Send !help in a phone conversation for all commands and examples, or !actions for the quick menu."));
         body = body.child(note(
             k,
             if remote.connections > 0 {

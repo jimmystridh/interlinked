@@ -235,6 +235,26 @@ await Effect.runPromise(
       attachments: [], dispatchMode: { type: "start_immediately" },
     });
     yield* action("!draft still thinking", "save-text");
+    yield* action("!help", "all-commands");
+    const guide = yield* projection(thread.id);
+    assert.equal(guide.runtimeRequests.length, 0);
+    const helpText = guide.messages.at(-1).text;
+    for (const command of [
+      "!help", "!actions", "!fork", "!fork 2", "!fresh your message", "!draft",
+      "!draft your text", "!draft clear", "!read", "!resume", "!preview 3000", "!rewind 2",
+    ]) {
+      assert(helpText.includes("`" + command + "`"), command);
+    }
+    yield* action("!help fork", "one-command");
+    const forkHelp = (yield* projection(thread.id)).messages.at(-1).text;
+    assert(forkHelp.includes("!fork 2") && !forkHelp.includes("!rewind"));
+    yield* action("!actions", "menu-help");
+    const helpMenu = (yield* projection(thread.id)).turnItems.at(-1);
+    assert(helpMenu.questions[0].options.some((o) => o.label === "Command help"));
+    yield* dispatch("runtime-request.respond", "choose-help", {
+      threadId: thread.id, requestId: helpMenu.requestId, answers: { actions: "Command help" },
+    });
+    assert.equal((yield* projection(thread.id)).messages.at(-1).text, helpText);
     yield* action("!actions", "open-actions");
     const menu = (yield* projection(thread.id)).turnItems.at(-1);
     assert.equal(menu.type, "user_input_request");

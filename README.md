@@ -443,14 +443,17 @@ are unavailable over this local connection.
 
 ### Continue on another device
 
-In an existing T3 conversation, send `!actions` for a menu of available
-actions. Choose a reading position, view a draft, preview a server by port
-or review a rewind. Only a separate confirmation restores files.
+In an existing T3 conversation, send `!help` for the full command guide
+or `!help fork` for a single command. The guide shows which permissions
+are enabled on this connection. Use `!actions` for a quick menu. Choose
+a reading position, view a draft, preview a server by port or review a
+rewind. Only a separate confirmation restores files.
 You can also send the commands below. They stay out of the agent’s history.
 
 | Message | What happens |
 | --- | --- |
-| `!actions` | Show available actions and shortcuts. |
+| `!help` | List all commands with examples. Use `!help draft` to look up one command. |
+| `!actions` | Show available actions and shortcuts. Choose **Command help** to open the guide. |
 | `!draft your text` | Save text without sending it. Use `!draft` to read it or `!draft clear` to remove it. |
 | `!fork` | Create an independent conversation in the same folder with a bounded excerpt of the history. Use `!fork 2` to branch through the reply to the preceding prompt. |
 | `!read` | Open **Continue reading** on the phone to return to the saved message in this conversation. |

@@ -724,7 +724,7 @@ pub fn thread(
             && !info.entry.meta.archived
             && !items.is_empty()
         {
-            items.push(item(&info,&format!("actions-{}",info.id),end,&at,"completed",json!({"type":"system_notice","level":"info","message":"Send !actions for reading positions, shared drafts, previews and rewind."})));
+            items.push(item(&info,&format!("actions-{}",info.id),end,&at,"completed",json!({"type":"system_notice","level":"info","message":"Send !help for all commands or !actions for the quick menu."})));
         }
         if let Some(p) = &info.pending {
             let mut request = item(

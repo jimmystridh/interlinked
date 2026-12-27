@@ -13,6 +13,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use uuid::Uuid;
 
+const HELP: &str = "Command help";
 const READ: &str = "Continue reading";
 const RESUME: &str = "Resume desktop session";
 const REVIEW: &str = "Review rewind";
@@ -134,21 +135,49 @@ fn action_allowed(app: &App, key: &SessionKey) -> Result<()> {
     Ok(())
 }
 
+const COMMANDS: &[(&str, &str)] = &[
+    ("!help", "List commands or try `!help fork` for one command."),
+    ("!actions", "Open the menu of available actions."),
+    ("!fork", "Branch from the latest reply. Use `!fork 2` for the previous reply, up to 100 prompts back. The original stays intact."),
+    ("!fresh", "Send `!fresh your message` to start a clean agent session. Earlier messages stay visible."),
+    ("!draft", "Read your shared draft. Save with `!draft your text` or remove it with `!draft clear`. Saving sends nothing to the agent."),
+    ("!read", "Open this conversation at your saved position. Scroll in the reader to save your place."),
+    ("!resume", "Continue the last shared conversation you read on the desktop."),
+    ("!preview", "Use `!preview 3000` to open a server on the session computer. Substitute your port."),
+    ("!rewind", "Review files before restoring them. Use `!rewind 2` for the previous prompt, up to 20 prompts back. Restoring requires confirmation."),
+];
+
 pub(super) fn is_control(text: &str) -> bool {
-    matches!(
-        text.split_whitespace().next(),
-        Some(
-            "!rewind"
-                | "!preview"
-                | "!read"
-                | "!resume"
-                | "!actions"
-                | "!help"
-                | "!draft"
-                | "!fork"
-                | "!fresh"
-        )
-    )
+    text.split_whitespace()
+        .next()
+        .is_some_and(|word| COMMANDS.iter().any(|(name, _)| word == *name))
+}
+
+fn help(app: &App, topic: Option<&str>) -> String {
+    let selected = topic.and_then(|word| {
+        let word = word.strip_prefix('!').unwrap_or(word);
+        COMMANDS
+            .iter()
+            .find(|(name, _)| name[1..].eq_ignore_ascii_case(word))
+    });
+    let mut reply = match (topic, selected) {
+        (None, _) => "**Interlinked commands**".to_owned(),
+        (_, Some(_)) => "**Command help**".to_owned(),
+        _ => "**Unknown command**\n\nChoose one of these commands.".to_owned(),
+    };
+    for &(name, description) in selected.map_or(COMMANDS, std::slice::from_ref) {
+        reply.push_str(&format!("\n\n`{name}` — {description}"));
+        let access = match name {
+            "!preview" => Some(("Phone terminal", app.remote.terminal)),
+            "!rewind" => Some(("Phone files and Git", app.remote.source)),
+            _ => None,
+        };
+        if let Some((permission, enabled)) = access {
+            let status = if enabled { "on" } else { "off" };
+            reply.push_str(&format!(" Requires **{permission}** ({status} here)."));
+        }
+    }
+    reply
 }
 
 pub(super) fn dispatch(
@@ -173,6 +202,7 @@ pub(super) fn dispatch(
             .as_str()
             .or_else(|| v.as_array().filter(|a| a.len() == 1)?.first()?.as_str());
         let next = match selected {
+            Some(HELP) => "!help".to_owned(),
             Some(READ) => "!read".to_owned(),
             Some(RESUME) => "!resume".to_owned(),
             Some(REVIEW) => "!rewind".to_owned(),
@@ -260,7 +290,12 @@ pub(super) fn dispatch(
             at: app.now_ms(),
         }
     };
-    if !answer && matches!(action, "!actions" | "!help") {
+    if !answer && action == "!help" {
+        notice.reply = help(app, args.first().copied());
+        app.remote.controls.set(id, notice, false)?;
+        return Ok(true);
+    }
+    if !answer && action == "!actions" {
         let mut options = vec![
             (READ, "Open this conversation at your saved position."),
             (RESUME, "Open the conversation last read on the desktop."),
@@ -276,8 +311,11 @@ pub(super) fn dispatch(
         if app.remote.source {
             options.push((REVIEW, "Review the last change before restoring any files."))
         }
+        options.push((HELP, "See all commands, examples and permissions."));
         options.push((CLOSE, "Return to the conversation."));
-        notice.reply="Use `!fork 2` to branch after the previous prompt, `!fresh your message` to start with a clean context, or `!draft your text` to save a draft. Send `!actions` to reopen this menu.".into();
+        notice.reply =
+            "Choose an action or send `!help` for every command, including `!fork` and `!fresh`."
+                .into();
         let menu = Pending {
             id: format!("actions-{}", Uuid::new_v4()),
             title: "Interlinked".into(),
@@ -520,6 +558,26 @@ fn finish(action: &mut Action, path: String, result: Result<(Preview, String, St
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn help_covers_every_control_and_uses_the_current_grants() {
+        let mut app = crate::demo_app(false);
+        let guide = help(&app, None);
+        for (command, _) in COMMANDS {
+            assert!(is_control(command));
+            assert!(guide.contains(&format!("`{command}`")));
+            assert!(help(&app, Some(command)).contains(&format!("`{command}`")));
+        }
+        assert!(guide.contains("**Phone terminal** (off here)"));
+        assert!(guide.contains("**Phone files and Git** (off here)"));
+        assert!(help(&app, Some("unknown")).contains("`!actions`"));
+        app.remote.terminal = true;
+        app.remote.source = true;
+        let preview = help(&app, Some("preview"));
+        assert!(preview.contains("**Phone terminal** (on here)"));
+        assert!(!preview.contains("!rewind"));
+        assert!(help(&app, Some("!rewind")).contains("**Phone files and Git** (on here)"));
+    }
+
     #[test]
     fn only_a_current_explicit_mobile_confirmation_can_restore_files() {
         let mut app = crate::demo_app(false);
