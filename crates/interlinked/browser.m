@@ -28,9 +28,12 @@ static NSString *png(NSImage *image) {
 @property(nonatomic,strong) WKWebView *web;
 @property(nonatomic,strong) WKContentWorld *world;
 @property(nonatomic,strong) NSTextField *address,*status;
-@property(nonatomic,strong) NSButton *agent,*record;
+@property(nonatomic,strong) NSButton *agent,*record,*phone;
+@property(nonatomic,strong) NSURL *phoneSite;
 @property(nonatomic,strong) NSURL *start,*original,*allowed;
-@property(nonatomic,strong) NSString *destination;
+@property(nonatomic,strong) NSString *destination,*profileName;
+@property(nonatomic,strong) NSLayoutConstraint *pageWidth;
+@property(nonatomic,strong) NSPopUpButton *viewport;
 @property(nonatomic,strong) NSMutableArray *frames;
 @property(nonatomic,strong) NSTimer *timer;
 @property(nonatomic) BOOL tunnel, taking, closed;
@@ -55,6 +58,17 @@ static NSMutableDictionary<NSNumber *,ILBrowser *> *tabs;
     self.world=[WKContentWorld worldWithName:@"InterlinkedBrowser"];
     WKWebViewConfiguration *config=[WKWebViewConfiguration new];
     config.websiteDataStore=WKWebsiteDataStore.nonPersistentDataStore;
+    self.profileName=@"";
+    if (@available(macOS 14,*)) {
+        if (!self.tunnel && [spec[@"profile"] length]) {
+            self.profileName=spec[@"profile"];
+            NSString *key=[NSString stringWithFormat:@"Interlinked.Web.%@.%@",spec[@"account"],self.profileName];
+            NSUserDefaults *settings=NSUserDefaults.standardUserDefaults;
+            NSUUID *profile=[[NSUUID alloc] initWithUUIDString:[settings stringForKey:key] ?: @""];
+            if (!profile) {profile=NSUUID.UUID; [settings setObject:profile.UUIDString forKey:key];}
+            config.websiteDataStore=[WKWebsiteDataStore dataStoreForIdentifier:profile];
+        }
+    }
     config.preferences.javaScriptCanOpenWindowsAutomatically=NO;
     [config.userContentController addScriptMessageHandler:self contentWorld:self.world name:@"selection"];
     [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:script
@@ -71,7 +85,9 @@ static NSMutableDictionary<NSNumber *,ILBrowser *> *tabs;
     win.releasedWhenClosed=NO;
     win.delegate=self;
     win.title=[NSString stringWithFormat:@"Interlinked Browser · %@", self.destination];
-    win.minSize=NSMakeSize(765,350);
+    win.minSize=NSMakeSize(790,350);
+    win.tabbingMode=NSWindowTabbingModeDisallowed;
+    win.title=[win.title stringByAppendingFormat:@" · %@",self.profileName.length ? self.profileName : @"Private"];
     self.address=[NSTextField textFieldWithString:self.original.absoluteString];
     self.address.bezelStyle=NSTextFieldRoundedBezel;
     self.address.target=self;
@@ -93,7 +109,22 @@ static NSMutableDictionary<NSNumber *,ILBrowser *> *tabs;
     self.status.font=[NSFont systemFontOfSize:11];
     self.status.lineBreakMode=NSLineBreakByTruncatingTail;
     NSView *body=win.contentView;
-    for(NSView *v in @[bar,self.web,self.status]) {
+    self.viewport=[[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    [self.viewport addItemsWithTitles:@[@"Fill",@"Phone · 390",@"Phone wide · 844",@"Tablet · 768",@"Tablet wide · 1024"]];
+    self.viewport.target=self; self.viewport.action=@selector(resizePage:);
+    NSStackView *tools=[NSStackView stackViewWithViews:@[
+        [self button:@"+ Tab" action:@selector(newTab:)], self.viewport,
+        [self button:@"−" action:@selector(zoomOut:)],[self button:@"100%" action:@selector(resetZoom:)],[self button:@"+" action:@selector(zoomIn:)]]];
+    if (@available(macOS 14,*)) {
+        if (!self.tunnel) [tools addArrangedSubview:[self button:@"Profile…" action:@selector(profile:)]];
+    }
+    self.phone=[self button:@"Share to phone…" action:@selector(phoneShare:)];
+    [tools addArrangedSubview:self.phone];
+    if (!self.tunnel) [tools addArrangedSubview:[self button:@"Import cookies…" action:@selector(importCookies:)]];
+    [self.status setContentCompressionResistancePriority:150 forOrientation:NSLayoutConstraintOrientationHorizontal];
+    self.pageWidth=[self.web.widthAnchor constraintEqualToAnchor:body.widthAnchor];
+    self.pageWidth.active=NO;
+    for(NSView *v in @[bar,self.web,self.status,tools]) {
         v.translatesAutoresizingMaskIntoConstraints=NO;
         [body addSubview:v];
     }
@@ -101,17 +132,91 @@ static NSMutableDictionary<NSNumber *,ILBrowser *> *tabs;
         [bar.leadingAnchor constraintEqualToAnchor:body.leadingAnchor constant:10],
         [bar.topAnchor constraintEqualToAnchor:body.topAnchor constant:8],
         [bar.trailingAnchor constraintEqualToAnchor:body.trailingAnchor constant:-10],
-        [self.web.leadingAnchor constraintEqualToAnchor:body.leadingAnchor],
-        [self.web.trailingAnchor constraintEqualToAnchor:body.trailingAnchor],
+        [self.web.centerXAnchor constraintEqualToAnchor:body.centerXAnchor],
+        self.pageWidth,
+        [tools.trailingAnchor constraintEqualToAnchor:body.trailingAnchor constant:-8],
+        [tools.bottomAnchor constraintEqualToAnchor:body.bottomAnchor constant:-6],
+        [tools.heightAnchor constraintEqualToConstant:26],
         [self.web.topAnchor constraintEqualToAnchor:bar.bottomAnchor constant:8],
-        [self.web.bottomAnchor constraintEqualToAnchor:self.status.topAnchor constant:-5],
+        [self.web.bottomAnchor constraintEqualToAnchor:tools.topAnchor constant:-5],
         [self.status.leadingAnchor constraintEqualToAnchor:body.leadingAnchor constant:12],
-        [self.status.trailingAnchor constraintEqualToAnchor:body.trailingAnchor constant:-12],
-        [self.status.bottomAnchor constraintEqualToAnchor:body.bottomAnchor constant:-6]
+        [self.status.trailingAnchor constraintEqualToAnchor:tools.leadingAnchor constant:-8],
+        [self.status.centerYAnchor constraintEqualToAnchor:tools.centerYAnchor]
     ]];
     [win center];
+    ILBrowser *parent=tabs[spec[@"parent"] ?: @0];
+    if (parent) {
+        win.tabbingMode=NSWindowTabbingModePreferred;
+        parent.window.tabbingMode=NSWindowTabbingModePreferred;
+        [parent.window addTabbedWindow:win ordered:NSWindowAbove];
+    }
     [win makeKeyAndOrderFront:nil];
     [self.web loadRequest:[NSURLRequest requestWithURL:self.start]];
+}
+- (void)resizePage:(id)sender {
+    CGFloat widths[]={0,390,844,768,1024};
+    CGFloat width=widths[self.viewport.indexOfSelectedItem];
+    NSWindow *win=self.window;
+    if (width>win.contentView.bounds.size.width) [win setContentSize:NSMakeSize(width,win.contentView.bounds.size.height)];
+    self.pageWidth.active=NO;
+    self.pageWidth=width ? [self.web.widthAnchor constraintEqualToConstant:width] : [self.web.widthAnchor constraintEqualToAnchor:win.contentView.widthAnchor];
+    self.pageWidth.active=YES;
+    win.minSize=NSMakeSize(MAX(width,790),350);
+}
+- (void)zoomIn:(id)sender { self.web.pageZoom=MIN(2.5,self.web.pageZoom+0.1); }
+- (void)resetZoom:(id)sender { self.web.pageZoom=1; }
+- (void)zoomOut:(id)sender { self.web.pageZoom=MAX(0.5,self.web.pageZoom-0.1); }
+- (void)newTab:(id)sender {
+    [self emit:"browser-tab" value:@{@"url":self.displayURL.absoluteString,@"profile":self.profileName}];
+}
+- (void)profile:(id)sender {
+    NSAlert *prompt=[NSAlert new];
+    prompt.messageText=@"Open in a browser profile";
+    prompt.informativeText=@"A named profile keeps cookies and site data between visits. Reuse its name to reopen it. Leave blank for a private tab.";
+    NSTextField *name=[NSTextField textFieldWithString:self.profileName];
+    name.frame=NSMakeRect(0,0,320,26);
+    prompt.accessoryView=name;
+    [prompt addButtonWithTitle:@"Open tab"];[prompt addButtonWithTitle:@"Cancel"];
+    [prompt beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
+        if(result==NSAlertFirstButtonReturn && name.stringValue.length<=80)
+            [self emit:"browser-tab" value:@{@"url":self.displayURL.absoluteString,@"profile":name.stringValue}];
+    }];
+}
+- (void)importCookies:(id)sender {
+    NSURL *url=self.web.URL;
+    if (![url.scheme isEqual:@"https"] || self.tunnel) { self.status.stringValue=@"Open an HTTPS site to import its cookies."; return; }
+    [self revoke];
+    [self stopPhone];
+    NSOpenPanel *panel=NSOpenPanel.openPanel;
+    panel.message=[NSString stringWithFormat:@"Choose a Netscape cookies.txt export for %@. Only matching cookies will be imported into this tab’s profile.",url.host];
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r){
+        if(r!=NSModalResponseOK || !sameOrigin(url,self.web.URL) || self.allowed)return;
+        NSNumber *size;
+        if(![panel.URL getResourceValue:&size forKey:NSURLFileSizeKey error:nil] || size.unsignedLongLongValue>2097152)return;
+        NSString *text=[NSString stringWithContentsOfURL:panel.URL encoding:NSUTF8StringEncoding error:nil];
+        NSInteger count=0;
+        dispatch_group_t group=dispatch_group_create();
+        for(NSString *line in [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]){
+            BOOL httpOnly=[line hasPrefix:@"#HttpOnly_"];
+            if ([line hasPrefix:@"#"]&&!httpOnly)continue;
+            NSArray *f=[(httpOnly?[line substringFromIndex:10]:line) componentsSeparatedByString:@"\t"];
+            if(f.count!=7||![f[5] length]||![f[2] hasPrefix:@"/"])continue;
+            NSString *domain=[f[0] lowercaseString];
+            if([domain hasPrefix:@"."])domain=[domain substringFromIndex:1];
+            if(![domain isEqual:url.host.lowercaseString])continue;
+            NSMutableDictionary *properties=[@{NSHTTPCookieOriginURL:url,NSHTTPCookieName:f[5],NSHTTPCookieValue:f[6],NSHTTPCookiePath:f[2],NSHTTPCookieSecure:@"TRUE"} mutableCopy];
+            if (httpOnly) properties[@"HttpOnly"]=@"TRUE";
+            if ([f[4] doubleValue]>0) properties[NSHTTPCookieExpires]=[NSDate dateWithTimeIntervalSince1970:[f[4] doubleValue]];
+            NSHTTPCookie *cookie=[NSHTTPCookie cookieWithProperties:properties];
+            if(!cookie || (httpOnly&&!cookie.HTTPOnly))continue;
+            dispatch_group_enter(group);
+            [self.web.configuration.websiteDataStore.httpCookieStore setCookie:cookie completionHandler:^{dispatch_group_leave(group);}];
+            if(++count>=300)break;
+        }
+        dispatch_group_notify(group,dispatch_get_main_queue(),^{
+            self.status.stringValue=[NSString stringWithFormat:@"Imported %ld cookies. Reload to sign in.",(long)count];
+        });
+    }];
 }
 - (NSURL *)displayURL {
     NSURL *url=self.web.URL ?: self.start;
@@ -139,6 +244,27 @@ static NSMutableDictionary<NSNumber *,ILBrowser *> *tabs;
     if (!url) {self.status.stringValue=@"Use a web address. Open another remote port with /browser in the session.";return;}
     [self.web loadRequest:[NSURLRequest requestWithURL:url]];
 }
+- (void)stopPhone {
+    if(!self.phoneSite)return;
+    self.phoneSite=nil;
+    self.phone.title=@"Share to phone…";
+    [self emit:"browser-phone" value:@{}];
+}
+- (void)phoneShare:(id)sender {
+    if(self.phoneSite){[self stopPhone];return;}
+    NSURL *site=self.web.URL;
+    if(!webURL(site)||self.web.loading)return;
+    NSAlert *ask=[NSAlert new];
+    ask.messageText=@"Share a live view with the paired phone?";
+    ask.informativeText=[NSString stringWithFormat:@"Everything visible in this tab on %@ will be streamed, including signed-in pages. Sharing stops when you leave this site or close the tab.",self.displayURL.host];
+    [ask addButtonWithTitle:@"Share tab"];[ask addButtonWithTitle:@"Cancel"];
+    if([ask runModal]!=NSAlertFirstButtonReturn||!sameOrigin(site,self.web.URL))return;
+    self.phoneSite=site;
+    self.phone.title=@"Stop sharing";
+    NSURLComponents *parts=[NSURLComponents componentsWithURL:self.displayURL resolvingAgainstBaseURL:NO];
+    parts.query=nil;parts.fragment=nil;parts.path=@"/";
+    [self emit:"browser-phone" value:@{@"url":parts.string?:@"about:blank"}];
+}
 - (void)back:(id)sender {[self.web goBack];}
 - (void)forward:(id)sender {[self.web goForward];}
 - (void)reload:(id)sender {if (self.web.URL) [self.web reload]; else [self navigate:sender];}
@@ -147,6 +273,7 @@ static NSMutableDictionary<NSNumber *,ILBrowser *> *tabs;
     NSURL *url=action.request.URL;
     BOOL main=action.targetFrame.mainFrame;
     BOOL allow=action.targetFrame && !action.shouldPerformDownload && webURL(url);
+    if(main && self.phoneSite && !sameOrigin(self.phoneSite,url))[self stopPhone];
     if (main && self.tunnel && !sameOrigin(url,self.start)) allow=NO;
     if (main && self.allowed && !sameOrigin(url,self.allowed)) {
         allow=NO;
@@ -156,6 +283,7 @@ static NSMutableDictionary<NSNumber *,ILBrowser *> *tabs;
 }
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     self.address.stringValue=self.displayURL.absoluteString ?: @"";
+    if (self.phoneSite && !sameOrigin(self.phoneSite,self.web.URL))[self stopPhone];
     if (self.allowed && !sameOrigin(self.allowed,self.web.URL)) [self revoke];
     self.status.stringValue=self.allowed ? @"Agent enabled for this site · Take control to revoke access" :
        [NSString stringWithFormat:@"%@ · Pick an element or drag a region to add feedback to your draft.",self.destination];
@@ -286,6 +414,23 @@ static NSMutableDictionary<NSNumber *,ILBrowser *> *tabs;
         return;
     }
     void (^answer)(id)=^(id value){ interlinked_browser_event(request,"browser-result",jsonText(value)); };
+    if(message[@"stopPhone"]){[self stopPhone];return;}
+    if(message[@"phoneFrame"]){
+        NSURL *site=self.phoneSite;
+        if(!site||self.closed||!sameOrigin(site,self.web.URL)){answer(@{});return;}
+        WKSnapshotConfiguration *cfg=[WKSnapshotConfiguration new];
+        CGSize size=self.web.bounds.size;
+        CGFloat scale=MAX(1,self.window.backingScaleFactor);
+        cfg.snapshotWidth=@(MAX(1,MIN(MIN([message[@"phoneFrame"] doubleValue],size.width),1200*size.width/MAX(1,size.height))/scale));
+        [self.web takeSnapshotWithConfiguration:cfg completionHandler:^(NSImage *image,__unused NSError *error){
+            CGImageRef ref=[image CGImageForProposedRect:NULL context:nil hints:nil];
+            if(!ref||self.closed||self.phoneSite!=site||!sameOrigin(site,self.web.URL)){answer(@{});return;}
+            NSBitmapImageRep *rep=[[NSBitmapImageRep alloc] initWithCGImage:ref];
+            NSData *data=[rep representationUsingType:NSBitmapImageFileTypeJPEG properties:@{NSImageCompressionFactor:@0.76}];
+            answer(@{@"jpeg":[data base64EncodedStringWithOptions:0]?:@"",@"width":@(MAX(1,lround(size.width))),@"height":@(MAX(1,lround(size.height)))});
+        }];
+        return;
+    }
     if (!self.allowed || !sameOrigin(self.allowed,self.web.URL) || self.closed) {answer(@{@"error":@"Browser access revoked"});return;}
     NSString *name=message[@"name"];
     NSDictionary *args=message[@"arguments"];

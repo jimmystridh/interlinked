@@ -38,7 +38,7 @@ fn scopes(terminal: bool, source: bool, manage: bool) -> Vec<&'static str> {
         ]);
     }
     if terminal {
-        list.extend(["terminal:read", "terminal:operate"]);
+        list.extend(["terminal:read", "terminal:operate", "preview:operate"]);
     }
     list
 }
@@ -117,6 +117,7 @@ pub(super) async fn serve(
         .route("/api/auth/websocket-ticket", post(ticket))
         .route("/api/auth/websocket-ticket/rpc", post(ticket))
         .route("/api/auth/websocket-ticket/media", post(media_ticket))
+        .route("/api/preview-stream/ws", get(super::stream::upgrade))
         .route("/api/preview/tunnel", get(super::tunnel::upgrade))
         .route("/read", get(super::reader::page))
         .route("/api/read", post(super::reader::open))

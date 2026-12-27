@@ -12,7 +12,7 @@ use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use interlinked_host::browser::{Access, Action};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use url::Url;
 use uuid::Uuid;
 
@@ -283,6 +283,19 @@ struct Capture {
 }
 
 impl App {
+    pub fn end_browser_streams(&mut self) {
+        for id in self.remote.streams.ids() {
+            native::command(id, 0, r#"{"stopPhone":true}"#);
+        }
+        self.remote.streams = Default::default();
+    }
+    pub fn stream_frame(&mut self, id: u64, width: u64) -> (u64, mpsc::Receiver<String>) {
+        let request = crate::native::id();
+        let (tx, rx) = mpsc::channel();
+        self.browser.replies.insert(request, (id, tx));
+        native::command(id, request, &json!({"phoneFrame":width}).to_string());
+        (request, rx)
+    }
     pub fn open_browser(&mut self, address: &str) {
         if self.demo.is_some() || !cfg!(target_os = "macos") {
             self.toast("Open the browser in a live Mac session", None, true);
@@ -310,6 +323,18 @@ impl App {
             .selected_entry()
             .and_then(|e| computers::split(e.meta.path.as_deref()?))
             .map(|(d, _)| d.to_owned());
+        self.browser_tab(key, destination, address, None, "");
+    }
+    fn browser_tab(
+        &mut self,
+        key: SessionKey,
+        destination: Option<String>,
+        address: &str,
+        parent: Option<u64>,
+        profile: &str,
+    ) {
+        let account = self.providers.active.id.clone();
+        let profile = profile.to_owned();
         let id = crate::native::id();
         self.browser.windows.insert(
             id,
@@ -326,7 +351,16 @@ impl App {
         thread::spawn(move || {
             post(
                 &out,
-                Event::Open(id, launch(&address, destination.as_deref())),
+                Event::Open(
+                    id,
+                    launch(&address, destination.as_deref()).and_then(|(spec, tunnel)| {
+                        let mut spec: Value = serde_json::from_str(&spec)?;
+                        spec["parent"] = json!(parent.unwrap_or_default());
+                        spec["account"] = json!(account);
+                        spec["profile"] = json!(profile);
+                        Ok((spec.to_string(), tunnel))
+                    }),
+                ),
             );
         });
     }
@@ -408,10 +442,38 @@ impl App {
         let key = w.key.clone();
         let destination = w.destination.clone();
         match kind {
+            "browser-phone" => {
+                let url = serde_json::from_str::<Value>(value).unwrap_or_default()["url"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                if let Err(e) = self.set_phone_tab(id, key, url) {
+                    native::command(id, 0, r#"{"stopPhone":true}"#);
+                    self.toast("Cannot share tab", Some(e.to_string()), true);
+                }
+            }
+            "browser-tab" => {
+                if self.browser.windows.len() >= 8 {
+                    self.toast("Close a browser tab first", None, true);
+                    return;
+                }
+                if let Ok(spec) = serde_json::from_str::<Value>(value) {
+                    if let Some(address) = spec["url"].as_str() {
+                        self.browser_tab(
+                            key,
+                            destination,
+                            address,
+                            Some(id),
+                            spec["profile"].as_str().unwrap_or(""),
+                        );
+                    }
+                }
+            }
             "browser-close" | "browser-revoke" => {
                 self.browser.revoke(id);
                 if kind == "browser-close" {
                     self.browser.windows.remove(&id);
+                    let _ = self.set_phone_tab(id, key, String::new());
                 }
             }
             "browser-enable" => {

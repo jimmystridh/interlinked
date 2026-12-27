@@ -16,6 +16,7 @@ const DISPATCH: &str = "orchestration.dispatchCommand";
 const LAUNCH: &str = "orchestration.launchThread";
 
 struct Subscription {
+    preview_revision: u64,
     cursor: Option<terminals::Cursor>,
     id: Value,
     tag: String,
@@ -65,6 +66,15 @@ impl Subscription {
     }
 
     async fn refresh(&mut self, host: &Host) -> Result<Option<Value>> {
+        if self.tag == "subscribePreviewEvents" {
+            let last = self.preview_revision;
+            let (revision, events) = host
+                .desktop
+                .request(move |a| Ok(a.remote.streams.events(a, last)))
+                .await?;
+            self.preview_revision = revision;
+            return Ok((!events.is_empty()).then(|| chunk(&self.id, json!(events))));
+        }
         if source::stream(&self.tag) {
             let v = source::command(host, &self.tag, &self.payload).await?;
             let sum = digest(&v.to_string());
@@ -131,6 +141,13 @@ fn thread_id(payload: &Value) -> Result<String> {
 }
 
 async fn unary(host: &Host, tag: &str, payload: &Value) -> Result<Value> {
+    if tag == "preview.list" {
+        let id = thread_id(payload)?;
+        return host
+            .desktop
+            .request(move |a| Ok(a.remote.streams.list(a, &id)))
+            .await;
+    }
     if tag.starts_with("terminal.") {
         return terminals::command(host, tag, payload).await;
     }
@@ -243,8 +260,10 @@ async fn frame(host: &Host, streams: &mut Vec<Subscription>, m: Value) -> Result
     if !(id.is_string() || id.is_number()) || streams.iter().any(|s| s.id == *id) {
         bail!("Invalid RPC ID");
     }
-    if (matches!(tag, SHELL | THREAD | CONFIG | LIFECYCLE)
-        || terminals::stream(tag)
+    if (matches!(
+        tag,
+        SHELL | THREAD | CONFIG | LIFECYCLE | "subscribePreviewEvents"
+    ) || terminals::stream(tag)
         || source::stream(tag))
         && streams.len() < 32
     {
@@ -254,6 +273,7 @@ async fn frame(host: &Host, streams: &mut Vec<Subscription>, m: Value) -> Result
             }
         }
         let mut sub = Subscription {
+            preview_revision: 0,
             cursor: None,
             id: id.clone(),
             tag: tag.to_owned(),

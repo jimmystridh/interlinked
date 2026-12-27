@@ -32,6 +32,18 @@ int main(int argc,char **argv){
         waitUntil(^BOOL{return tabs[@1].web.URL && !tabs[@1].web.loading;});
         ILBrowser *w=tabs[@1];
         assert(call(@"preview_snapshot",@{})[@"error"]);
+        [w.viewport selectItemAtIndex:1];[w resizePage:nil];
+        [w.window.contentView layoutSubtreeIfNeeded];
+        assert(w.web.bounds.size.width==390);
+        [w zoomIn:nil];assert(w.web.pageZoom>1);[w resetZoom:nil];
+        w.phoneSite=w.web.URL;
+        [w command:@{@"phoneFrame":@390} request:99];
+        waitUntil(^BOOL{return [reply[@"jpeg"] hasPrefix:@"/9j/"];});
+        assert([reply[@"width"] integerValue]==390);
+        [w stopPhone];reply=nil;
+        [w command:@{@"phoneFrame":@390} request:99];
+        assert(reply&&!reply[@"jpeg"]);
+        [w.viewport selectItemAtIndex:0];[w resizePage:nil];
         w.allowed=w.web.URL;
         assert([call(@"preview_snapshot",@{})[@"elements"] count]==2);
         assert([call(@"preview_type",@{@"selector":@"#field",@"text":@"hello"})[@"ok"] boolValue]);

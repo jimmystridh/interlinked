@@ -1,6 +1,7 @@
 //! Direct T3 Code pairing. Only the UI thread owns sessions and starts turns.
 mod attachments;
 mod preferences;
+pub(crate) mod stream;
 pub(crate) use attachments::Upload;
 mod bridge;
 mod controls;
@@ -91,6 +92,7 @@ impl Store {
 pub struct Remote {
     pub source: bool,
     pub manage: bool,
+    pub(crate) streams: stream::Tabs,
     stats: std::collections::BTreeMap<(String, String, u64), (u64, u64)>,
     checkouts: std::collections::HashMap<String, String>,
     revisions: std::collections::HashMap<(String, String), String>,
@@ -268,6 +270,7 @@ impl App {
             run: Uuid::new_v4(),
         };
         let (stop, stopped) = oneshot::channel();
+        self.end_browser_streams();
         self.remote = Remote {
             run: Some(desktop.run),
             started_ms: self.now_ms(),
@@ -332,6 +335,7 @@ impl App {
     }
 
     pub fn stop_remote(&mut self) {
+        self.end_browser_streams();
         let paired = self.remote.paired || self.remote.qr.is_some();
         self.remote = Remote::default();
         if !paired {

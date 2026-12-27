@@ -633,6 +633,10 @@ fn media_tickets_only_tunnel_loopback_and_reader_tickets_only_open_once() {
     let id = bridge::thread_id(&app, &key);
     app.remote.terminal = true;
     let url = start(&mut app, Ipv4Addr::LOCALHOST);
+    app.remote.paired = true;
+    app.set_phone_tab(77, key.clone(), "https://example.test/".to_owned())
+        .unwrap();
+    let preview_thread = id.clone();
     let read = json!({"type":"message.dispatch","commandId":"read","messageId":"m","text":"!read","threadId":id});
     bridge::execute(&mut app, &read, false, [0; 32]).unwrap();
     let response = app.remote.controls.notice(&id).unwrap().reply;
@@ -662,6 +666,12 @@ fn media_tickets_only_tunnel_loopback_and_reader_tickets_only_open_once() {
                     .unwrap();
                 let credential = media["ticket"].as_str().unwrap();
                 let ws = base.replace("http://", "ws://");
+                let preview=format!("{ws}/api/preview-stream/ws?threadId={preview_thread}&tabId=77&paused=true&wsTicket=");
+                assert!(connect_async(format!("{preview}invalid")).await.is_err());
+                let (mut viewer,_)=connect_async(format!("{preview}{credential}")).await.unwrap();
+                let control:Value=serde_json::from_str(viewer.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+                assert_eq!(control["canOperate"],false);
+                viewer.close(None).await.unwrap();
                 let dial = |port: u16| {
                     connect_async(format!(
                         "{ws}/api/preview/tunnel?wsTicket={credential}&port={port}"

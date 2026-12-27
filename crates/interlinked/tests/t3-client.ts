@@ -191,6 +191,10 @@ await Effect.runPromise(
       config.config.providers.map((provider) => provider.instanceId),
       ["codex", "claudeAgent", "antigravity"],
     );
+    const settings = yield* client["server.getSettings"]({});
+    assert.equal(settings.defaultRuntimeMode, "approval-required");
+    const previews = yield* client["preview.list"]({threadId:thread.id});
+    assert.deepEqual(previews.sessions, []);
     const welcome = yield* first(client.subscribeServerLifecycle({}));
     assert.equal(welcome.type, "welcome");
     const snapshot = yield* first(client["orchestration.subscribeShell"]({}));
@@ -208,6 +212,15 @@ await Effect.runPromise(
         threadId: waiting.id,
         ...fields,
       });
+    const namedGroup = {id:"review", name:"In review"};
+    yield* dispatch("thread.group.set","set-group",{threadId:thread.id,group:namedGroup,expectedGroup:thread.group});
+    yield* dispatch("thread.pin","star",{threadId:thread.id,orderKey:"a0"});
+    const grouped=yield* projection(thread.id);
+    assert.deepEqual(grouped.thread.group, namedGroup);
+    assert(grouped.thread.pinnedAt);
+    yield* dispatch("thread.unpin","unstar",{threadId:thread.id});
+    yield* dispatch("thread.group.set","clear-group",{threadId:thread.id,group:null,expectedGroup:namedGroup});
+    console.log("T3 settings, browser tabs, groups and pinning passed");
     yield* dispatch("thread.visit", "open-phone", {
       threadId: thread.id,
       opened: true,
