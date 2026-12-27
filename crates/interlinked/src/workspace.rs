@@ -319,7 +319,7 @@ impl App {
         };
         let path = path.text.trim().to_owned();
         if let Some(dest) = &self.computers.new_on {
-            let Some(host) = self.computers.hosts.get(dest).filter(|c| c.connected) else {
+            let Some(host) = self.computers.hosts.get(dest).filter(|c| c.online()) else {
                 self.toast("Connect to the remote computer first", None, true);
                 return;
             };

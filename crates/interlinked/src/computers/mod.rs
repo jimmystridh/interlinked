@@ -472,7 +472,7 @@ impl Computers {
     }
 
     pub fn include(&self, entries: &mut Vec<Entry>, archived: bool) {
-        for c in self.hosts.values().filter(|c| c.connected) {
+        for c in self.hosts.values().filter(|c| c.online()) {
             entries.extend(
                 c.entries
                     .iter()
@@ -480,6 +480,14 @@ impl Computers {
                     .cloned(),
             );
         }
+    }
+
+    pub fn reachable(&self, key: &SessionKey) -> bool {
+        !key.id.starts_with("ssh-")
+            || self
+                .hosts
+                .values()
+                .any(|c| c.online() && key.id.starts_with(&c.host.scope("")))
     }
 
     pub fn matches_filter(&self, key: &SessionKey) -> bool {
@@ -516,9 +524,8 @@ impl Computers {
         split(path)
             .and_then(|(dest, _)| self.hosts.get(dest))
             .is_some_and(|c| {
-                c.host.enabled
-                    && c.connected
-                    && (!phone || (c.host.shared && c.online()))
+                c.online()
+                    && (!phone || c.host.shared)
                     && entry.meta.id.starts_with(&c.host.scope(""))
             })
     }
@@ -531,8 +538,8 @@ impl Computers {
         let c = self
             .hosts
             .get(dest)
-            .filter(|c| c.connected && c.host.enabled)
-            .context("Computer disconnected")?;
+            .filter(|c| c.online())
+            .context("Computer offline")?;
         let key = entry.key();
         let id = key
             .id
@@ -801,12 +808,15 @@ impl App {
         let changed = match result.and_then(|data| c.apply(data).map_err(|e| e.to_string())) {
             Ok(changed) => changed,
             Err(e) => {
+                let report = c.error.is_none();
                 c.error = Some(e.clone());
                 let delay = (3 << c.failures.min(5)).min(60);
                 c.retry_at = Some(Instant::now() + Duration::from_secs(delay));
                 c.failures = c.failures.saturating_add(1);
                 if c.failures == 1 {
-                    self.remote.notify(false);
+                    self.hide_offline_sessions();
+                }
+                if report {
                     self.toast(
                         "Remote computer unavailable",
                         Some(format!("{name} · {e}")),
@@ -837,7 +847,7 @@ impl App {
             .computers
             .hosts
             .values()
-            .filter(|c| c.connected && c.host.shared)
+            .filter(|c| c.online() && c.host.shared)
             .flat_map(|c| c.providers.iter().map(|h| (c.host.id, *h)))
             .collect::<Vec<_>>();
         for (host, harness) in targets {
@@ -853,7 +863,7 @@ impl App {
             .computers
             .hosts
             .values()
-            .find(|c| c.host.id == id && c.connected)
+            .find(|c| c.host.id == id && c.online())
         else {
             return;
         };
@@ -892,24 +902,23 @@ impl App {
     }
 
     pub fn disconnect_computer(&mut self, name: &str, forget: bool) {
-        if self.catalog.entries().any(|e| {
-            e.meta
-                .path
-                .as_deref()
-                .and_then(split)
-                .is_some_and(|(n, _)| n == name)
-                && self.running(&e.key())
-        }) {
+        let Some(c) = self.computers.hosts.get(name) else {
+            return;
+        };
+        let prefix = c.host.scope("");
+        if self
+            .composers
+            .iter()
+            .any(|(key, composer)| key.id.starts_with(&prefix) && composer.running())
+        {
             self.computers.error = Some("Stop running turns on this computer first.".into());
             return;
         }
-        if let Some(c) = self.computers.hosts.get(name) {
-            if self.computers.filter == Some(c.host.id) {
-                self.computers.filter = None;
-            }
-            self.live.disconnect(c.host.id);
-            self.models.remote.retain(|(id, _), _| *id != c.host.id);
+        if self.computers.filter == Some(c.host.id) {
+            self.computers.filter = None;
         }
+        self.live.disconnect(c.host.id);
+        self.models.remote.retain(|(id, _), _| *id != c.host.id);
         if forget {
             self.computers.hosts.remove(name);
         } else if let Some(c) = self.computers.hosts.get_mut(name) {
@@ -922,8 +931,7 @@ impl App {
         }
         self.computers.error = None;
         self.save_computer(name);
-        self.workers.refresh_catalog(self.scope);
-        self.remote.notify(false);
+        self.hide_offline_sessions();
     }
 
     pub fn new_on(&mut self, name: Option<String>) {
@@ -1051,7 +1059,7 @@ mod tests {
     }
 
     #[test]
-    fn retries_keep_cached_sessions_and_never_reenable_a_disconnected_host() {
+    fn retries_hide_cached_sessions_and_never_reenable_a_disconnected_host() {
         let mut s = crate::demo_app(false);
         demo(&mut s);
         let host = s.computers.hosts["dev-linux"].host.clone();
@@ -1069,11 +1077,102 @@ mod tests {
                 .saturating_duration_since(Instant::now())
                 <= Duration::from_secs(60)
         );
-        assert!(s.computers.visible(&c.entries[0], false));
+        assert!(!s.computers.visible(&c.entries[0], false));
+        assert!(s.computers.route(&c.entries[0], false).is_err());
+        assert!(s.catalog.get(&key).is_none());
+        assert_ne!(s.selected.as_ref(), Some(&key));
         assert_eq!(s.composers[&key].draft.text, "saved");
         s.disconnect_computer("dev-linux", false);
         s.computer_loaded(host.destination.clone(), host.id, Err("late".into()));
         assert!(!s.computers.hosts["dev-linux"].host.enabled);
+    }
+
+    fn windows_catalog() -> Event {
+        let session = |id: &str| interlinked_host::protocol::Session {
+            key: SessionKey {
+                harness: Harness::Codex,
+                id: id.into(),
+            },
+            cwd: r"C:\Users\Sam\code\billing".into(),
+            title: id.into(),
+            updated: 10,
+        };
+        Event::Catalog {
+            transfers: true,
+            presence: true,
+            jobs: true,
+            os: "windows".into(),
+            home: r"C:\Users\Sam".into(),
+            available: vec![Harness::Codex, Harness::Claude],
+            sessions: vec![session("same-id")],
+            archived: vec![session("old-id")],
+        }
+    }
+
+    #[test]
+    fn offline_rows_leave_search_tabs_and_drafts_until_the_computer_returns() {
+        let mut s = crate::demo_app(false);
+        demo(&mut s);
+        let host = s.computers.hosts["office-pc"].host.clone();
+        let other = s.computers.hosts["dev-linux"].entries[0].key();
+        let key = s.computers.hosts["office-pc"].entries[0].key();
+        s.filter_computer(Some(host.id));
+        s.keep_tab();
+        s.new_on(Some(host.destination.clone()));
+        s.start_new();
+        let draft = s.selected.clone().unwrap();
+        assert_ne!(draft, key);
+        s.insert_text(&draft, "keep this draft");
+        s.open_palette();
+        assert!(s
+            .palette
+            .as_ref()
+            .unwrap()
+            .hits
+            .iter()
+            .any(|hit| hit.key == key));
+        s.computer_loaded(host.destination.clone(), host.id, Err("asleep".into()));
+        assert!(s.items().is_empty());
+        assert!(s.selected.is_none());
+        assert!(s.tabs.is_empty());
+        assert!(s.palette.as_ref().unwrap().hits.is_empty());
+        assert!(s.catalog.get(&other).is_some());
+        assert!(!s
+            .computers
+            .visible(&s.computers.hosts["office-pc"].entries[0], true));
+        s.reload_catalog_now();
+        assert!(s.catalog.get(&key).is_none());
+        assert!(s.catalog.get(&draft).is_none());
+        assert!(s.work.local(&draft));
+        s.computer_loaded(host.destination, host.id, Ok(windows_catalog()));
+        s.reload_catalog_now();
+        assert!(s.catalog.get(&key).is_some());
+        assert!(s.catalog.get(&draft).is_some());
+        assert_eq!(s.composers[&draft].draft.text, "keep this draft");
+        assert!(s.computers.visible(s.catalog.get(&key).unwrap(), true));
+        assert_eq!(s.computers.filter, Some(host.id));
+    }
+
+    #[test]
+    fn archived_sessions_also_follow_connectivity() {
+        let mut s = crate::demo_app(false);
+        demo(&mut s);
+        let host = s.computers.hosts["office-pc"].host.clone();
+        let archived = SessionKey {
+            harness: Harness::Codex,
+            id: host.scope("old-id"),
+        };
+        s.set_scope(agent_history_lib::SessionScope::Archive);
+        s.computer_loaded(host.destination.clone(), host.id, Ok(windows_catalog()));
+        s.reload_catalog_now();
+        assert!(s.catalog.get(&archived).is_some());
+        s.computer_loaded(host.destination.clone(), host.id, Err("offline".into()));
+        assert!(s.catalog.get(&archived).is_none());
+        s.reload_catalog_now();
+        assert!(s.catalog.get(&archived).is_none());
+        s.computer_loaded(host.destination, host.id, Ok(windows_catalog()));
+        s.reload_catalog_now();
+        assert!(s.catalog.get(&archived).is_some());
     }
 
     #[test]

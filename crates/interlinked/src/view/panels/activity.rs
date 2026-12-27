@@ -72,7 +72,10 @@ pub fn overview(s: &App, k: &'static Kit) -> El {
     let mut jobs = s
         .composers
         .iter()
-        .filter(|(_, c)| c.running() || !c.record.queue.is_empty() || c.record.goal.is_some())
+        .filter(|(key, c)| {
+            s.computers.reachable(key)
+                && (c.running() || !c.record.queue.is_empty() || c.record.goal.is_some())
+        })
         .collect::<Vec<_>>();
     jobs.sort_by_key(|(key, c)| (c.approvals.is_empty(), !c.running(), key.row_key()));
     body = body.child(title(k, "Sessions"));

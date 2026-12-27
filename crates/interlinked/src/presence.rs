@@ -255,7 +255,10 @@ impl App {
                     .values_mut()
                     .find(|c| c.host.id == id && c.online())
                 {
+                    c.failures = 1;
                     c.retry_at = Some(std::time::Instant::now());
+                    self.hide_offline_sessions();
+                    return true;
                 }
             }
             return false;
@@ -265,7 +268,7 @@ impl App {
                 .computers
                 .hosts
                 .values()
-                .any(|c| c.connected && c.host.enabled && c.host.id == id)
+                .any(|c| c.online() && c.host.id == id)
             {
                 return false;
             }
@@ -468,11 +471,15 @@ mod tests {
         assert!(!s.live.owners[&key].attach);
         s.toggle_watch(&key);
         let before = s.toasts.len();
-        s.apply_presence(Sample {
+        assert!(s.apply_presence(Sample {
             source,
             data: None,
             loaded: None,
-        });
+        }));
+        assert!(s.catalog.get(&key).is_none());
+        assert!(!s.computers.reachable(&key));
+        assert!(!s.apply_presence(sample(source, &key, None)));
+        assert!(s.live.owners.contains_key(&key));
         s.apply_presence(sample(None, &key, None));
         assert!(s.live.watching.contains(&key));
         assert_eq!(s.toasts.len(), before);

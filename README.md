@@ -269,7 +269,10 @@ both session lists before retrying.
 
 ### Reconnecting
 
-Interlinked reconnects automatically after sleep or a network interruption.
+When a computer becomes unreachable, Interlinked hides its sessions on
+the Mac and in T3 Mobile. The monitor menu still shows the computer’s
+status. Interlinked retries automatically and restores the session list
+and saved drafts when the computer reconnects.
 A running turn has one ID and one worker on its computer. Reconnecting
 follows that worker and recovers pending approvals without resending the
 prompt. A reboot of the computer running the agent can interrupt the turn.

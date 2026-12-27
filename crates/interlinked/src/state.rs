@@ -913,6 +913,27 @@ impl App {
         }
     }
 
+    pub(crate) fn hide_offline_sessions(&mut self) {
+        let position = self.selected_position();
+        self.catalog
+            .retain(|entry| self.computers.visible(entry, false));
+        if let Some(palette) = &mut self.palette {
+            palette
+                .hits
+                .retain(|hit| self.catalog.get(&hit.key).is_some());
+            palette.selected = palette.selected.min(palette.hits.len().saturating_sub(1));
+        }
+        self.rebuild_items();
+        self.refresh_open_meta();
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|key| self.catalog.get(key).is_none())
+        {
+            self.select_in_place_of_gone(position);
+        }
+    }
+
     fn refresh_open_meta(&mut self) {
         if self
             .split

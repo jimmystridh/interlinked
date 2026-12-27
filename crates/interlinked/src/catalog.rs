@@ -197,6 +197,12 @@ impl Catalog {
         self.order.retain(|k| k != key);
         self.rerank();
     }
+    pub fn retain(&mut self, keep: impl Fn(&Entry) -> bool) {
+        self.entries.retain(|_, entry| keep(entry));
+        self.order.retain(|key| self.entries.contains_key(key));
+        self.rerank();
+    }
+
     /// Keeps existing rows in place until the next sort.
     pub fn merge(&mut self, fresh: Vec<Entry>) -> bool {
         let first_load = !self.loaded;

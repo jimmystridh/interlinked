@@ -137,7 +137,7 @@ impl App {
                 return false;
             };
             if !self.computers.hosts.get(name).is_some_and(|c| {
-                c.connected
+                c.online()
                     && c.host.enabled
                     && c.providers.contains(&h)
                     && (c.jobs || key.harness == h)

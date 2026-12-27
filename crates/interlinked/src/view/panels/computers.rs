@@ -86,22 +86,23 @@ pub fn view(s: &App, k: &'static Kit) -> El {
             ));
         }
         let mut controls = line();
-        if c.connected {
+        if c.online() {
             let target = name.clone();
+            controls = controls.child(action(k, "New session", move |s| {
+                s.new_on(Some(target.clone()))
+            }));
+        }
+        if c.connected {
             let share = name.clone();
-            controls = controls
-                .child(action(k, "New session", move |s| {
-                    s.new_on(Some(target.clone()))
-                }))
-                .child(action(
-                    k,
-                    if c.host.shared {
-                        "✓ Shared with T3"
-                    } else {
-                        "Share with T3"
-                    },
-                    move |s| s.share_computer(&share),
-                ));
+            controls = controls.child(action(
+                k,
+                if c.host.shared {
+                    "✓ Shared with T3"
+                } else {
+                    "Share with T3"
+                },
+                move |s| s.share_computer(&share),
+            ));
         }
         if !c.loading {
             let target = name.clone();
@@ -135,7 +136,7 @@ pub fn destinations(s: &App, k: &'static Kit) -> El {
         |s| s.new_on(None),
     ));
     for (name, c) in &s.computers.hosts {
-        if c.connected {
+        if c.online() {
             let selected = s.computers.new_on.as_ref() == Some(name);
             let name = name.clone();
             list = list.child(action(

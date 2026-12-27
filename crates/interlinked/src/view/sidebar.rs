@@ -65,6 +65,7 @@ fn computer_menu(s: &App) -> PopupMenu {
             active.insert(s.pairs.root(key));
         }
     }
+    active.retain(|key| s.computers.reachable(key));
     let mac = active
         .iter()
         .filter(|key| !key.id.starts_with("ssh-"))
@@ -256,7 +257,11 @@ pub fn view(s: &App, k: &'static Kit) -> El {
             .key("sidebar-snoozed"),
         );
     }
-    let count = s.composers.values().filter(|c| c.running()).count();
+    let count = s
+        .composers
+        .iter()
+        .filter(|(key, c)| c.running() && s.computers.reachable(key))
+        .count();
     let activity = SidebarRow::new(if count == 0 {
         "Activity".into()
     } else {
@@ -289,6 +294,13 @@ pub fn view(s: &App, k: &'static Kit) -> El {
     let body = if items.is_empty() {
         let message = if !s.catalog.is_loaded() {
             "Loading…"
+        } else if s
+            .computers
+            .hosts
+            .values()
+            .any(|c| s.computers.filter == Some(c.host.id) && !c.online())
+        {
+            "Computer offline"
         } else if s.label_filter.is_active() {
             "No sessions with these labels"
         } else if archive {

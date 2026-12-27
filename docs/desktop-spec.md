@@ -263,8 +263,13 @@ With saved computers, a monitor button beside Search opens a menu with
 connection status and active Session counts. Computers with the same OS
 use their SSH destinations as labels. Selecting a computer filters the
 Session list and search. The Search label shows the selected computer.
-All computers clears the filter. A failed connection preserves loaded
-Sessions and drafts. Retry backs off to a minute. Online catalogs refresh
+All computers clears the filter. A failed presence check or catalog refresh
+immediately hides that computer’s Sessions, including remote drafts, from
+the sidebar, search, tabs, Activity, Archived and T3 Mobile. The computer
+stays in the menu. A filter on an offline computer stays selected and shows
+“Computer offline”. Cached history, drafts and availability watches survive.
+The next successful catalog refresh restores the rows. Retry backs off to
+a minute. Online catalogs refresh
 every minute and open remote Transcripts poll every five seconds until
 the pane closes or changes Session.
 

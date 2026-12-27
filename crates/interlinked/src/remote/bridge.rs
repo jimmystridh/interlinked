@@ -29,11 +29,7 @@ fn computer_group(app: &App, entry: &Entry) -> Option<ComputerGroup> {
     let id = computer.host.id;
     let system = computer.system_name();
     let duplicate = hosts.values().any(|other| {
-        other.host.id != id
-            && other.host.enabled
-            && other.host.shared
-            && other.connected
-            && other.system_name() == system
+        other.host.id != id && other.host.shared && other.online() && other.system_name() == system
     });
     let name = if duplicate {
         let mut label = format!("{system} · {destination}");
@@ -172,7 +168,7 @@ fn available_models(
         .computers
         .hosts
         .values()
-        .filter(|c| c.connected && c.host.shared)
+        .filter(|c| c.online() && c.host.shared)
     {
         if let Some(models) = app
             .models
@@ -669,5 +665,14 @@ mod tests {
             thread(&shell(&app), "Windows invoicing tests").unwrap()["group"],
             windows["group"]
         );
+        let host = app.computers.hosts["office-pc"].host.clone();
+        app.computer_loaded(host.destination, host.id, Err("offline".into()));
+        let offline = shell(&app);
+        assert!(thread(&offline, "Windows invoicing tests").is_none());
+        assert!(!offline["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == windows["projectId"]));
     }
 }

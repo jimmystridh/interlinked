@@ -244,7 +244,7 @@ fn new_session(s: &App, k: &'static Kit, path: &TextEdit, harness: Harness) -> E
         .map(|c| s.models.title(&c.id))
         .unwrap_or_else(|| "Provider default".to_owned());
     let mut body = col().w_full().gap(12.);
-    if s.computers.hosts.values().any(|c| c.connected) {
+    if s.computers.hosts.values().any(|c| c.online()) || s.computers.new_on.is_some() {
         body = body.child(computers::destinations(s, k));
     }
     let folder_title = computer.map_or_else(
