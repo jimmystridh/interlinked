@@ -6,13 +6,16 @@
 //! group; only `resort` moves rows, and the app calls it when the sidebar has
 //! been idle for a while, so an active Session never jumps under the pointer.
 
+mod projects;
+
 pub use interlinked_host::catalog::SessionKey;
+pub use projects::Projects;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use agent_history_lib::{
-    AgentHistory, ConversationMeta, Harness, ListingHeads, Project, ProjectResolver, SessionKind,
-    SessionPreview, SessionScope,
+    AgentHistory, ConversationMeta, Harness, ListingHeads, Project, SessionKind, SessionPreview,
+    SessionScope,
 };
 use chrono::{Datelike, Local, TimeZone};
 
@@ -588,7 +591,7 @@ impl PreviewCache {
 /// UI thread: it reads file heads and tails and walks the filesystem for git roots.
 pub fn load(
     history: &AgentHistory,
-    resolver: &ProjectResolver,
+    resolver: &Projects,
     previews: &mut PreviewCache,
     scope: SessionScope,
 ) -> Vec<Entry> {
@@ -597,11 +600,12 @@ pub fn load(
         SessionScope::Archive => history.list_archived_sessions(None),
     };
     let previews = previews.previews(history, &sessions);
+    let projects = resolver.resolve(&sessions);
     sessions
         .into_iter()
         .zip(previews)
-        .map(|(meta, preview)| {
-            let project = resolver.resolve(meta.path.as_deref());
+        .zip(projects)
+        .map(|((meta, preview), project)| {
             let created_ms = meta.created_at.unwrap_or(0);
             let activity_ms = preview
                 .last_activity_ms
@@ -894,7 +898,7 @@ mod tests {
             let mut previews = PreviewCache::restore(&history);
             let entries = load(
                 &history,
-                &ProjectResolver::new(),
+                &Projects::default(),
                 &mut previews,
                 SessionScope::Live,
             );
@@ -941,7 +945,7 @@ mod tests {
             let mut previews = PreviewCache::restore(&history);
             let entries = load(
                 &history,
-                &ProjectResolver::new(),
+                &Projects::default(),
                 &mut previews,
                 SessionScope::Live,
             );
@@ -963,7 +967,7 @@ mod tests {
             let n = history.list_sessions(Some(*harness)).len();
             println!("{}: {n} in {:?}", harness.label(), started.elapsed());
         }
-        let resolver = ProjectResolver::new();
+        let resolver = Projects::default();
         let mut previews = PreviewCache::default();
         let started = std::time::Instant::now();
         let entries = load(&history, &resolver, &mut previews, SessionScope::Live);

@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use agent_history_lib::{
     AgentHistory, Blocker, ConversationMeta, FoundBy, Harness, HistoryRoots, IndexProgress,
-    LabelBook, Part, ProjectResolver, SearchHit, SemanticSearch, SessionOperation, SessionScope,
-    Settings, TailChange, Transcript,
+    LabelBook, Part, SearchHit, SemanticSearch, SessionOperation, SessionScope, Settings,
+    TailChange, Transcript,
 };
 use rune::TextEdit;
 use rune_kit::shell::PaneState;
@@ -478,7 +478,7 @@ impl App {
     pub fn load_now(&mut self) {
         let mut entries = catalog::load(
             self.history(),
-            &ProjectResolver::new(),
+            &catalog::Projects::default(),
             &mut catalog::PreviewCache::default(),
             self.scope,
         );
@@ -517,7 +517,7 @@ impl App {
     pub fn reload_catalog_now(&mut self) {
         let entries = catalog::load(
             self.history(),
-            &ProjectResolver::new(),
+            &catalog::Projects::default(),
             &mut catalog::PreviewCache::default(),
             self.scope,
         );
@@ -723,6 +723,7 @@ impl App {
                 let stars_changed = stars != self.stars;
                 self.stars = stars;
                 let stars_changed = self.set_labels(labels) | stars_changed;
+                startup_trace!("Catalog received ({} sessions)", entries.len());
                 let first_load = !self.catalog.is_loaded();
                 let selected_at = self.selected_position();
                 self.pairs.sync_activity(&mut entries);
@@ -776,6 +777,7 @@ impl App {
                 }
                 open.blocks = blocks::blocks(&transcript);
                 open.transcript = Some(transcript);
+                startup_trace!("Transcript received ({} blocks)", open.blocks.len());
                 open.error = None;
                 if open
                     .meta

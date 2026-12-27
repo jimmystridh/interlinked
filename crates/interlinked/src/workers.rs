@@ -12,8 +12,8 @@ use agent_history_lib::semantic::{
 };
 use agent_history_lib::{
     AgentHistory, AntigravityReader, Blocker, ConversationMeta, HistoryRoots, IndexProgress,
-    ProjectResolver, SearchHit, SearchIndex, SemanticSearch, SemanticStatus, SessionLocator,
-    SessionScope, SyncStats, TailChange, Transcript, TranscriptTail,
+    SearchHit, SearchIndex, SemanticSearch, SemanticStatus, SessionLocator, SessionScope,
+    SyncStats, TailChange, Transcript, TranscriptTail,
 };
 use rune::Waker;
 
@@ -255,7 +255,8 @@ pub struct Workers {
     outbox: Outbox,
     pub inbox: Receiver<Message>,
     waker: Arc<OnceLock<Waker>>,
-    catalog: Sender<CatalogEvent>,
+    catalog: Arc<Sender<CatalogEvent>>,
+    pub projects: Arc<catalog::Projects>,
     _watcher: Option<notify::RecommendedWatcher>,
     tail_generation: [Arc<AtomicU64>; 2],
     search: Option<Sender<SearchRequest>>,
@@ -303,17 +304,29 @@ impl Workers {
             waker: waker.clone(),
         };
         let (catalog, catalog_requests) = mpsc::channel();
+        let catalog = Arc::new(catalog);
+        let projects = if background {
+            let events = Arc::downgrade(&catalog);
+            catalog::Projects::background(move || {
+                if let Some(sender) = events.upgrade() {
+                    let _ = sender.send(CatalogEvent::Changed);
+                }
+            })
+        } else {
+            catalog::Projects::default()
+        };
         let mut workers = Self {
+            projects: Arc::new(projects),
             history,
             outbox,
             inbox,
             waker,
-            catalog: catalog.clone(),
             _watcher: if background {
-                watch(roots, catalog)
+                watch(roots, (*catalog).clone())
             } else {
                 None
             },
+            catalog,
             tail_generation: std::array::from_fn(|i| Arc::new(AtomicU64::new(i as u64))),
             search: None,
             blockers: None,
@@ -360,10 +373,10 @@ impl Workers {
     ) {
         let history = self.history.clone();
         let outbox = self.outbox();
+        let resolver = self.projects.clone();
         thread::Builder::new()
             .name("catalog".into())
             .spawn(move || {
-                let resolver = ProjectResolver::new();
                 let mut previews = catalog::PreviewCache::restore(&history);
                 let mut archive = catalog::PreviewCache::default();
                 let mut first_live = Some(first_live);

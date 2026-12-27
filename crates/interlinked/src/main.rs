@@ -3,6 +3,18 @@
 //! `--demo` opens a generated fixture history instead of yours, at a fixed
 //! clock, which is what the golden snapshots render.
 
+// Each milestone records only its first occurrence, without Session content.
+macro_rules! startup_trace {
+    ($($arg:tt)*) => {{
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            if std::env::var_os("INTERLINKED_TRACE_STARTUP").is_some() {
+                eprintln!($($arg)*);
+            }
+        });
+    }};
+}
+
 mod actions;
 mod background;
 mod blocks;
@@ -92,6 +104,7 @@ pub fn demo_app(background: bool) -> App {
 }
 
 fn setup(s: &mut App, waker: rune::Waker) {
+    startup_trace!("Window ready");
     s.workers.set_waker(waker);
     s.setup_native();
     s.restore_computers();
@@ -318,6 +331,85 @@ mod tests {
             });
         }
         frames(rt, 40);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn startup_displays_the_transcript_and_indexes_while_a_git_read_is_blocked() {
+        fn start() -> App {
+            let home = tempfile::tempdir().unwrap();
+            let roots = HistoryRoots::under_home(home.path());
+            let worktree = home.path().join("checkout");
+            let private = home.path().join("repo/.git/worktrees/checkout");
+            std::fs::create_dir_all(&worktree).unwrap();
+            std::fs::create_dir_all(&private).unwrap();
+            std::fs::write(
+                worktree.join(".git"),
+                format!("gitdir: {}", private.display()),
+            )
+            .unwrap();
+            assert!(std::process::Command::new("mkfifo")
+                .arg(private.join("commondir"))
+                .status()
+                .unwrap()
+                .success());
+            let project = roots.claude_projects.join("checkout");
+            std::fs::create_dir_all(&project).unwrap();
+            let line = json!({
+                "type":"user","uuid":"one","sessionId":"example","cwd":worktree,
+                "timestamp":"2026-03-12T14:59:00Z",
+                "message":{"role":"user","content":"Check startup"}
+            });
+            std::fs::write(project.join("example.jsonl"), format!("{line}\n")).unwrap();
+            App::new(roots, Some(home), Some(DEMO_NOW_MS), true)
+        }
+        let mut rt =
+            rune::App::new(spec(start)).headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            rt.update(|app, _| {
+                app.drain();
+            });
+            if !block_keys(&rt.state).is_empty()
+                && matches!(rt.state.index, state::IndexStatus::Ready)
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "loading waited for Git metadata");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        frames(&mut rt, 10);
+        let key = rt.state.selected.clone().unwrap();
+        let scroll = format!("transcript-scroll/{}", key.row_key());
+        assert!(rt.scroll_offset_f64(&scroll).is_some());
+        let root = rt.state.demo.as_ref().unwrap().path().to_path_buf();
+        assert_eq!(
+            rt.state.selected_entry().unwrap().project.path(),
+            Some(root.join("checkout").as_path())
+        );
+
+        let fifo = root.join("repo/.git/worktrees/checkout/commondir");
+        let mut release = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(fifo)
+            .unwrap();
+        release.write_all(b"../..\n").unwrap();
+        drop(release);
+        let repo = root.join("repo").canonicalize().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while rt.state.selected_entry().unwrap().project.path() != Some(&repo) {
+            assert!(
+                Instant::now() < deadline,
+                "late Git lookup did not regroup the session"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+            rt.update(|app, _| {
+                app.drain();
+            });
+        }
+        assert_eq!(rt.state.selected.as_ref(), Some(&key));
+        assert!(!block_keys(&rt.state).is_empty());
     }
 
     #[test]

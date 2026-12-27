@@ -308,14 +308,14 @@ impl Desktop {
                     .archive
                     .as_ref()
                     .is_none_or(|(when, _)| when.elapsed().as_secs() > 30)
-                    .then(|| app.workers.history.clone()))
+                    .then(|| (app.workers.history.clone(), app.workers.projects.clone())))
             })
             .await?;
-        if let Some(history) = history {
+        if let Some((history, projects)) = history {
             let entries = tokio::task::spawn_blocking(move || {
                 let mut entries = crate::catalog::load(
                     &history,
-                    &agent_history_lib::ProjectResolver::new(),
+                    &projects,
                     &mut Default::default(),
                     SessionScope::Archive,
                 );

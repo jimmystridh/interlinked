@@ -40,6 +40,7 @@ pub fn view(s: &App, k: &'static Kit, second: bool) -> El {
             .center()
             .child(Spinner::new().build(k));
     }
+    startup_trace!("Transcript view ({} blocks)", open.blocks.len());
     let rows = open.blocks.len() + usize::from(super::composer::pending(s, open).is_some());
     let viewport = col()
         .key(format!("transcript-scroll/{}", open.key.row_key()))
@@ -95,6 +96,11 @@ fn block_row(s: &App, i: usize, k: &'static Kit, second: bool) -> El {
     let (Some(block), Some(transcript)) = (open.blocks.get(i), open.transcript.as_ref()) else {
         return el();
     };
+    startup_trace!(
+        "First transcript row ({} sessions, {} blocks)",
+        s.catalog.len(),
+        open.blocks.len()
+    );
     let expanded = open.is_expanded(block);
     let found = second == s.split.second && s.current_find_match() == Some(block.key.as_str());
     let child_version = child_version(open, transcript, block);
