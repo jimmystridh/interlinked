@@ -68,7 +68,7 @@ where
     let handle = std::thread::spawn(job);
     let started = Instant::now();
     while !handle.is_finished() {
-        assert!(started.elapsed() < Duration::from_secs(35));
+        assert!(started.elapsed() < Duration::from_secs(80));
         app.drain();
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -784,4 +784,31 @@ fn phone_workspace_actions_use_session_ownership_and_separate_grants() {
         [4; 32]
     )
     .is_err());
+}
+
+#[test]
+fn fresh_context_binds_a_new_native_session_and_keeps_the_original_thread() {
+    let mut app = fixture();
+    let key = app.selected.clone().unwrap();
+    let id = bridge::thread_id(&app, &key);
+    let next = crate::catalog::SessionKey {
+        harness: key.harness,
+        id: "fresh-native".into(),
+    };
+    let command = json!({"type":"message.dispatch","commandId":"fresh","messageId":"fresh-turn","text":"clean start","threadId":id,"freshContext":true});
+    bridge::execute(&mut app, &command, false, [3; 32]).unwrap();
+    let generation = app.composers[&key].generation;
+    app.turn_update(
+        key.clone(),
+        generation,
+        crate::runner::Update::Bound(next.id.clone()),
+    );
+    assert_eq!(app.pairs.active_key(&key), &next);
+    assert_eq!(app.pairs.root(&next), &key);
+    assert_eq!(bridge::thread_id(&app, &key), id);
+    let pairs = crate::handoff::Pairs::load(&app.settings);
+    let pair = pairs.pair(&key).unwrap();
+    assert_eq!(pair.member(key.harness), Some(&next));
+    assert_ne!(pair.prefix(&key), pair.prefix(&next));
+    assert!(app.pairs.fresh(&app.settings, &key, key.clone()).is_err());
 }

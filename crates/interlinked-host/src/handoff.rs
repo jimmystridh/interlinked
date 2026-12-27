@@ -33,7 +33,20 @@ impl Pair {
         std::iter::once(&self.root).chain(self.peers())
     }
     pub fn member(&self, h: Harness) -> Option<&SessionKey> {
-        self.keys().find(|k| k.harness == h)
+        self.keys().filter(|k| k.harness == h).last()
+    }
+    pub fn prefix(&self, key: &SessionKey) -> String {
+        let n = self
+            .keys()
+            .take_while(|k| *k != key)
+            .filter(|k| k.harness == key.harness)
+            .count();
+        let badge = key.harness.badge();
+        if n == 0 {
+            badge.into()
+        } else {
+            format!("{badge}-{n}")
+        }
     }
 }
 
@@ -416,7 +429,7 @@ pub fn merge_all<'a>(
     let mut turns = Vec::new();
     let mut previous = None;
     for (_, key, turn) in events {
-        let badge = key.harness.badge();
+        let badge = pair.prefix(key);
         if previous != Some(key) {
             let marker = format!("handoff/{badge}/{}", turn.key);
             turns.push(Turn {
@@ -426,7 +439,11 @@ pub fn merge_all<'a>(
                 model: None,
                 parts: vec![Part::Notice {
                     key: marker,
-                    text: key.harness.label().into(),
+                    text: if badge == key.harness.badge() {
+                        key.harness.label().into()
+                    } else {
+                        format!("Fresh context · {}", key.harness.label())
+                    },
                 }],
             });
             previous = Some(key);

@@ -13,6 +13,11 @@ use serde_json::Value;
 use std::collections::HashMap;
 use uuid::Uuid;
 
+const READ: &str = "Continue reading";
+const RESUME: &str = "Resume desktop session";
+const REVIEW: &str = "Review rewind";
+const DRAFT: &str = "Show shared draft";
+const CLOSE: &str = "Close";
 const RESTORE: &str = "Restore files";
 const CANCEL: &str = "Keep current files";
 
@@ -35,6 +40,7 @@ struct Review {
 
 struct Action {
     notice: Notice,
+    menu: Option<Pending>,
     review: Option<Review>,
     busy: bool,
 }
@@ -48,7 +54,11 @@ impl Controls {
     }
 
     pub fn question(&self, id: &str) -> Option<Pending> {
-        let r = self.0.get(id)?.review.as_ref()?;
+        let a = self.0.get(id)?;
+        if let Some(menu) = &a.menu {
+            return Some(menu.clone());
+        }
+        let r = a.review.as_ref()?;
         Some(Pending {
             id: r.id.clone(),
             title: "Rewind files".into(),
@@ -87,11 +97,17 @@ impl Controls {
             Action {
                 notice,
                 busy,
+                menu: None,
                 review: None,
             },
         );
         Ok(())
     }
+}
+
+pub(super) fn forked(app: &mut App, id: &str, message: &str, text: &str) -> Result<()> {
+    let notice=Notice{message:message.into(),prompt:text.into(),reply:"Fork ready. Open the new Fork conversation in Threads. The original conversation is unchanged.".into(),at:app.now_ms()};
+    app.remote.controls.set(id, notice, false)
 }
 
 fn action_allowed(app: &App, key: &SessionKey) -> Result<()> {
@@ -121,7 +137,17 @@ fn action_allowed(app: &App, key: &SessionKey) -> Result<()> {
 pub(super) fn is_control(text: &str) -> bool {
     matches!(
         text.split_whitespace().next(),
-        Some("!rewind" | "!preview" | "!read" | "!resume")
+        Some(
+            "!rewind"
+                | "!preview"
+                | "!read"
+                | "!resume"
+                | "!actions"
+                | "!help"
+                | "!draft"
+                | "!fork"
+                | "!fresh"
+        )
     )
 }
 
@@ -132,6 +158,40 @@ pub(super) fn dispatch(
     kind: &str,
     cmd: &Value,
 ) -> Result<bool> {
+    if kind == "runtime-request.respond"
+        && cmd["requestId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("actions-"))
+    {
+        let a = app.remote.controls.0.get(id).context("Menu closed")?;
+        ensure!(
+            a.menu.as_ref().is_some_and(|m| m.id == cmd["requestId"]),
+            "Menu expired"
+        );
+        let v = &cmd["answers"]["actions"];
+        let selected = v
+            .as_str()
+            .or_else(|| v.as_array().filter(|a| a.len() == 1)?.first()?.as_str());
+        let next = match selected {
+            Some(READ) => "!read".to_owned(),
+            Some(RESUME) => "!resume".to_owned(),
+            Some(REVIEW) => "!rewind".to_owned(),
+            Some(DRAFT) => "!draft".to_owned(),
+            Some(CLOSE) | None => {
+                app.remote.controls.0.remove(id);
+                return Ok(true);
+            }
+            Some(port) => format!(
+                "!preview {}",
+                port.trim()
+                    .trim_start_matches("Preview port ")
+                    .parse::<u16>()
+                    .context("Enter a server port number")?
+            ),
+        };
+        let request = serde_json::json!({"messageId":a.notice.message,"text":next});
+        return dispatch(app, key, id, "message.dispatch", &request);
+    }
     let answer = kind == "runtime-request.respond"
         && cmd["requestId"]
             .as_str()
@@ -183,7 +243,7 @@ pub(super) fn dispatch(
         ensure!(
             cmd["attachments"].as_array().is_none_or(Vec::is_empty)
                 && cmd["context"].is_null()
-                && prompt.len() <= 256,
+                && prompt.len() <= if action == "!draft" { 128 * 1024 } else { 256 },
             "Use a text-only action."
         );
         ensure!(
@@ -200,6 +260,85 @@ pub(super) fn dispatch(
             at: app.now_ms(),
         }
     };
+    if !answer && matches!(action, "!actions" | "!help") {
+        let mut options = vec![
+            (READ, "Open this conversation at your saved position."),
+            (RESUME, "Open the conversation last read on the desktop."),
+            (DRAFT, "View your saved text without sending it."),
+        ];
+        if app.remote.terminal {
+            options.push((
+                "Preview port 3000",
+                "Open a local server, or enter another port number.",
+            ));
+            options.push(("Preview port 5173", "Open a Vite development server."));
+        }
+        if app.remote.source {
+            options.push((REVIEW, "Review the last change before restoring any files."))
+        }
+        options.push((CLOSE, "Return to the conversation."));
+        notice.reply="Use `!fork 2` to branch after the previous prompt, `!fresh your message` to start with a clean context, or `!draft your text` to save a draft. Send `!actions` to reopen this menu.".into();
+        let menu = Pending {
+            id: format!("actions-{}", Uuid::new_v4()),
+            title: "Interlinked".into(),
+            detail: if app.remote.terminal {
+                "Choose an action or enter a preview port."
+            } else {
+                "Choose an action."
+            }
+            .into(),
+            prompt: Prompt::Question {
+                id: "actions".into(),
+                secret: false,
+                options: options
+                    .into_iter()
+                    .map(|(label, description)| QuestionOption {
+                        label: label.into(),
+                        description: description.into(),
+                    })
+                    .collect(),
+            },
+        };
+        app.remote.controls.set(id, notice, false)?;
+        app.remote.controls.0.get_mut(id).unwrap().menu = Some(menu);
+        return Ok(true);
+    }
+    if !answer && action == "!draft" {
+        app.ensure_composer(key);
+        let c = app.composers.get_mut(key).context("Session unavailable")?;
+        let text = prompt[action.len()..].trim();
+        if text.is_empty() {
+            notice.reply = if c.draft.text.is_empty() {
+                "No shared draft. Send `!draft your text` to save one.".into()
+            } else {
+                format!(
+                    "Shared draft\n\n    {}\n\nSend `!draft clear` to remove it.",
+                    c.draft.text.replace('\n', "\n    ")
+                )
+            };
+        } else {
+            ensure!(
+                c.record.draft.files.is_empty() && c.record.draft.skills.is_empty(),
+                "Finish your attached draft on the desktop first"
+            );
+            let clear = text == "clear";
+            c.draft = rune::TextEdit::new(if clear { "" } else { text });
+            app.save_draft(key);
+            notice.prompt = "!draft".into();
+            notice.reply = if clear {
+                "Shared draft cleared."
+            } else {
+                "Saved without sending. Use !draft to read it."
+            }
+            .into();
+        }
+        app.remote.controls.set(id, notice, false)?;
+        return Ok(true);
+    }
+    ensure!(
+        answer || !matches!(action, "!fork" | "!fresh"),
+        "Send this action as plain text in an existing session."
+    );
     let entry = app.catalog.live().get(key).context("Session unavailable")?;
     let path = entry.meta.path.clone().context("No session folder")?;
     if !answer && action == "!preview" {
@@ -387,6 +526,7 @@ mod tests {
         let thread = super::super::bridge::thread_id(&app, &key);
         let path = app.selected_entry().unwrap().meta.path.clone().unwrap();
         let mut action = Action {
+            menu: None,
             notice: Notice {
                 message: "review".into(),
                 prompt: "!rewind".into(),

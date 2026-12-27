@@ -50,6 +50,8 @@ pub struct Draft {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PhoneMessage {
+    #[serde(default)]
+    pub fresh_context: bool,
     pub id: String,
     pub queued_at: i64,
     pub choice: crate::models::Choice,

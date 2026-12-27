@@ -26,12 +26,12 @@ impl Pairs {
         !self.aliases.contains_key(&pair.root)
             && pair
                 .keys()
-                .all(|k| crate::models::PROVIDERS.contains(&k.harness) && seen.insert(k.harness))
+                .all(|k| crate::models::PROVIDERS.contains(&k.harness) && seen.insert(k))
             && pair.member(pair.active).is_some()
             && self
                 .roots
                 .get(&pair.root)
-                .is_none_or(|old| old.keys().all(|k| pair.member(k.harness) == Some(k)))
+                .is_none_or(|old| old.keys().all(|k| pair.keys().any(|next| k == next)))
             && pair.peers().all(|k| {
                 !self.roots.contains_key(k) && self.aliases.get(k).is_none_or(|r| r == &pair.root)
             })
@@ -100,6 +100,36 @@ impl Pairs {
             pair.additional.push(target);
         }
         pair.active = active;
+        self.store(settings, pair)
+    }
+
+    pub fn fresh(
+        &mut self,
+        settings: &Settings,
+        root: &SessionKey,
+        target: SessionKey,
+    ) -> Result<()> {
+        ensure!(
+            self.active(root) == target.harness,
+            "Fresh context needs the current provider"
+        );
+        let pair = if let Some(mut pair) = self.pair(root).cloned() {
+            ensure!(!pair.keys().any(|k| *k == target), "Expected a new session");
+            pair.additional.push(target);
+            pair
+        } else {
+            Pair {
+                root: root.clone(),
+                active: target.harness,
+                peer: target,
+                additional: vec![],
+            }
+        };
+        self.store(settings, pair)
+    }
+
+    fn store(&mut self, settings: &Settings, pair: Pair) -> Result<()> {
+        let root = &pair.root;
         ensure!(self.valid(&pair), "Invalid or conflicting native session");
         let value = serde_json::to_value(&pair)?;
         settings.update_section(LINKS, |links| {

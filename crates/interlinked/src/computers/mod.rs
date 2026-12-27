@@ -117,7 +117,7 @@ impl Route {
             let snapshots = peer.iter().map(Route::single).collect::<Result<Vec<_>>>()?;
             let active = pair
                 .peers()
-                .position(|k| k.harness == pair.active)
+                .position(|k| Some(k) == pair.member(pair.active))
                 .map_or(own.1, |i| snapshots[i].1);
             return Ok((
                 Arc::new(crate::handoff::merge_all(
@@ -146,7 +146,7 @@ impl Route {
     fn source<'a>(&'a self, key: &'a str) -> (&'a Route, &'a str) {
         if let Some((pair, peer)) = &self.pair {
             for (native, r) in pair.peers().zip(peer) {
-                if let Some(raw) = key.strip_prefix(&format!("{}/", native.harness.badge())) {
+                if let Some(raw) = key.strip_prefix(&format!("{}/", pair.prefix(native))) {
                     return (r, raw);
                 }
             }

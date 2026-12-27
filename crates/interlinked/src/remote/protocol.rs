@@ -202,11 +202,15 @@ async fn unary(host: &Host, tag: &str, payload: &Value) -> Result<Value> {
             Ok(desktop.thread(thread_id(payload)?, None).await?["projection"].take())
         }
         DISPATCH => {
-            desktop.command(payload.clone(), false).await?;
+            desktop
+                .command(payload.clone(), false, host.environment)
+                .await?;
             Ok(json!({"sequence":wire::sequence()}))
         }
         LAUNCH => {
-            let id = desktop.command(payload.clone(), true).await?;
+            let id = desktop
+                .command(payload.clone(), true, host.environment)
+                .await?;
             let projection = desktop.thread(id.clone(), None).await?["projection"].take();
             Ok(json!({"threadId":id,"projection":projection,"resumed":false}))
         }

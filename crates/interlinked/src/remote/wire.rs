@@ -52,7 +52,8 @@ pub fn descriptor(id: Uuid) -> Value {
             "repositoryIdentity": false,
             "threadStop": true,
             "threadSnooze": true,
-            "inlineMessageContext": true
+            "inlineMessageContext": true,
+            "freshContext":true
         }
     })
 }
@@ -196,8 +197,8 @@ impl Row {
             "group":self.group,"activeOrderKey":self.order,"pinOrderKey":self.order,"pinnedAt":self.pinned.then_some(&created),
             "title":if title.is_empty() {"Session"} else {title},"providerInstanceId":instance(self.choice.id.harness),
             "modelSelection":selection(&self.choice),"runtimeMode":mode(self.mode),"interactionMode":"default",
-            "branch":self.branch,"worktreePath":self.root.as_ref().map(|_|path),"activeProviderThreadId":null,"forkedFrom":null,
-            "lineage":{"rootThreadId":self.parent.as_ref().unwrap_or(&self.id),"parentThreadId":self.parent,"relationshipToParent":self.parent.as_ref().map(|_|"subagent")},
+            "branch":self.branch,"worktreePath":self.root.as_ref().map(|_|path),"activeProviderThreadId":null,"forkedFrom":self.parent.as_ref().zip(self.fork_run.as_ref()).map(|(parent,run)|json!({"type":"run","threadId":parent,"runId":run})),
+            "lineage":{"rootThreadId":self.parent.as_ref().unwrap_or(&self.id),"parentThreadId":self.parent,"relationshipToParent":self.parent.as_ref().map(|_|if self.fork_run.is_some(){"fork"}else{"subagent"})},
             "createdAt":created,"updatedAt":updated,"archivedAt":self.entry.meta.archived.then_some(&updated),"deletedAt":null,"settledAt":null,
             "settledOverride":null,"snoozedUntil":self.snooze.map(date),"lastVisitedAt":self.visited.map(date),"opens":self.opened.map(|at|json!({"openedAt":at,"score":1,"picks":[]}))})
     }
@@ -234,6 +235,7 @@ pub(super) fn family(info: &Row, t: &Transcript, related: &[Row]) -> Value {
     {
         let mut child = info.shell();
         child["id"] = json!(child_id(&info.id, &call.key));
+        child["forkedFrom"] = Value::Null;
         child["createdBy"] = json!("agent");
         child["creationSource"] = json!("provider");
         child["lineage"] = json!({"rootThreadId":info.id,"parentThreadId":info.id,"relationshipToParent":"subagent"});
@@ -322,7 +324,8 @@ fn history<'a>(
 ) -> Vec<HistoryRow<'a>> {
     let mut rows = vec![];
     for (index, turn) in transcript.turns.iter().enumerate() {
-        let review = super::review::has_edits(turn).then_some(index + 1);
+        let review =
+            (turn.role == Role::Assistant || super::review::has_edits(turn)).then_some(index + 1);
         let at = turn.timestamp_ms.unwrap_or(info.entry.created_ms);
         let id = format!("{}-{}", info.id, turn.key);
         let mut segment = 0;
@@ -693,7 +696,7 @@ pub fn thread(
             runs.push(json!({"id":id,"threadId":info.id,"ordinal":1,"providerInstanceId":instance(info.choice.id.harness),
                 "modelSelection":selection(&info.choice),"providerThreadId":null,
                 "userMessageId":preview.map(|p|p.message_id.as_str()).unwrap_or("compact"),
-                "rootNodeId":null,"activeAttemptId":null,"status":info.status(),"requestedAt":at,"startedAt":at,
+                "rootNodeId":null,"activeAttemptId":null,"freshContext":info.fresh,"status":info.status(),"requestedAt":at,"startedAt":at,
                 "completedAt":null,"checkpointId":null,"contextHandoffId":null}));
         }
         for (index, draft) in info.queue.iter().enumerate() {
@@ -709,10 +712,19 @@ pub fn thread(
             let attachments = phone.map(|p| p.attachments.as_slice()).unwrap_or_default();
             runs.push(json!({"id":run,"threadId":info.id,"ordinal":runs.len()+1,"providerInstanceId":instance(model.id.harness),
                 "modelSelection":selection(model),"providerThreadId":null,"userMessageId":message,"rootNodeId":null,
-                "activeAttemptId":null,"status":"queued","queuePosition":index+1,"queueHeld":info.held,
+                "activeAttemptId":null,"freshContext":phone.is_some_and(|p|p.fresh_context),"status":"queued","queuePosition":index+1,"queueHeld":info.held,
                 "requestedAt":time,"startedAt":null,"completedAt":null,"checkpointId":null,"contextHandoffId":null}));
             messages.push(json!({"id":message,"threadId":info.id,"runId":run,"nodeId":null,"role":"user","text":draft.text,
                 "attachments":attachments,"streaming":false,"createdBy":"user","creationSource":"mobile","createdAt":time,"updatedAt":time}));
+        }
+        if info.notice.is_none()
+            && info.pending.is_none()
+            && !info.running
+            && info.external.is_none()
+            && !info.entry.meta.archived
+            && !items.is_empty()
+        {
+            items.push(item(&info,&format!("actions-{}",info.id),end,&at,"completed",json!({"type":"system_notice","level":"info","message":"Send !actions for reading positions, shared drafts, previews and rewind."})));
         }
         if let Some(p) = &info.pending {
             let mut request = item(

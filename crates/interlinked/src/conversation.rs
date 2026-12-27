@@ -272,7 +272,7 @@ impl App {
             return;
         }
         let local = self.work.local(key);
-        let route = match self.computers.route(entry, local) {
+        let mut route = match self.computers.route(entry, local) {
             Ok(route) => route,
             Err(e) => {
                 self.toast(
@@ -331,7 +331,40 @@ impl App {
         let Some(c) = self.composers.get_mut(key) else {
             return;
         };
-        let start = c.record.start.clone();
+        let mut start = c.record.start.clone();
+        let fresh = !local
+            && !compact
+            && (if queued {
+                c.record.queue.front()
+            } else {
+                Some(&c.record.draft)
+            })
+            .and_then(|d| d.phone.as_ref())
+            .is_some_and(|p| p.fresh_context);
+        if fresh {
+            if source.harness != choice.id.harness {
+                c.paused = true;
+                c.error = Some("Start a fresh context with the current provider.".into());
+                return;
+            }
+            let Some(cwd) = source.path.clone() else {
+                return;
+            };
+            source.file.clear();
+            source.id = self.computers.draft_id(&cwd);
+            target = None;
+            if let Some(r) = &mut route {
+                r.native = None;
+            }
+            start = Some(crate::workspace::Start {
+                key: SessionKey::of(&source),
+                cwd,
+                created: chrono::Utc::now().timestamp_millis(),
+                seed: None,
+                fork: None,
+                bound: None,
+            });
+        }
         if let Some(parent) = start
             .as_ref()
             .and_then(|s| s.fork.as_ref())
@@ -441,7 +474,7 @@ impl App {
         c.cancel = Some(stop);
         c.status = if compact {
             "Compacting…"
-        } else if local {
+        } else if local || fresh {
             "Starting…"
         } else if source.harness != choice.id.harness {
             "Preparing handoff…"
@@ -449,13 +482,18 @@ impl App {
             "Resuming…"
         }
         .into();
-        let usage = c.record.usage.get(&choice.id.harness).cloned();
+        let usage = if fresh {
+            None
+        } else {
+            c.record.usage.get(&choice.id.harness).cloned()
+        };
         let linked = self
             .pairs
             .pair(key)
             .into_iter()
             .flat_map(|p| p.keys())
             .filter(|k| k.harness != source.harness && k.harness != choice.id.harness)
+            .filter(|k| self.pairs.pair(key).and_then(|p| p.member(k.harness)) == Some(*k))
             .cloned()
             .collect();
         let spec = runner::RunSpec {
@@ -684,7 +722,26 @@ impl App {
                     harness: choice.id.harness,
                     id,
                 };
-                if native.harness != key.harness
+                if composer
+                    .record
+                    .active
+                    .as_ref()
+                    .and_then(|d| d.phone.as_ref())
+                    .is_some_and(|p| p.fresh_context)
+                {
+                    if self.pairs.active_key(&key) != &native {
+                        if let Err(e) = self.pairs.fresh(&self.settings, &key, native.clone()) {
+                            composer.paused = true;
+                            composer.error = Some(e.to_string());
+                            composer.stop();
+                            return true;
+                        }
+                        composer.record.usage.remove(&native.harness);
+                        self.workers.refresh_catalog(self.scope);
+                        self.follow_pair();
+                        self.rebuild_items();
+                    }
+                } else if native.harness != key.harness
                     && self
                         .pairs
                         .pair(&key)
@@ -692,7 +749,7 @@ impl App {
                 {
                     composer.record.linking = Some(native.clone());
                 }
-                composer.pending = Some((native, choice));
+                self.composers.get_mut(&key).unwrap().pending = Some((native, choice));
                 self.save_draft(&key);
                 self.link_recorded_sessions();
             }

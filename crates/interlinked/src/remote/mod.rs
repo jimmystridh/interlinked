@@ -4,6 +4,7 @@ mod preferences;
 pub(crate) mod stream;
 pub(crate) use attachments::Upload;
 mod bridge;
+mod context;
 mod controls;
 pub(crate) mod direct;
 pub mod external;

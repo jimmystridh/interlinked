@@ -62,6 +62,8 @@ pub struct Record {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub fork_run: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub phone_root: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phone_branch: Option<String>,

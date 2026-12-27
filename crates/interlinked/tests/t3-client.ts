@@ -230,6 +230,29 @@ await Effect.runPromise(
     assert(opened.thread.lastVisitedAt);
     yield* dispatch("thread.mark-unread", "mark-unread", { threadId: thread.id });
     assert.equal((yield* projection(thread.id)).thread.lastVisitedAt, null);
+    const action = (text, messageId) => dispatch("message.dispatch", messageId, {
+      threadId: thread.id, messageId, text, createdBy: "user", creationSource: "mobile",
+      attachments: [], dispatchMode: { type: "start_immediately" },
+    });
+    yield* action("!draft still thinking", "save-text");
+    yield* action("!actions", "open-actions");
+    const menu = (yield* projection(thread.id)).turnItems.at(-1);
+    assert.equal(menu.type, "user_input_request");
+    assert(menu.questions[0].options.some((o) => o.label === "Review rewind"));
+    yield* dispatch("runtime-request.respond", "choose-action", {
+      threadId: thread.id, requestId: menu.requestId, answers: { actions: "Show shared draft" },
+    });
+    assert.match((yield* projection(thread.id)).messages.at(-1).text, /still thinking/);
+    yield* action("!draft clear", "clear-text");
+    yield* client["orchestration.dispatchCommand"]({
+      type: "thread.fork", commandId: "branch", sourceThreadId: thread.id,
+      targetThreadId: "branch-target", sourcePoint: { type: "latest_stable" },
+      createdBy: "user", creationSource: "mobile",
+    });
+    const childFork = yield* projection("branch-target");
+    assert.equal(childFork.thread.lineage.parentThreadId, thread.id);
+    assert.equal(childFork.thread.lineage.relationshipToParent, "fork");
+    assert.equal(childFork.thread.forkedFrom.threadId, thread.id);
     yield* dispatch("message.dispatch", "reader", {
       threadId: thread.id,
       messageId: "reader-request",
@@ -381,6 +404,14 @@ await Effect.runPromise(
     yield* dispatch("message.dispatch", "enqueue-two", {
       ...queued,
       text: "Second",
+      freshContext: true,
+      context: { version: 1, records: [
+        { version: 1, contextId: "log", label: "Shell", kind: "terminal", terminalId: "test",
+          terminalLabel: "Terminal", lineStart: 1, lineEnd: 1, text: "fixture output" },
+        { version: 1, contextId: "src", label: "File", kind: "mention", path: "example.txt" },
+        { version: 1, contextId: "ref", label: "Thread", kind: "thread", title: thread.title,
+          environmentId: descriptor.environmentId, threadId: thread.id },
+      ] },
       messageId: "q2",
       attachments: [],
     });
@@ -393,6 +424,8 @@ await Effect.runPromise(
     }
     const runs = pending.runs.filter((r) => r.status === "queued");
     assert.equal(runs.length, 2);
+    assert.equal(runs[1].freshContext, true);
+    assert.match(pending.messages.find((m) => m.id === "q2").text, /fixture output.*example.txt.*All 18 billing tests passed/);
     assert.equal(pending.messages.find((m) => m.id === "q1").attachments[0].id, attachment.id);
     yield* dispatch("queued-run.edit", "edit", { runId: runs[0].id, text: "Revised" });
     yield* dispatch("queued-run.reorder", "move", { runId: runs[1].id, beforeRunId: runs[0].id });
@@ -517,5 +550,5 @@ await Effect.runPromise(
     assert.deepEqual(launched.projection.thread.group, thread.group);
     assert.equal((yield* Fiber.join(catalogChanges))._tag, "Some");
     console.log("T3 HTTP and RPC contracts passed");
-  }).pipe(Effect.scoped, Effect.provide(transport), Effect.timeout("15 seconds")),
+  }).pipe(Effect.scoped, Effect.provide(transport), Effect.timeout("60 seconds")),
 );

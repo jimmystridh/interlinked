@@ -58,6 +58,8 @@ pub(super) struct Row {
     pub branch: Option<String>,
     pub id: String,
     pub parent: Option<String>,
+    pub fork_run: Option<String>,
+    pub fresh: bool,
     pub queue: VecDeque<Draft>,
     pub held: bool,
     pub uploads: Vec<super::Upload>,
@@ -80,6 +82,7 @@ pub(super) struct Row {
     pub pending: Option<Pending>,
 }
 
+#[derive(Clone)]
 pub(super) struct Pending {
     pub id: String,
     pub title: String,
@@ -171,9 +174,20 @@ pub(super) fn row(app: &App, entry: &Entry) -> Row {
     Row {
         root: record.and_then(|r| r.phone_root.clone()),
         branch: record.and_then(|r| r.phone_branch.clone()),
+        fresh: record
+            .and_then(|r| r.active.as_ref()?.phone.as_ref())
+            .is_some_and(|p| p.fresh_context),
+        fork_run: record.and_then(|r| r.fork_run.clone()),
         parent: record
             .and_then(|r| r.relation.as_ref())
-            .filter(|r| r.kind == crate::workspace::Kind::Delegate)
+            .filter(|r| {
+                matches!(
+                    r.kind,
+                    crate::workspace::Kind::Delegate
+                        | crate::workspace::Kind::Fork
+                        | crate::workspace::Kind::Side
+                )
+            })
             .and_then(|r| app.catalog.live().get(&r.parent))
             .filter(|e| exposed(app, e))
             .map(|e| thread_id(app, &e.key())),
@@ -260,6 +274,8 @@ pub(super) enum Read {
     Diff { from: usize, to: usize },
     Family,
     Seed,
+    Citation,
+    Fork(Value),
     Reader(Option<String>),
 }
 
@@ -583,6 +599,7 @@ impl Desktop {
                         parent_call = Some(call.key.clone());
                         info.id = id;
                         info.parent = Some(root);
+                        info.fork_run = None;
                         info.entry.title = if call.target.trim().is_empty() {
                             "Subagent".into()
                         } else {
@@ -593,6 +610,7 @@ impl Desktop {
                         info.queue.clear();
                         info.uploads.clear();
                         info.pending = None;
+                        info.fork_run = None;
                         info.notice = None;
                         info.error = None;
                         info.external = None;
@@ -623,6 +641,11 @@ impl Desktop {
                 Read::Diff { from, to } => {
                     super::review::diff(&info, &transcript, from, to, detail)
                 }
+                Read::Citation => {
+                    ensure!(!info.entry.meta.archived, "Select a live session");
+                    Ok(super::context::citation(&info, &transcript))
+                }
+                Read::Fork(point) => super::context::seed(&info, &transcript, &point),
                 Read::Seed => Ok(Value::String(handoff::excerpt(
                     &info.entry.key(),
                     &transcript,
@@ -634,9 +657,68 @@ impl Desktop {
         .await?
     }
 
-    pub async fn command(&self, command: Value, launch: bool) -> Result<String> {
+    pub async fn command(&self, command: Value, launch: bool, env: Uuid) -> Result<String> {
         let hash = digest(&command.to_string());
         let mut command = command;
+        if command["context"]["version"] == 1
+            && command["context"]["guest"].is_null()
+            && command["context"]["records"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+        {
+            command["context"] = Value::Null;
+        }
+        if !launch && command["type"] == "message.dispatch" {
+            let text = command["text"].as_str().unwrap_or_default().trim();
+            let mut words = text.split_whitespace();
+            match words.next() {
+                Some("!fork") => {
+                    ensure!(
+                        command["context"].is_null()
+                            && command["attachments"].as_array().is_none_or(Vec::is_empty),
+                        "Send !fork by itself"
+                    );
+                    let point = match words.next() {
+                        None => serde_json::json!({"type":"latest_stable"}),
+                        Some(n) => {
+                            serde_json::json!({"type":"prompt","back":n.parse::<u64>().context("Use !fork or !fork 2")?})
+                        }
+                    };
+                    ensure!(words.next().is_none(), "Use !fork or !fork 2");
+                    let target =
+                        format!("fork-{}", wire::project_id(field(&command, "commandId")?));
+                    command = serde_json::json!({"type":"thread.fork","commandId":command["commandId"],"sourceThreadId":command["threadId"],"targetThreadId":target,"sourcePoint":point,"_notice":command["messageId"],"_text":text});
+                }
+                Some("!fresh") => {
+                    let prompt = text["!fresh".len()..].trim().to_owned();
+                    ensure!(
+                        !prompt.is_empty(),
+                        "Use !fresh followed by your next prompt"
+                    );
+                    command["text"] = Value::String(prompt);
+                    command["freshContext"] = Value::Bool(true);
+                }
+                _ if super::controls::is_control(text) => {
+                    ensure!(command["context"].is_null(), "Send the action by itself")
+                }
+                _ => {}
+            }
+        }
+        if !launch && command["type"] == "thread.fork" {
+            let id = field(&command, "sourceThreadId")?.to_owned();
+            command["_fork"] = self
+                .project(id, Read::Fork(command["sourcePoint"].clone()))
+                .await?;
+        } else if launch || command["type"] == "thread.create" {
+            if !command["initialMessage"].is_null() {
+                super::context::expand(self, env, &mut command["initialMessage"]).await?;
+            }
+        } else if matches!(
+            command["type"].as_str(),
+            Some("message.dispatch" | "queued-run.edit")
+        ) {
+            super::context::expand(self, env, &mut command).await?;
+        }
         if launch && command["workspaceStrategy"]["type"] == "worktree" {
             let token = field(&command, "commandId")?.to_owned();
             let previous = self
@@ -720,9 +802,7 @@ fn choice(app: &App, v: &Value, current: Option<&Choice>) -> Result<Choice> {
 
 fn text(message: &Value) -> Result<String> {
     ensure!(
-        message["context"].is_null()
-            && message["freshContext"] != true
-            && message["outputSchema"].is_null(),
+        message["context"].is_null() && message["outputSchema"].is_null(),
         "Unsupported message context"
     );
     let prompt = message["text"].as_str().unwrap_or_default();
@@ -763,6 +843,9 @@ fn phone_draft(app: &App, message: &Value, model: Choice, old: Option<&Draft>) -
         phone: Some(interlinked_host::workspace::PhoneMessage {
             id,
             choice: model,
+            fresh_context: message["freshContext"]
+                .as_bool()
+                .unwrap_or_else(|| previous.is_some_and(|p| p.fresh_context)),
             queued_at: previous.map_or_else(|| app.now_ms(), |p| p.queued_at),
             attachments,
         }),
@@ -841,7 +924,10 @@ fn queue_command(app: &mut App, key: &SessionKey, kind: &str, cmd: &Value) -> Re
             let index = find(&cmd["queuedRunId"])?;
             let d = &c.record.queue[index];
             ensure!(
-                c.record.steering.is_none() && d.files.is_empty() && d.skills.is_empty(),
+                c.record.steering.is_none()
+                    && d.files.is_empty()
+                    && d.skills.is_empty()
+                    && !d.phone.as_ref().is_some_and(|p| p.fresh_context),
                 "Only text can steer a running turn"
             );
             ensure!(
@@ -860,7 +946,7 @@ fn queue_command(app: &mut App, key: &SessionKey, kind: &str, cmd: &Value) -> Re
     Ok(())
 }
 
-fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
+pub(super) fn validate_id(app: &App, id: &str) -> Result<()> {
     ensure!(
         !id.is_empty()
             && id.len() <= 128
@@ -876,6 +962,11 @@ fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
             .any(|e| thread_id(app, &e.key()) == id),
         "Thread already exists or workspace unavailable"
     );
+    Ok(())
+}
+
+fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
+    validate_id(app, id)?;
     ensure!(
         cmd["workspaceStrategy"]["type"]
             .as_str()
@@ -971,6 +1062,17 @@ fn send(app: &mut App, key: &SessionKey, message: &Value) -> Result<()> {
     let mode = message["dispatchMode"]["type"]
         .as_str()
         .unwrap_or("start_immediately");
+    if message["freshContext"] == true {
+        ensure!(mode != "steer_active", "A fresh context needs its own turn");
+        ensure!(
+            app.pairs.active(key) == model.id.harness,
+            "Start a fresh context with the current provider"
+        );
+        ensure!(
+            !app.work.local(key) || app.work.records[&key.row_key()].relation.is_none(),
+            "Start the branch before clearing its context"
+        );
+    }
     if mode == "steer_active" {
         ensure!(
             app.running(key) && message["dispatchMode"]["targetRunId"] == run_id(app, key),
@@ -1107,6 +1209,21 @@ pub(super) fn execute(app: &mut App, cmd: &Value, launch: bool, hash: [u8; 32]) 
     } else {
         field(cmd, "type")?
     };
+    if kind == "thread.fork" {
+        let id = super::context::fork(app, cmd)?;
+        if let Some(message) = cmd["_notice"].as_str() {
+            super::controls::forked(
+                app,
+                field(cmd, "sourceThreadId")?,
+                message,
+                field(cmd, "_text")?,
+            )?;
+        }
+        app.remote
+            .commands
+            .remember(command.to_owned(), hash, id.clone());
+        return Ok(id);
+    }
     let sending =
         kind == "message.dispatch" || (kind == "thread.create" && !cmd["initialMessage"].is_null());
     let command_key = digest(command);

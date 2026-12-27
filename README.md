@@ -443,15 +443,29 @@ are unavailable over this local connection.
 
 ### Continue on another device
 
-Send one of these messages by itself in an existing live T3 conversation.
-Interlinked handles it locally and keeps it out of the agent's history.
+In an existing T3 conversation, send `!actions` for a menu of available
+actions. Choose a reading position, view a draft, preview a server by port
+or review a rewind. Only a separate confirmation restores files.
+You can also send the commands below. They stay out of the agent’s history.
 
 | Message | What happens |
 | --- | --- |
+| `!actions` | Show available actions and shortcuts. |
+| `!draft your text` | Save text without sending it. Use `!draft` to read it or `!draft clear` to remove it. |
+| `!fork` | Create an independent conversation in the same folder with a bounded excerpt of the history. Use `!fork 2` to branch through the reply to the preceding prompt. |
 | `!read` | Open **Continue reading** on the phone to return to the saved message in this conversation. |
 | `!resume` | Open the most recent shared conversation you viewed on the Mac in this environment. |
 | `!preview 3000` | Open the development server on port 3000 on the session computer. Substitute your port. Requires **Phone terminal**. |
 | `!rewind` | Review files that would change if you restored the checkpoint before the last prompt. Use `!rewind 2` for the preceding prompt, up to 20. Requires **Phone files and Git**. |
+
+To start fresh, send `!fresh` followed by your next prompt. Only that prompt
+and its attachments or references go into a new agent session. The previous
+messages remain visible in the conversation. The project files stay in place.
+
+T3 can include selected files, terminal lines, browser elements, review
+comments and other conversations as context. Thread references include up
+to twelve recent messages from each of four live sessions in this environment.
+Attach files to send their contents. A path mention passes the path alone.
 
 T3 shares read and unread status. To share the exact message, use the
 reading link and scroll until **Place saved** appears. The native app
