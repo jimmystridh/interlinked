@@ -1,7 +1,7 @@
 //! One operation per SSH channel. Data and decisions are JSON lines on stdin.
 use std::io::{BufRead, Write};
 
-use agent_history_lib::{Blocker, Harness};
+use agent_history_lib::{Blocker, Harness, Part, Role, ToolCall, ToolKind, ToolStatus, Turn};
 use anyhow::{ensure, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
@@ -28,6 +28,178 @@ pub struct Message {
     pub at: Option<i64>,
     pub assistant: bool,
     pub body: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<SummaryPart>,
+}
+
+// Only the displayed target crosses SSH. Tool inputs, outputs, diffs and thinking stay on the host.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+enum SummaryPart {
+    Text {
+        key: String,
+        text: String,
+    },
+    Notice {
+        key: String,
+        text: String,
+    },
+    Tool {
+        key: String,
+        name: String,
+        kind: ToolKind,
+        target: String,
+        status: ToolStatus,
+        duration_ms: Option<i64>,
+    },
+}
+
+impl From<SummaryPart> for Part {
+    fn from(part: SummaryPart) -> Self {
+        match part {
+            SummaryPart::Text { key, text } => Self::Text { key, text },
+            SummaryPart::Notice { key, text } => Self::Notice { key, text },
+            SummaryPart::Tool {
+                key,
+                name,
+                kind,
+                target,
+                status,
+                duration_ms,
+            } => Self::ToolCall(ToolCall {
+                key,
+                name,
+                kind,
+                target,
+                status,
+                duration_ms,
+                input: serde_json::Value::Null,
+                output: None,
+                edits: vec![],
+                child: None,
+            }),
+        }
+    }
+}
+
+impl SummaryPart {
+    fn size(&self) -> usize {
+        match self {
+            Self::Text { key, text } | Self::Notice { key, text } => key.len() + text.len() + 40,
+            Self::Tool {
+                key, name, target, ..
+            } => key.len() + name.len() + target.len() + 128,
+        }
+    }
+}
+
+impl Message {
+    pub fn from_turn(turn: &Turn, structured: bool) -> Option<Self> {
+        const LIMIT: usize = 256_000;
+        const TRUNCATED: &str = "[Truncated on the remote computer]";
+        let assistant = turn.role == Role::Assistant;
+        let mut body = String::new();
+        let mut parts = Vec::new();
+        if structured && assistant {
+            let mut remaining = LIMIT;
+            for part in &turn.parts {
+                let mut summary = match part {
+                    Part::Thinking { .. } => continue,
+                    Part::Text { key, text } => SummaryPart::Text {
+                        key: key.clone(),
+                        text: text.clone(),
+                    },
+                    Part::Notice { key, text } => SummaryPart::Notice {
+                        key: key.clone(),
+                        text: text.clone(),
+                    },
+                    Part::ToolCall(call) => SummaryPart::Tool {
+                        key: call.key.clone(),
+                        name: call.name.clone(),
+                        kind: call.kind,
+                        status: call.status,
+                        duration_ms: call.duration_ms,
+                        target: call.target.clone(),
+                    },
+                };
+                let size = summary.size();
+                if size > remaining {
+                    let value = match &mut summary {
+                        SummaryPart::Text { text, .. } | SummaryPart::Notice { text, .. } => text,
+                        SummaryPart::Tool { target, .. } => target,
+                    };
+                    if let Some(keep) = value.len().checked_sub(size - remaining) {
+                        value.truncate(value.floor_char_boundary(keep));
+                        parts.push(summary);
+                    }
+                    parts.push(SummaryPart::Notice {
+                        key: format!("{}/truncated", turn.key),
+                        text: TRUNCATED.into(),
+                    });
+                    break;
+                }
+                remaining -= size;
+                parts.push(summary);
+            }
+        } else {
+            for part in &turn.parts {
+                let label;
+                let text = match part {
+                    Part::Text { text, .. } | Part::Notice { text, .. } => text,
+                    Part::ToolCall(call) => {
+                        label = format!("{} · {} · {:?}", call.name, call.target, call.status);
+                        &label
+                    }
+                    Part::Thinking { .. } => continue,
+                };
+                if !body.is_empty() {
+                    body.push_str("\n\n");
+                }
+                body.push_str(text);
+                if body.len() > LIMIT {
+                    body.truncate(body.floor_char_boundary(LIMIT));
+                    body.push_str("\n\n");
+                    body.push_str(TRUNCATED);
+                    break;
+                }
+            }
+        }
+        if parts.is_empty() && body.trim().is_empty() {
+            return None;
+        }
+        Some(Self {
+            key: turn.key.clone(),
+            at: turn.timestamp_ms,
+            assistant,
+            body,
+            parts,
+        })
+    }
+
+    pub fn into_turn(self) -> Turn {
+        let parts = if self.parts.is_empty() {
+            vec![Part::Text {
+                key: format!("{}/text", self.key),
+                text: self.body,
+            }]
+        } else {
+            self.parts.into_iter().map(Part::from).collect()
+        };
+        Turn {
+            key: self.key,
+            role: if self.assistant {
+                Role::Assistant
+            } else {
+                Role::User
+            },
+            model: None,
+            timestamp_ms: self.at,
+            parts,
+        }
+    }
+
+    pub fn size(&self) -> usize {
+        self.body.len() + self.parts.iter().map(SummaryPart::size).sum::<usize>()
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -88,6 +260,8 @@ pub enum Request {
         key: SessionKey,
         cwd: String,
         before: Option<usize>,
+        #[serde(default)]
+        structured: bool,
     },
     List,
     Presence {
@@ -97,6 +271,8 @@ pub enum Request {
         key: SessionKey,
         cwd: String,
         before: Option<usize>,
+        #[serde(default)]
+        structured: bool,
     },
     Models(Harness),
     Turn {

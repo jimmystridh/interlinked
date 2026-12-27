@@ -133,6 +133,38 @@ const detail = await decode(
 );
 assert(detail.projection.visibleTurnItems.length > 0);
 assert.deepEqual(detail.projection.thread.group, thread.group);
+const command = detail.projection.visibleTurnItems.find(
+  (row) => row.item.type === "command_execution",
+)?.item;
+assert.equal(command?.input, "cargo test billing");
+assert.equal(command.status, "completed");
+assert(!detail.projection.messages.some((m) => m.text.includes("exec_command")));
+if (runtime) {
+  await import(runtime + "/../shared/src/testing/i18n.ts");
+  const { buildThreadFeed, deriveThreadFeedPresentation } = await import(
+    runtime + "/src/work-log/threadFeed.ts"
+  );
+  const feed = (snapshot) => {
+    const rows = buildThreadFeed(snapshot.projection.visibleTurnItems);
+    const collapsed = deriveThreadFeedPresentation(rows, null, new Set());
+    const expanded = new Set(
+      collapsed.filter((row) => row.type === "run-fold").map((row) => row.runId),
+    );
+    return deriveThreadFeedPresentation(rows, null, expanded);
+  };
+  const multiple = await decode(
+    OrchestrationV2ThreadBoundedSnapshot,
+    "/api/orchestration/threads/" + linux.id + "/bounded",
+    { headers },
+  );
+  assert(feed(detail).some((row) =>
+    row.type === "activity-group" && row.activities[0]?.groupStandIn?.label === "Ran 1 command"
+  ));
+  assert(feed(multiple).some((row) =>
+    row.type === "work-toggle" && row.summary === "Ran 2 commands"
+  ));
+  console.log("T3 mobile command summaries passed");
+}
 const { ticket } = await decode(
   AuthWebSocketTicketResult,
   "/api/auth/websocket-ticket/rpc",

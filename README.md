@@ -282,6 +282,11 @@ logs over a day old are removed when another worker starts. On Windows,
 the helper uses the local Windows process provider through PowerShell so
 the worker can outlive an OpenSSH connection.
 
+Update `interlinked-host` on each computer to see grouped commands, reads and
+searches on the Mac and in T3 Code. Expand a group to see the individual
+steps. Tool output and diffs stay on the computer that ran them. Older
+helpers display tool calls as plain text.
+
 Remote transcripts show recent messages and tool summaries. Earlier pages
 stay on the host after roughly 1,200 turns or 8 MB, and long messages can
 be truncated. Drafts and queues are stored in the Mac profile. The mobile

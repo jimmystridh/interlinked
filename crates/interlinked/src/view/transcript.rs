@@ -470,6 +470,9 @@ impl Ctx<'_> {
     fn output(&self, call: &ToolCall) -> El {
         let k = self.k;
         let body = match call.output.as_deref().map(str::trim_end) {
+            None if self.cwd.and_then(crate::computers::split).is_some() => {
+                "Output stays on the remote computer.".to_string()
+            }
             Some("") | None => "No output".to_string(),
             Some(output) => clip_lines(output, OUTPUT_LINES),
         };
@@ -502,6 +505,9 @@ impl Ctx<'_> {
 
     fn edit(&self, block: &Block, call: &ToolCall, expanded: bool) -> El {
         let k = self.k;
+        if call.edits.is_empty() && self.cwd.and_then(crate::computers::split).is_some() {
+            return self.call_row(call).pb(10.0);
+        }
         let (added, removed) = call.diff_stats();
         let lead = status_glyph(call.status, k)
             .unwrap_or_else(|| icon(&icons::EDIT, 14.0).color(k.c.icon_muted));

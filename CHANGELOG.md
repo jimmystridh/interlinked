@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Interlinked
 
+- Group remote commands, reads and searches on Mac and in T3 Code for iPhone.
+  Update the SSH helper on each computer to enable grouping.
+
 - Combine the model picker, permissions, context usage, queue and related
   Sessions in a compact toolbar with tooltips.
 - Show a lock when a Session is in use elsewhere. Keep drafts editable

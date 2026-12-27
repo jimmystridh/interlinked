@@ -4,7 +4,7 @@ use crate::conversation::Preview;
 use crate::models::{Choice, Model};
 use crate::runner::Prompt;
 use crate::workspace::Mode;
-use agent_history_lib::{Harness, Part, Role, Transcript};
+use agent_history_lib::{Harness, Part, Role, ToolCall, ToolKind, ToolStatus, Transcript};
 use anyhow::{ensure, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Value};
@@ -206,70 +206,99 @@ pub fn sequence() -> i64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-struct Message {
+enum Content<'a> {
+    Text(String),
+    Tool(&'a ToolCall),
+}
+
+struct HistoryRow<'a> {
     id: String,
     role: Role,
-    text: String,
+    content: Content<'a>,
     at: i64,
     live: bool,
 }
 
-fn messages(info: &Row, transcript: &Transcript, preview: Option<&Preview>) -> Vec<Message> {
+fn history<'a>(
+    info: &Row,
+    transcript: &'a Transcript,
+    preview: Option<&Preview>,
+) -> Vec<HistoryRow<'a>> {
     let mut rows = vec![];
     for turn in &transcript.turns {
-        let text = turn
+        let at = turn.timestamp_ms.unwrap_or(info.entry.created_ms);
+        let id = format!("{}-{}", info.id, turn.key);
+        let mut segment = 0;
+        for chunk in turn
             .parts
-            .iter()
-            .filter_map(|p| match p {
-                Part::Text { text, .. } | Part::Notice { text, .. } => Some(text.clone()),
-                Part::ToolCall(call) => Some(format!("**{}** {}", call.name, call.target)),
-                Part::Thinking { .. } => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        if !text.trim().is_empty() {
-            rows.push(Message {
-                id: format!("{}-{}", info.id, turn.key),
-                role: turn.role,
-                text,
-                at: turn.timestamp_ms.unwrap_or(info.entry.created_ms),
-                live: false,
-            });
+            .chunk_by(|a, b| a.as_tool_call().is_none() && b.as_tool_call().is_none())
+        {
+            if let Some(call) = chunk[0].as_tool_call() {
+                rows.push(HistoryRow {
+                    id: format!("tool-{id}-{segment}"),
+                    role: turn.role,
+                    content: Content::Tool(call),
+                    at,
+                    live: false,
+                });
+                segment += 1;
+                continue;
+            }
+            let text = chunk
+                .iter()
+                .filter_map(|p| match p {
+                    Part::Text { text, .. } | Part::Notice { text, .. } => Some(text.as_str()),
+                    Part::Thinking { .. } | Part::ToolCall(_) => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            if !text.trim().is_empty() {
+                rows.push(HistoryRow {
+                    id: if segment == 0 {
+                        id.clone()
+                    } else {
+                        format!("part-{id}-{segment}")
+                    },
+                    role: turn.role,
+                    content: Content::Text(text),
+                    at,
+                    live: false,
+                });
+            }
         }
     }
     if let Some(p) = preview {
         let (prompt, reply) = p.pending(transcript);
         if !prompt.is_empty() {
-            rows.push(Message {
+            rows.push(HistoryRow {
                 id: p.message_id.clone(),
                 role: Role::User,
-                text: prompt.into(),
+                content: Content::Text(prompt.into()),
                 at: p.started_ms,
                 live: true,
             });
-        } else if let Some(row) = rows
-            .iter_mut()
-            .rev()
-            .find(|r| r.role == Role::User && r.text.trim() == p.prompt.trim())
-        {
+        } else if let Some(row) = rows.iter_mut().rev().find(|r| {
+            r.role == Role::User
+                && matches!(&r.content, Content::Text(text) if text.trim() == p.prompt.trim())
+        }) {
             row.id = p.message_id.clone();
             row.live = true;
         }
         if !reply.is_empty() {
-            rows.push(Message {
+            rows.push(HistoryRow {
                 id: format!("reply-{}", p.message_id),
                 role: Role::Assistant,
-                text: reply.into(),
+                content: Content::Text(reply.into()),
                 at: p.started_ms + 1,
                 live: true,
             });
         }
     }
     if let Some(error) = &info.error {
-        rows.push(Message {
+        rows.push(HistoryRow {
             id: format!("error-{}", info.id),
             role: Role::Assistant,
-            text: format!("**Turn failed**\n\n{error}"),
+            content: Content::Text(format!("**Turn failed**\n\n{error}")),
             at: info.entry.activity_ms,
             live: false,
         });
@@ -277,10 +306,32 @@ fn messages(info: &Row, transcript: &Transcript, preview: Option<&Preview>) -> V
     rows
 }
 
+fn tool_fields(call: &ToolCall, single: bool) -> Value {
+    let target = call.target.trim();
+    match call.kind {
+        ToolKind::Command => {
+            let mut fields = json!({"type":"command_execution","input":target});
+            if single && call.status == ToolStatus::Succeeded {
+                fields["description"] = json!(crate::blocks::steps_summary(&[call]));
+            }
+            fields
+        }
+        ToolKind::Search => json!({"type":"file_search","pattern":target}),
+        ToolKind::Edit if !target.is_empty() => json!({"type":"file_change","fileName":target}),
+        ToolKind::Read => {
+            json!({"type":"dynamic_tool","toolName":"Read","input":{"file_path":target}})
+        }
+        _ => {
+            let name = call.name.trim();
+            json!({"type":"dynamic_tool","toolName":(!name.is_empty()).then_some(name),"input":target})
+        }
+    }
+}
+
 fn item(info: &Row, id: &str, ordinal: usize, at: &str, status: &str, mut fields: Value) -> Value {
     let mut base = json!({"id":id,"threadId":info.id,"runId":null,"nodeId":null,"providerThreadId":null,
         "providerTurnId":null,"nativeItemRef":null,"parentItemId":null,"ordinal":ordinal,"status":status,
-        "title":null,"startedAt":at,"completedAt":(status=="completed").then_some(at),"updatedAt":at});
+        "title":null,"startedAt":at,"completedAt":matches!(status,"completed" | "failed").then_some(at),"updatedAt":at});
     base.as_object_mut()
         .unwrap()
         .append(fields.as_object_mut().unwrap());
@@ -294,7 +345,7 @@ pub fn thread(
     preview: Option<&Preview>,
     cursor: Option<usize>,
 ) -> Result<Value> {
-    let rows = messages(&info, transcript, preview);
+    let rows = history(&info, transcript, preview);
     let end = cursor.unwrap_or(rows.len());
     ensure!(end <= rows.len(), "Invalid history cursor");
     let start = end.saturating_sub(PAGE);
@@ -305,12 +356,36 @@ pub fn thread(
     let at = date(info.started.unwrap_or(info.entry.activity_ms));
     let node = format!("node-{}", info.id);
     for (i, m) in rows.iter().enumerate().take(end).skip(start) {
+        let time = date(m.at);
+        let text = match &m.content {
+            Content::Tool(call) => {
+                let status = match call.status {
+                    ToolStatus::Running => "running",
+                    ToolStatus::Succeeded => "completed",
+                    ToolStatus::Failed => "failed",
+                };
+                let single = (i == 0 || matches!(rows[i - 1].content, Content::Text(_)))
+                    && !matches!(
+                        rows.get(i + 1).map(|row| &row.content),
+                        Some(Content::Tool(_))
+                    );
+                items.push(item(
+                    &info,
+                    &m.id,
+                    i,
+                    &time,
+                    status,
+                    tool_fields(call, single),
+                ));
+                continue;
+            }
+            Content::Text(text) => text,
+        };
         let user = m.role == Role::User;
         let role = if user { "user" } else { "assistant" };
         let streaming = m.live && info.running && !user;
-        let time = date(m.at);
         let mut msg = json!({"id":m.id,"threadId":info.id,"runId":null,"nodeId":null,"role":role,
-            "text":m.text,"attachments":[],"streaming":streaming,"createdBy":if user {"user"} else {"agent"},
+            "text":text,"attachments":[],"streaming":streaming,"createdBy":if user {"user"} else {"agent"},
             "creationSource":"provider","createdAt":time,"updatedAt":time});
         if m.live {
             msg["runId"] = json!(info.run);
@@ -330,7 +405,7 @@ pub fn thread(
         );
         turn["runId"] = msg["runId"].clone();
         turn["messageId"] = json!(m.id);
-        turn["text"] = json!(m.text);
+        turn["text"] = json!(text);
         items.push(turn);
         messages.push(msg);
     }

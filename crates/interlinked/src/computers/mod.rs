@@ -122,12 +122,14 @@ impl Route {
                         key: key.clone(),
                         cwd: self.cwd.clone(),
                         before,
+                        structured: true,
                     }
                 } else {
                     Request::Read {
                         key: key.clone(),
                         cwd: self.cwd.clone(),
                         before,
+                        structured: true,
                     }
                 },
             )?
@@ -139,21 +141,8 @@ impl Route {
             }
             let mut turns = Vec::new();
             for message in messages {
-                bytes += message.body.len();
-                turns.push(Turn {
-                    role: if message.assistant {
-                        Role::Assistant
-                    } else {
-                        Role::User
-                    },
-                    model: None,
-                    timestamp_ms: message.at,
-                    parts: vec![Part::Text {
-                        key: format!("{}/text", message.key),
-                        text: message.body,
-                    }],
-                    key: message.key,
-                });
+                bytes += message.size();
+                turns.push(message.into_turn());
             }
             turns.append(&mut t.turns);
             t.turns = turns;
@@ -1015,16 +1004,36 @@ pub fn demo(s: &mut App) {
             (Role::Assistant, "All 18 billing tests passed."),
         ] {
             let key = format!("remote-{}", transcript.turns.len());
-            transcript.turns.push(Turn {
-                key: key.clone(),
+            let mut parts = Vec::new();
+            if role == Role::Assistant {
+                let commands: &[&str] = if os == "windows" {
+                    &["cargo test billing"]
+                } else {
+                    &["cargo check", "cargo test billing"]
+                };
+                for (i, command) in commands.iter().enumerate() {
+                    let mut call = agent_history_lib::ToolCall::new(
+                        format!("{key}/command-{i}"),
+                        "exec_command",
+                        serde_json::json!({"cmd":command}),
+                    );
+                    call.finish(None, false);
+                    parts.push(Part::ToolCall(call));
+                }
+            }
+            parts.push(Part::Text {
+                key: format!("{key}/text"),
+                text: text.into(),
+            });
+            let turn = Turn {
+                key,
                 role,
                 model: None,
                 timestamp_ms: Some(entry.activity_ms),
-                parts: vec![Part::Text {
-                    key: format!("{key}/text"),
-                    text: text.into(),
-                }],
-            });
+                parts,
+            };
+            let message = interlinked_host::protocol::Message::from_turn(&turn, true).unwrap();
+            transcript.turns.push(message.into_turn());
         }
         *c.caches[&entry.key()].lock().unwrap() = Some((None, (Arc::new(transcript), None)));
         s.catalog.insert_local(entry.clone());

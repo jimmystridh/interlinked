@@ -340,7 +340,10 @@ connected computers. Remote project titles start with that name so Threads
 search finds them. These labels leave thread IDs, project IDs and working
 directories unchanged. A thread launched from the phone keeps
 its ID as the draft becomes a native Session. Reconnecting requests a fresh
-snapshot. History pages contain up to 80 messages.
+snapshot. History pages contain up to 80 items, including Tool calls.
+The Mac requests structured summaries from the SSH helper so remote
+Sessions use the same Step groups as local Sessions. Both reach T3 as
+native work items in transcript order. Older helpers return plain text.
 
 Commands use the same composer, SDK workers, approval IDs and stop channel
 as the Mac. They leave desktop selection and unsent drafts intact. Repeated

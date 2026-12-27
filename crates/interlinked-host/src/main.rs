@@ -6,8 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use agent_history_lib::{
-    AgentHistory, ConversationMeta, HistoryRoots, Part, Role, SessionKind, SessionOperation,
-    Settings,
+    AgentHistory, ConversationMeta, HistoryRoots, SessionKind, SessionOperation, Settings,
 };
 use anyhow::{ensure, Context, Result};
 use interlinked_host::{
@@ -103,6 +102,7 @@ fn transcript(
     cwd: &str,
     before: Option<usize>,
     archived: bool,
+    structured: bool,
 ) -> Result<Event> {
     let meta = resolve_in(history, &key, cwd, archived)?;
     let t = handoff::clean(history.get_transcript_for(&meta.locator())?);
@@ -111,39 +111,10 @@ fn transcript(
     let mut size = 0;
     while end > 0 && messages.len() < 150 && size < 1_500_000 {
         end -= 1;
-        let turn = &t.turns[end];
-        let mut body = String::new();
-        for part in &turn.parts {
-            let text = match part {
-                Part::Text { text, .. } | Part::Notice { text, .. } => text.as_str(),
-                Part::ToolCall(call) => {
-                    body.push_str(&format!(
-                        "\n\n{} · {} · {:?}\n\n",
-                        call.name, call.target, call.status
-                    ));
-                    continue;
-                }
-                Part::Thinking { .. } => continue,
-            };
-            if !body.is_empty() {
-                body.push_str("\n\n");
-            }
-            body.push_str(text);
+        if let Some(message) = Message::from_turn(&t.turns[end], structured) {
+            size += message.size();
+            messages.push(message);
         }
-        if body.trim().is_empty() {
-            continue;
-        }
-        if body.len() > 256_000 {
-            body.truncate(body.floor_char_boundary(256_000));
-            body.push_str("\n\n[Truncated on the remote computer]");
-        }
-        size += body.len();
-        messages.push(Message {
-            key: turn.key.clone(),
-            at: turn.timestamp_ms,
-            assistant: turn.role == Role::Assistant,
-            body,
-        });
     }
     messages.reverse();
     Ok(Event::Transcript {
@@ -341,9 +312,12 @@ fn serve() -> Result<()> {
             move_session(&history, key, &cwd, peer, archive)?;
             send(Event::Archived)
         }
-        Request::ReadArchive { key, cwd, before } => {
-            send(transcript(&history, key, &cwd, before, true)?)
-        }
+        Request::ReadArchive {
+            key,
+            cwd,
+            before,
+            structured,
+        } => send(transcript(&history, key, &cwd, before, true, structured)?),
         Request::List => send(list(&history)),
         Request::Transfer(operation) => {
             send(Event::Transfer(transfer::execute(&roots, operation)?))
@@ -359,7 +333,12 @@ fn serve() -> Result<()> {
                 .collect();
             send(Event::Presence { owners, checked })
         }
-        Request::Read { key, cwd, before } => send(transcript(&history, key, &cwd, before, false)?),
+        Request::Read {
+            key,
+            cwd,
+            before,
+            structured,
+        } => send(transcript(&history, key, &cwd, before, false, structured)?),
         Request::Models(h) => {
             ensure!(PROVIDERS.contains(&h), "Unsupported provider");
             send(Event::Models(runner::list_models(

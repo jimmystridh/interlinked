@@ -94,6 +94,71 @@ fn invoke(root: &Path, request: Request) -> Vec<Event> {
 }
 
 #[test]
+fn remote_tools_keep_their_order_and_status_without_shipping_private_details() {
+    use agent_history_lib::{Part, ToolKind, ToolStatus};
+    use std::io::Write;
+    let temp = tempfile::tempdir().unwrap();
+    let key = sample(temp.path());
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(temp.path().join(".codex/sessions/rollout-sample.jsonl"))
+        .unwrap();
+    for payload in [
+        serde_json::json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"Checking"}]}),
+        serde_json::json!({"type":"custom_tool_call","name":"exec","call_id":"c1","input":r#"await tools.exec_command({cmd:"cargo build"})"#}),
+        serde_json::json!({"type":"custom_tool_call_output","call_id":"c1","output":r#"{"output":"private output","metadata":{"exit_code":1}}"#}),
+        serde_json::json!({"type":"reasoning","summary":[{"text":"private reasoning"}]}),
+        serde_json::json!({"type":"function_call","name":"exec_command","call_id":"c2","arguments":r#"{"cmd":"cat lib.rs","env":"private input"}"#}),
+        serde_json::json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done"}]}),
+    ] {
+        writeln!(
+            file,
+            "{}",
+            serde_json::json!({"type":"response_item","payload":payload})
+        )
+        .unwrap();
+    }
+    drop(file);
+    let read = |structured| {
+        let events = invoke(
+            temp.path(),
+            Request::Read {
+                key: key.clone(),
+                cwd: temp.path().display().to_string(),
+                before: None,
+                structured,
+            },
+        );
+        let Event::Transcript { mut messages, .. } = events.into_iter().next().unwrap() else {
+            panic!("missing transcript")
+        };
+        messages.pop().unwrap()
+    };
+    let msg = read(true);
+    assert!(!serde_json::to_string(&msg).unwrap().contains("private"));
+    let turn = msg.into_turn();
+    let [Part::Text { text: before, .. }, Part::ToolCall(cmd), Part::ToolCall(read_file), Part::Text { text: after, .. }] =
+        turn.parts.as_slice()
+    else {
+        panic!("wrong part order")
+    };
+    assert_eq!((before.as_str(), after.as_str()), ("Checking", "Done"));
+    assert_eq!(
+        (cmd.key.as_str(), cmd.target.as_str()),
+        ("c1", "cargo build")
+    );
+    assert_eq!(
+        (cmd.kind, cmd.status),
+        (ToolKind::Command, ToolStatus::Failed)
+    );
+    assert_eq!(
+        (read_file.kind, read_file.status),
+        (ToolKind::Read, ToolStatus::Running)
+    );
+    assert!(read(false).body.contains("exec · cargo build · Failed"));
+}
+
+#[test]
 fn reads_the_selected_native_session_and_rejects_a_moved_or_missing_target() {
     let temp = tempfile::tempdir().unwrap();
     let key = sample(temp.path());
@@ -104,6 +169,7 @@ fn reads_the_selected_native_session_and_rejects_a_moved_or_missing_target() {
             key: key.clone(),
             cwd: cwd.clone(),
             before: None,
+            structured: false,
         },
     );
     assert!(
@@ -230,6 +296,7 @@ fn an_open_codex_rollout_is_readable_but_refuses_a_second_writer_even_without_sq
                 key: key.clone(),
                 cwd: cwd.clone(),
                 before: None,
+                structured: false,
             },
         )
     };
@@ -392,7 +459,8 @@ fn remote_archive_can_be_read_and_restored_in_the_same_project() {
                 Request::ReadArchive {
                     key: key.clone(),
                     cwd: cwd.clone(),
-                    before: None
+                    before: None,
+                    structured: true,
                 }
             )
             .first(),
@@ -472,6 +540,7 @@ fn transfer_round_trips_native_history_between_isolated_homes_over_stdio() {
                 key,
                 cwd,
                 before: None,
+                structured: false,
             },
         );
         assert!(
