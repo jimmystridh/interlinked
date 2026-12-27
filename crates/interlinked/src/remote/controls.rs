@@ -324,6 +324,7 @@ pub(super) fn dispatch(
             let clear = text == "clear";
             c.draft = rune::TextEdit::new(if clear { "" } else { text });
             app.save_draft(key);
+            app.live.sync_soon();
             notice.prompt = "!draft".into();
             notice.reply = if clear {
                 "Shared draft cleared."

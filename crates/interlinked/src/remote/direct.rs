@@ -117,11 +117,26 @@ pub fn serve() -> Result<()> {
     let start = Instant::now();
     let path = dir.join(CONTROL);
     let mut ack = false;
+    let mut next_sync = 0.;
+    let mut sharing = true;
     loop {
         let clock = start.elapsed().as_secs_f64();
         app.drain();
         app.tick(clock);
         app.poll_blocker(clock);
+        if sharing && !app.remote.paired {
+            interlinked_host::continuity::clear(&dir);
+        }
+        sharing = app.remote.paired;
+        if clock >= next_sync {
+            next_sync = clock + 1.;
+            if let Some(data) = super::continuity::snapshot(&app, None) {
+                let incoming = interlinked_host::continuity::exchange(&dir, true, &data)
+                    .ok()
+                    .flatten();
+                super::continuity::receive(&mut app, None, incoming);
+            }
+        }
         if ack {
             if app.remote.address.is_some() || !app.remote.started() {
                 if app.remote.address.is_some() {

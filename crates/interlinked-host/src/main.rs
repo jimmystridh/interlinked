@@ -423,7 +423,12 @@ fn serve() -> Result<()> {
         Request::Transfer(operation) => {
             send(Event::Transfer(transfer::execute(&roots, operation)?))
         }
-        Request::Presence { watching } => {
+        Request::Presence { watching, sync } => {
+            let sync = sync.and_then(|data| {
+                interlinked_host::continuity::exchange(&roots.data_dir, false, &data)
+                    .ok()
+                    .flatten()
+            });
             let owners = history.live_sessions();
             let checked = watching
                 .into_iter()
@@ -432,7 +437,11 @@ fn serve() -> Result<()> {
                     Some((key, history.blocker(&meta).map(Into::into)))
                 })
                 .collect();
-            send(Event::Presence { owners, checked })
+            send(Event::Presence {
+                owners,
+                checked,
+                sync,
+            })
         }
         Request::Read {
             key,

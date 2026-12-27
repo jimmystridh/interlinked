@@ -425,6 +425,8 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         c.status.clone()
     } else if c.paused && !c.record.queue.is_empty() {
         "Queue paused".into()
+    } else if let Some(hint) = crate::remote::continuity::hint(s, key) {
+        hint
     } else if s.demo.is_some() {
         "Demo · offline".into()
     } else if switching {

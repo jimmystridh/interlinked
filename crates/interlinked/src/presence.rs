@@ -42,6 +42,7 @@ type Source = Option<Uuid>;
 type Checks = Vec<(SessionKey, Option<Blocker>)>;
 
 pub struct Sample {
+    sync: Option<serde_json::Value>,
     source: Source,
     data: Option<(Vec<LiveSession>, Checks)>,
     loaded: Option<HashSet<String>>,
@@ -60,6 +61,9 @@ pub struct Live {
 }
 
 impl Live {
+    pub(crate) fn sync_soon(&mut self) {
+        self.next_remote = 0.;
+    }
     fn begin_sample(&mut self, source: Source) -> bool {
         if let std::collections::hash_map::Entry::Vacant(slot) = self.pending.entry(source) {
             slot.insert(HashSet::new());
@@ -85,13 +89,26 @@ impl Live {
     }
 }
 
-fn remote_sample(host: Host, watching: Vec<(SessionKey, String)>) -> Sample {
+fn remote_sample(
+    host: Host,
+    watching: Vec<(SessionKey, String)>,
+    outgoing: Option<serde_json::Value>,
+) -> Sample {
+    let mut sync = None;
     let source = Some(host.id);
-    let data = match computers::ssh::fetch(&host.destination, Request::Presence { watching }) {
+    let data = match computers::ssh::fetch(
+        &host.destination,
+        Request::Presence {
+            watching,
+            sync: outgoing,
+        },
+    ) {
         Ok(Event::Presence {
             mut owners,
             checked,
+            sync: incoming,
         }) => {
+            sync = incoming;
             for owner in &mut owners {
                 owner.id = host.scope(&owner.id);
             }
@@ -108,6 +125,7 @@ fn remote_sample(host: Host, watching: Vec<(SessionKey, String)>) -> Sample {
         _ => None,
     };
     Sample {
+        sync,
         source,
         data,
         loaded: None,
@@ -188,6 +206,7 @@ impl App {
                     #[cfg(not(target_os = "macos"))]
                     let loaded = None;
                     out.send(Message::Presence(Sample {
+                        sync: None,
                         source: None,
                         data: Some((owners, checked)),
                         loaded,
@@ -233,8 +252,9 @@ impl App {
                     })
                     .collect();
                 let out = self.workers.outbox();
+                let packet = crate::remote::continuity::snapshot(self, Some(&host));
                 std::thread::spawn(move || {
-                    out.send(Message::Presence(remote_sample(host, watching)));
+                    out.send(Message::Presence(remote_sample(host, watching, packet)));
                 });
             }
         }
@@ -270,6 +290,16 @@ impl App {
                 return false;
             }
         }
+        let synced = sample
+            .source
+            .and_then(|id| {
+                self.computers
+                    .hosts
+                    .values()
+                    .find(|c| c.host.id == id)
+                    .map(|c| c.host.clone())
+            })
+            .is_some_and(|host| crate::remote::continuity::receive(self, Some(&host), sample.sync));
         if let Some(loaded) = sample.loaded {
             self.live.loaded = loaded
         }
@@ -346,7 +376,7 @@ impl App {
                 changed = true;
             }
         }
-        changed
+        changed || synced
     }
 
     fn reload_released(&mut self, id: Uuid, key: &SessionKey) {
@@ -383,6 +413,7 @@ mod tests {
             })
             .collect();
         Sample {
+            sync: None,
             source,
             data: Some((
                 owners,
@@ -469,6 +500,7 @@ mod tests {
         s.toggle_watch(&key);
         let before = s.toasts.len();
         assert!(s.apply_presence(Sample {
+            sync: None,
             source,
             data: None,
             loaded: None,

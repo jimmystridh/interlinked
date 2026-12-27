@@ -1,5 +1,6 @@
 pub mod browser;
 pub mod catalog;
+pub mod continuity;
 pub mod handoff;
 pub mod jobs;
 pub mod mcp;

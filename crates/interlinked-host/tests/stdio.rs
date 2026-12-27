@@ -222,6 +222,7 @@ fn reads_the_selected_native_session_and_rejects_a_moved_or_missing_target() {
     let presence = invoke(
         temp.path(),
         Request::Presence {
+            sync: None,
             watching: vec![(key.clone(), cwd.clone()), (key.clone(), "missing".into())],
         },
     );
@@ -326,12 +327,13 @@ fn an_open_codex_rollout_is_readable_but_refuses_a_second_writer_even_without_sq
         invoke(
             root,
             Request::Presence {
+                sync: None,
                 watching: vec![(key.clone(), cwd.clone())],
             },
         )
     };
     assert!(
-        matches!(&presence()[..],[Event::Presence{owners,checked},Event::Done(Ok(()))] if owners.iter().any(|o|o.id==key.id && o.activity==agent_history_lib::Activity::Open) && checked==&[(key.clone(),Some(Busy::Open))])
+        matches!(&presence()[..],[Event::Presence{owners,checked,..},Event::Done(Ok(()))] if owners.iter().any(|o|o.id==key.id && o.activity==agent_history_lib::Activity::Open) && checked==&[(key.clone(),Some(Busy::Open))])
     );
     let read = || {
         invoke(
@@ -369,7 +371,7 @@ fn an_open_codex_rollout_is_readable_but_refuses_a_second_writer_even_without_sq
     );
     drop(lock);
     assert!(
-        matches!(&presence()[..],[Event::Presence{owners,checked},Event::Done(Ok(()))] if owners.is_empty() && checked==&[(key.clone(),None)])
+        matches!(&presence()[..],[Event::Presence{owners,checked,..},Event::Done(Ok(()))] if owners.is_empty() && checked==&[(key.clone(),None)])
     );
     assert!(matches!(
         read().first(),

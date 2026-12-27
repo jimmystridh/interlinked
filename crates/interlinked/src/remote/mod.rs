@@ -5,6 +5,7 @@ pub(crate) mod stream;
 pub(crate) use attachments::Upload;
 mod bridge;
 mod context;
+pub(crate) mod continuity;
 mod controls;
 pub(crate) mod direct;
 pub mod external;
@@ -110,6 +111,7 @@ pub struct Remote {
     started_ms: i64,
     run: Option<Uuid>,
     _stop: Option<oneshot::Sender<()>>,
+    sync: continuity::SyncState,
     commands: bridge::Commands,
     archive: Option<(std::time::Instant, Vec<crate::catalog::Entry>)>,
     controls: controls::Controls,

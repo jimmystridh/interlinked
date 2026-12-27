@@ -467,6 +467,10 @@ comments and other conversations as context. Thread references include up
 to twelve recent messages from each of four live sessions in this environment.
 Attach files to send their contents. A path mention passes the path alone.
 
+For a shared computer, the [direct host](docs/direct-hosts.md) and Mac
+synchronize saved text drafts, pending requests, queues and reading positions
+over SSH. Text you are still typing in the iPhone app stays on the phone.
+
 T3 shares read and unread status. To share the exact message, use the
 reading link and scroll until **Place saved** appears. The native app
 only reports visits. Each link opens once within two minutes and gives

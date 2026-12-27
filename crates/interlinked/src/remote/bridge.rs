@@ -82,7 +82,7 @@ pub(super) struct Row {
     pub pending: Option<Pending>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Pending {
     pub id: String,
     pub title: String,
@@ -142,7 +142,7 @@ fn run_id(app: &App, key: &SessionKey) -> String {
     )
 }
 
-fn request_id(app: &App, id: u64) -> String {
+pub(super) fn request_id(app: &App, id: u64) -> String {
     format!("{}-{id}", app.remote.run.unwrap_or_default())
 }
 
@@ -213,7 +213,9 @@ pub(super) fn row(app: &App, entry: &Entry) -> Row {
         started,
         snooze: app.snoozes.until(&key),
         error: composer.and_then(|c| c.error.clone()),
-        pending: pending.or_else(|| app.remote.controls.question(&thread_id(app, &key))),
+        pending: pending
+            .or_else(|| super::continuity::pending(app, &key))
+            .or_else(|| app.remote.controls.question(&thread_id(app, &key))),
     }
 }
 
@@ -513,6 +515,7 @@ impl Desktop {
                     info.uploads.clone_from(&record.uploads);
                     info.queue.clone_from(&record.queue);
                 }
+                super::continuity::project(app, &key, &mut info);
                 let peer = app.paired_locator(&key).or_else(|| {
                     let pair = app.pairs.pair(&key)?;
                     let locators = pair
@@ -860,7 +863,12 @@ fn phone_draft(app: &App, message: &Value, model: Choice, old: Option<&Draft>) -
     Ok(draft)
 }
 
-fn queue_command(app: &mut App, key: &SessionKey, kind: &str, cmd: &Value) -> Result<()> {
+pub(super) fn queue_command(
+    app: &mut App,
+    key: &SessionKey,
+    kind: &str,
+    cmd: &Value,
+) -> Result<()> {
     ensure!(app.can_send(key), "Wake the session first");
     let c = &app.composers[key];
     let find = |id: &Value| {
@@ -1041,7 +1049,7 @@ fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
     Ok(key)
 }
 
-fn send(app: &mut App, key: &SessionKey, message: &Value) -> Result<()> {
+pub(super) fn send(app: &mut App, key: &SessionKey, message: &Value) -> Result<()> {
     let current = app.choice(key);
     let model = if message["modelSelection"].is_null() {
         current.clone()
@@ -1145,7 +1153,7 @@ fn send(app: &mut App, key: &SessionKey, message: &Value) -> Result<()> {
     Ok(())
 }
 
-fn answer(app: &mut App, key: &SessionKey, cmd: &Value) -> Result<()> {
+pub(super) fn answer(app: &mut App, key: &SessionKey, cmd: &Value) -> Result<()> {
     let c = &app.composers[key];
     let a = c
         .approvals
@@ -1266,6 +1274,12 @@ pub(super) fn execute(app: &mut App, cmd: &Value, launch: bool, hash: [u8; 32]) 
     }
     app.ensure_composer(&key);
     ensure!(app.composers.contains_key(&key), "Session unavailable");
+    if !launch && super::continuity::forward(app, &key, cmd)? {
+        app.remote
+            .commands
+            .remember(command.to_owned(), hash, id.clone());
+        return Ok(id);
+    }
     match kind {
         "thread.create" | "message.dispatch" if sending => {
             // Save the receipt in the same checkpoint that precedes the first submission.

@@ -33,6 +33,7 @@ use std::{
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Progress {
+    pub changed: i64,
     pub visited: Option<i64>,
     pub phone: Option<i64>,
     pub desktop: Option<i64>,
@@ -57,7 +58,9 @@ fn update(app: &mut App, key: &SessionKey, change: impl FnOnce(&mut Progress)) {
         .or_else(|| app.work.records.get(&key.row_key()).cloned())
         .unwrap_or_default();
     let before = record.reading.as_ref().map(|r| (r.visited, r.opened()));
-    change(record.reading.get_or_insert_default());
+    let p = record.reading.get_or_insert_default();
+    change(p);
+    p.changed = app.now_ms().max(p.changed + 1);
     if let Some(c) = app.composers.get_mut(key) {
         c.record.reading.clone_from(&record.reading);
     }

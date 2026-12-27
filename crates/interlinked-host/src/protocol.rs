@@ -481,6 +481,8 @@ pub enum Request {
     },
     List,
     Presence {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sync: Option<serde_json::Value>,
         watching: Vec<(SessionKey, String)>,
     },
     Read {
@@ -546,6 +548,8 @@ pub enum Event {
         version: u32,
     },
     Presence {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sync: Option<serde_json::Value>,
         owners: Vec<agent_history_lib::LiveSession>,
         checked: Vec<(SessionKey, Option<Busy>)>,
     },

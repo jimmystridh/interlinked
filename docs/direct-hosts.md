@@ -36,10 +36,14 @@ Alternatively, on the host run `interlinked --pair` or `interlinked --pair --ter
 
 ## What follows you
 
-Each environment reads its own native session files. A Mac SSH connection and a direct connection see the same underlying histories. Drafts, queues, logical session links, live approval requests and terminal tabs belong to the environment where you started them. Use that environment to answer requests. Avoid sending from two environments at once.
+Pair both environments, share the computer with the phone on the Mac and keep the SSH connection online. For the same saved Session and folder, the two hosts exchange saved draft text, reading positions, queued messages and pending requests over the Mac’s existing SSH connection. Allow a few seconds for changes to appear. No inbound connection to the Mac from the PC is required.
+
+Send `!draft your text` in T3 to save a text draft. Use `!draft` to view it and `!draft clear` to clear it. Unsent iPhone input stays on the phone. The latest saved text wins. Drafts with local attachments or skills stay on their original host.
+
+Only the original host runs its queue. You can answer a pending request, queue text, or edit, reorder and cancel queued text from the other environment. A changed queue or resolved request invalidates an outstanding action. Use the original host for private questions, attachments, terminal tabs and links between native Sessions.
 
 For the Mac environment use **Settings → T3 Remote → Allow phone terminal**. This also covers computers shared through the Mac. Reconnect in T3 to refresh permissions. Changing the setting ends existing phone shells. The terminal runs in the selected session's directory, independent of the harness sandbox. Windows uses PowerShell. Up to 16 phone terminals keep 512 KiB of in-memory scrollback each while the host runs. A phone WebSocket reconnect keeps them alive. Closing the terminal, losing its SSH session, unsharing the host, or restarting the host service ends the shell. Desktop terminal tabs are separate.
 
-[Phone actions](../README.md#continue-on-another-device) work in the paired environment. With terminal access, `!preview 3000` opens that host’s localhost port 3000. With Files and Git, `!rewind` reviews eligible checkpoint files before you confirm. Read status and saved positions belong to the paired environment. Use the Mac environment on your phone to continue where you left off on the Mac.
+[Phone actions](../README.md#continue-on-another-device) work in the paired environment. With terminal access, `!preview 3000` opens that host’s localhost port 3000. With Files and Git, `!rewind` reviews eligible checkpoint files before you confirm. Send `!actions` to choose a reading position or browse the actions enabled for this connection.
 
 To remove the service, revoke pairing first. On Linux, run `systemctl --user disable --now interlinked.service` and remove the user unit. On Windows, run `Stop-ScheduledTask -TaskName Interlinked-T3` followed by `Unregister-ScheduledTask -TaskName Interlinked-T3`.

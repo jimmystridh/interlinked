@@ -71,6 +71,7 @@ pub struct Record {
     pub phone_sends: VecDeque<([u8; 32], [u8; 32], String)>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) uploads: Vec<crate::remote::Upload>,
+    pub draft_at: i64,
     pub draft: Draft,
     pub queue: VecDeque<Draft>,
     pub stashes: Vec<Draft>,
@@ -284,6 +285,17 @@ impl App {
     pub fn save_draft(&mut self, key: &SessionKey) {
         self.remote.notify(false);
         if let Some(c) = self.composers.get_mut(key) {
+            if self
+                .work
+                .records
+                .get(&key.row_key())
+                .map_or("", |r| r.draft.text.as_str())
+                != c.draft.text
+            {
+                c.record.draft_at = chrono::Utc::now()
+                    .timestamp_millis()
+                    .max(c.record.draft_at + 1);
+            }
             c.record.draft.text = c.draft.text.clone();
             c.record.choice = c.choice.clone();
             self.work.set(key, Some(c.record.clone()));

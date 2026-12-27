@@ -787,6 +787,76 @@ fn phone_workspace_actions_use_session_ownership_and_separate_grants() {
 }
 
 #[test]
+fn shared_ssh_session_syncs_text_and_position_but_has_only_one_queue_owner() {
+    let mut relay = fixture();
+    crate::computers::demo(&mut relay);
+    relay.share_computer("dev-linux");
+    let host = relay.computers.hosts["dev-linux"].host.clone();
+    let e = relay
+        .catalog
+        .entries()
+        .find(|e| e.title == "Linux billing server")
+        .unwrap()
+        .clone();
+    let key = e.key();
+    let mut direct = fixture();
+    let mut local = direct.selected_entry().unwrap().clone();
+    local.meta.id = "same-id".into();
+    local.meta.harness = key.harness;
+    local.meta.path = Some("/home/sam/code/billing".into());
+    let native = local.key();
+    direct.catalog.insert_local(local);
+    direct.ensure_composer(&native);
+    relay.ensure_composer(&key);
+    relay.remote.paired = true;
+    direct.remote.paired = true;
+    let (answer, mut result) = oneshot::channel();
+    let c = direct.composers.get_mut(&native).unwrap();
+    c.draft = rune::TextEdit::new("Continue here");
+    c.paused = true;
+    c.record.queue.push_back(crate::workspace::Draft {
+        text: "Later".into(),
+        ..Default::default()
+    });
+    c.approvals.push_back(Approval {
+        id: 6,
+        title: "Command".into(),
+        prompt: Prompt::Command,
+        detail: "pwd".into(),
+        answer,
+    });
+    direct.save_draft(&native);
+    reader::visit(&mut direct, &native, 123, true);
+    let packet = continuity::snapshot(&direct, None);
+    assert!(continuity::receive(&mut relay, Some(&host), packet.clone()));
+    let record = &relay.composers[&key].record;
+    assert_eq!(record.draft.text, "Continue here");
+    assert_eq!(record.reading.as_ref().unwrap().visited, Some(123));
+    assert!(record.queue.is_empty());
+    let mut row = bridge::row(&relay, &e);
+    continuity::project(&relay, &key, &mut row);
+    assert_eq!(row.queue[0].text, "Later");
+    let pending = row.pending.unwrap();
+    let reply = json!({"type":"runtime-request.respond","requestId":pending.id,"decision":"accept","commandId":"from-phone","threadId":row.id});
+    bridge::execute(&mut relay, &reply, false, [0; 32]).unwrap();
+    let sent = continuity::snapshot(&relay, Some(&host));
+    assert!(continuity::receive(&mut direct, None, sent.clone()));
+    assert_eq!(result.try_recv(), Ok(Reply::Allow));
+    assert!(!continuity::receive(&mut direct, None, sent));
+    let ack = continuity::snapshot(&direct, None);
+    continuity::receive(&mut relay, Some(&host), ack);
+    assert!(bridge::row(&relay, &e).pending.is_none());
+    let cancel = json!({"type":"queued-run.cancel","runId":bridge::queued_id(&row.queue[0],0),"commandId":"remove","threadId":row.id});
+    bridge::execute(&mut relay, &cancel, false, [1; 32]).unwrap();
+    let sent = continuity::snapshot(&relay, Some(&host));
+    continuity::receive(&mut direct, None, sent);
+    assert!(direct.composers[&native].record.queue.is_empty());
+    relay.share_computer("dev-linux");
+    assert!(continuity::hint(&relay, &key).is_none());
+    assert!(continuity::snapshot(&relay, Some(&relay.computers.hosts["dev-linux"].host)).is_none());
+}
+
+#[test]
 fn fresh_context_binds_a_new_native_session_and_keeps_the_original_thread() {
     let mut app = fixture();
     let key = app.selected.clone().unwrap();
