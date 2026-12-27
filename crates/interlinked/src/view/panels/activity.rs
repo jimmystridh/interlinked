@@ -283,10 +283,62 @@ pub fn voice(s: &App, k: &'static Kit) -> El {
                     .child(submit(k, "Finish dictation", |s| s.stop_voice(false))),
             );
     }
-    body.child(card(k).child(title(k,"Dictate a draft"))
-        .child(note(k,"Speak for up to one minute, then review the draft before sending. Speech recognition runs on this Mac when available. Otherwise Apple may process the audio."))
-        .child(line().child(submit(k,"Dictate",App::dictate))))
-        .child(card(k).child(title(k,"Latest assistant reply"))
-            .child(line().child(action(k,"Read aloud",App::read_aloud))
-                .child(action(k,"Stop reading",|s|s.silence()))))
+    let field = |label: &'static str,
+                 edit: fn(&mut crate::native::Voice) -> &mut TextEdit,
+                 value: &TextEdit| {
+        col().w_full().gap(4.).child(title(k, label)).child(
+            TextInput::new(value)
+                .width(None)
+                .label(label)
+                .on_edit_opt(move |s: &mut App| Some(edit(&mut s.voice)))
+                .build(k)
+                .w_full()
+                .key(label),
+        )
+    };
+    if !s.voice.configuring {
+        let mode = if s.voice.model.text.trim().is_empty() {
+            "Apple Speech uses on-device recognition when available. Otherwise Apple may process the audio."
+        } else {
+            "Whisper transcribes audio locally using the selected model."
+        };
+        let mut voice = card(k).child(title(k, "Dictate a draft")).child(note(
+            k,
+            format!("{mode} Speak for up to a minute and review the draft before sending."),
+        ));
+        if !s.voice.hotkey.text.is_empty() {
+            voice = voice.child(note(
+                k,
+                format!(
+                    "Hold Control + Option + {} to talk while Interlinked is active.",
+                    s.voice.hotkey.text.to_uppercase()
+                ),
+            ));
+        }
+        return body
+            .child(
+                voice.child(
+                    line()
+                        .child(submit(k, "Dictate", App::dictate))
+                        .child(action(k, "Voice settings…", |s| {
+                            s.voice.configuring = true
+                        })),
+                ),
+            )
+            .child(
+                card(k).child(title(k, "Latest assistant reply")).child(
+                    line()
+                        .child(action(k, "Read aloud", App::read_aloud))
+                        .child(action(k, "Stop reading", |s| s.silence())),
+                ),
+            );
+    }
+    body.child(action(k,"‹ Back",|s|s.voice=crate::native::Voice::load(&s.settings)))
+        .child(card(k)
+            .child(field("Whisper model file · blank for Apple Speech",|v|&mut v.model,&s.voice.model))
+            .child(field("Vocabulary · comma-separated",|v|&mut v.words,&s.voice.words))
+            .child(field("Ollama cleanup model · blank to skip",|v|&mut v.cleanup,&s.voice.cleanup))
+            .child(note(k,"Cleanup sends the transcript to your Ollama server on this Mac. Choose a local model for private dictation."))
+            .child(field("Hold Control + Option + letter to talk · blank to disable",|v|&mut v.hotkey,&s.voice.hotkey))
+            .child(submit(k,"Save voice settings",App::save_voice)))
 }

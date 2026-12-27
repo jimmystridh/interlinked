@@ -386,7 +386,7 @@ impl App {
             computers,
             jira: crate::jira::Jira::load(&settings),
             browser: Default::default(),
-            voice: Default::default(),
+            voice: crate::native::Voice::load(&settings),
             service: crate::service::Service::load(&settings),
             dashboard: crate::dashboard::Dashboard::load(&settings),
             pairs: crate::handoff::Pairs::load(&settings),

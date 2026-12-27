@@ -35,11 +35,28 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
 }
 @end
 
+static NSString *talkKey;
+static NSInteger heldKey=-1;
+static void releaseKey(void){
+    if(heldKey>=0){heldKey=-1;emit(0,"talk-stop",nil);}
+}
+void interlinked_voice_key(const char *key){talkKey=@(key);}
 void interlinked_setup(InterlinkedEvent callback) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         deliver = callback;
         if (bundled()) {
+            [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown|NSEventMaskKeyUp handler:^NSEvent *(NSEvent *event){
+                if (event.type==NSEventTypeKeyUp && heldKey==event.keyCode) {releaseKey();return nil;}
+                NSEventModifierFlags mods=event.modifierFlags&(NSEventModifierFlagOption|NSEventModifierFlagControl|NSEventModifierFlagShift|NSEventModifierFlagCommand);
+                if (event.type==NSEventTypeKeyDown && talkKey.length && mods==(NSEventModifierFlagOption|NSEventModifierFlagControl)
+                    && [event.charactersIgnoringModifiers.lowercaseString isEqualToString:talkKey]){
+                    if (!event.isARepeat && heldKey<0) {heldKey=event.keyCode;emit(0,"talk-start",nil);}
+                    return nil;
+                }
+                return event;
+            }];
+            [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n){releaseKey();}];
             static InterlinkedNotifications *delegate;
             delegate = [InterlinkedNotifications new];
             UNUserNotificationCenter.currentNotificationCenter.delegate = delegate;
@@ -81,6 +98,8 @@ static SFSpeechAudioBufferRecognitionRequest *request;
 static SFSpeechRecognitionTask *recognition;
 static uint64_t recording;
 static NSString *partial;
+static NSArray<NSString *> *vocabulary;
+static AVAudioRecorder *wav;
 static AVSpeechSynthesizer *speaker;
 
 static void stopEngine(void) {
@@ -94,6 +113,7 @@ static void stopEngine(void) {
 static void finish(uint64_t token, const char *event, NSString *text) {
     if (recording != token) return;
     recording = 0;
+    [wav stop]; wav=nil;
     stopEngine();
     [recognition cancel];
     recognition = nil;
@@ -105,6 +125,10 @@ static void finish(uint64_t token, const char *event, NSString *text) {
 
 void interlinked_stop_voice(uint64_t token, bool cancel) {
     if (recording != token) return;
+    if (wav) {
+        finish(token,cancel?"cancelled":"whisper",nil);
+        return;
+    }
     if (cancel || !recognition) {
         finish(token,"cancelled",nil);
         return;
@@ -130,6 +154,7 @@ static void startEngine(uint64_t token) {
     }
     SFSpeechAudioBufferRecognitionRequest *buffers = [SFSpeechAudioBufferRecognitionRequest new];
     request = buffers;
+    buffers.contextualStrings=vocabulary;
     buffers.shouldReportPartialResults = YES;
     buffers.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition;
     recognition = [recognizer recognitionTaskWithRequest:buffers
@@ -165,13 +190,31 @@ static void startEngine(uint64_t token) {
     });
 }
 
-void interlinked_dictate(uint64_t token) {
+void interlinked_dictate(uint64_t token,const char *words,const char *file) {
     if (!bundled()) {
         emit(token,"voiceError",@"Launch Interlinked.app to use dictation.");
         return;
     }
     [speaker stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
     recording = token;
+    vocabulary=[@(words) componentsSeparatedByString:@","];
+    NSString *path=@(file);
+    if(path.length){
+        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL allowed){
+            dispatch_async(dispatch_get_main_queue(),^{
+                if(recording!=token)return;
+                if(!allowed){finish(token,"voiceError",@"Allow microphone access in System Settings.");return;}
+                NSDictionary *options=@{AVFormatIDKey:@(kAudioFormatLinearPCM), AVSampleRateKey:@16000,AVNumberOfChannelsKey:@1,AVLinearPCMBitDepthKey:@16,AVLinearPCMIsFloatKey:@NO,AVLinearPCMIsBigEndianKey:@NO};
+                wav=[[AVAudioRecorder alloc] initWithURL:[NSURL fileURLWithPath:path] settings:options error:nil];
+                if(![wav record]){finish(token,"voiceError",@"Could not record the microphone.");return;}
+                emit(token,"listening",nil);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,60*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+                    if(token==recording)interlinked_stop_voice(token,false);
+                });
+            });
+        }];
+        return;
+    }
     [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus status) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (token != recording) return;
