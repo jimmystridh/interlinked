@@ -626,7 +626,8 @@ and choose **Load MCP app** to request a visual from a managed server.
 | Action | How it works |
 | --- | --- |
 | Queue a follow-up | Press **Return** during a turn. Queued messages run in order after success using the model and permissions selected when they run. Open **Queue** to pause, resume, edit or remove messages. Restarting, stopping or encountering an error pauses delivery. |
-| Steer a turn | **Steer** or **⌘Return** sends text to the running CLI. Codex targets the active turn ID. Claude receives another message on the live stream and controls when to process it. Queue attachments for a later turn. |
+| Steer a turn | Press **⌃Return** or **⌘Return** in the composer, or click **Steer**. Codex targets the active turn ID. Claude receives the message on its live stream and controls when to process it. If steering is unavailable, the draft stays in the composer. |
+| Steer from the queue | Open **Queue** and click **Steer** next to a text message. It goes to the running turn immediately, even when the queue is paused. Your current draft and the order of the other messages stay intact. If delivery fails, the message returns to the paused queue for review. Attachments, skills and fresh context require a separate turn. |
 | Set a prompt aside | **⌃S** saves the text, attachments and cursor position above the composer. Send another message and the saved prompt returns after a successful reply. If you have started typing again, it stays saved. Click **Restore** to bring it back sooner. |
 | Save a draft | **⌘S** stashes the draft, including attachments. Restore it from **Queue**. Restoring over another draft stashes that draft first. |
 | Attach files | Use the composer **+**, paste files or an image, or type **@** to search the project. Files and folders are referenced by local path. Codex also receives supported images as image inputs. Claude reads them via its tools. Access depends on provider permissions. |

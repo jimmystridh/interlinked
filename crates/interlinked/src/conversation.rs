@@ -832,10 +832,9 @@ impl App {
                 self.toast("Context compacted", None, false);
             }
             Update::Steered(result) => {
-                if let Some(draft) = composer.record.steering.take() {
+                if composer.record.finish_steering(result.is_ok()) {
                     if let Err(e) = result {
                         composer.paused = true;
-                        composer.record.queue.push_front(draft);
                         composer.error = Some(format!(
                             "Review the queued instruction. Steering failed. {e}"
                         ));
@@ -843,6 +842,7 @@ impl App {
                         if let Some(buffer) = composer.record.buffers.last_mut() {
                             buffer.waiting = true;
                         }
+                        composer.error = None;
                         composer.status = "Instruction sent".into();
                     }
                 }
@@ -932,9 +932,8 @@ impl App {
                 composer.answer_input = TextEdit::default();
                 composer.status = if stopped { "Stopped" } else { "" }.into();
                 composer.steer = None;
-                if let Some(pending) = composer.record.steering.take() {
+                if composer.record.finish_steering(false) {
                     composer.paused = true;
-                    composer.record.queue.push_front(pending);
                     composer.error = Some(
                         "Steering unconfirmed. Check the transcript before sending again.".into(),
                     );
@@ -1273,6 +1272,208 @@ mod tests {
         let c = &s.composers[&key];
         assert_eq!(c.draft.text, "still typing");
         assert_eq!(c.record.buffers[0].draft.text, "held");
+    }
+
+    fn steering_session() -> (
+        rune::Runtime<App>,
+        SessionKey,
+        tokio::sync::mpsc::UnboundedReceiver<String>,
+    ) {
+        let mut rt =
+            rune::App::new(spec(session)).headless_runtime((1024., 740.), rune::Env::new(true, 1.));
+        let key = rt.state.selected.clone().unwrap();
+        let (sender, rx) = tokio::sync::mpsc::unbounded_channel();
+        rt.update(|s, _| {
+            let c = s.composers.get_mut(&key).unwrap();
+            c.generation = 17;
+            c.cancel = Some(watch::channel(false).0);
+            c.steer = Some(sender);
+        });
+        rt.frame(0.);
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        (rt, key, rx)
+    }
+
+    #[test]
+    fn modified_return_steers_once_while_return_queues_and_shift_return_inserts_a_line() {
+        let (mut rt, key, mut rx) = steering_session();
+        for (ctrl, cmd) in [(true, false), (false, true)] {
+            for event in [
+                KeyEvent {
+                    key: Key::Text("focus".into()),
+                    mods: Mods::default(),
+                },
+                KeyEvent {
+                    key: Key::Enter,
+                    mods: Mods {
+                        shift: true,
+                        ..Default::default()
+                    },
+                },
+                KeyEvent {
+                    key: Key::Text("now".into()),
+                    mods: Mods::default(),
+                },
+                KeyEvent {
+                    key: Key::Enter,
+                    mods: Mods {
+                        ctrl,
+                        cmd,
+                        ..Default::default()
+                    },
+                },
+            ] {
+                rt.key(event);
+                rt.frame(1. / 60.);
+            }
+            assert_eq!(rx.try_recv().unwrap(), "focus\nnow");
+            assert!(rx.try_recv().is_err());
+            let c = &rt.state.composers[&key];
+            assert!(c.record.queue.is_empty() && c.draft.text.is_empty());
+            assert_eq!(c.record.steering.as_ref().unwrap().text, "focus\nnow");
+            rt.update(|s, _| {
+                s.turn_update(key.clone(), 17, Update::Steered(Ok(())));
+            });
+        }
+        rt.key(KeyEvent {
+            key: Key::Text("later".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.composers[&key].record.queue[0].text, "later");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn steering_rebind_works_in_the_editor_and_the_old_key_cannot_submit() {
+        let (mut rt, key, mut rx) = steering_session();
+        let ctrl = Mods {
+            ctrl: true,
+            ..Default::default()
+        };
+        let shortcut = || KeyEvent {
+            key: Key::Command('y'),
+            mods: ctrl,
+        };
+        rt.update(|s, _| s.record_key(crate::shortcuts::Command::Steer, &shortcut()));
+        rt.key(KeyEvent {
+            key: Key::Text("focus".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: ctrl,
+        });
+        rt.frame(1. / 60.);
+        let c = &rt.state.composers[&key];
+        assert!(c.record.queue.is_empty() && c.record.steering.is_none());
+        assert_eq!(c.draft.text, "focus");
+        assert_eq!(
+            rt.state.shortcuts.command_for(&shortcut()),
+            Some(crate::shortcuts::Command::Steer)
+        );
+        rt.key(shortcut());
+        rt.frame(1. / 60.);
+        assert_eq!(rx.try_recv().unwrap(), "focus");
+    }
+
+    #[test]
+    fn unavailable_steering_cannot_submit_or_queue_the_draft() {
+        let (mut rt, key, rx) = steering_session();
+        drop(rx);
+        rt.key(KeyEvent {
+            key: Key::Text("keep editing".into()),
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        for running in [true, false] {
+            if !running {
+                rt.update(|s, _| {
+                    s.turn_update(key.clone(), 17, Update::Finished(Ok(())));
+                });
+            }
+            rt.key(KeyEvent {
+                key: Key::Enter,
+                mods: Mods {
+                    ctrl: true,
+                    ..Default::default()
+                },
+            });
+            rt.frame(1. / 60.);
+            let c = &rt.state.composers[&key];
+            assert_eq!(c.draft.text, "keep editing");
+            assert_eq!(c.running(), running);
+            assert!(c.record.queue.is_empty() && c.record.steering.is_none());
+        }
+    }
+
+    #[test]
+    fn steering_from_the_queue_preserves_the_composer_and_other_followups() {
+        let (mut rt, key, mut rx) = steering_session();
+        rt.update(|s, _| {
+            for text in ["first", "focus", "last"] {
+                s.insert_text(&key, text);
+                s.send_prompt(&key);
+            }
+            s.insert_text(&key, "current draft");
+            let c = s.composers.get_mut(&key).unwrap();
+            c.paused = true;
+            c.record.stashes.push(crate::workspace::Draft {
+                text: "saved".into(),
+                ..Default::default()
+            });
+            c.record.draft.files.push("notes.md".into());
+            c.draft.set_selection(2, 7);
+            s.save_draft(&key);
+        });
+        let click = |rt: &mut rune::Runtime<App>, name: &str| {
+            for _ in 0..5 {
+                rt.frame(1. / 60.);
+            }
+            rt.settle_all();
+            rt.frame(1. / 60.);
+            let (x, y) = rt.find(name).unwrap_or_else(|| panic!("missing {name}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            for _ in 0..5 {
+                rt.frame(1. / 60.);
+            }
+        };
+        click(&mut rt, "queue");
+        click(&mut rt, "steer-queued/1");
+        assert_eq!(rx.try_recv().unwrap(), "focus");
+        assert!(rt.find("steering-pending").is_some());
+        click(&mut rt, "steer-queued/0");
+        assert!(rx.try_recv().is_err());
+        rt.update(|s, _| {
+            s.turn_update(key.clone(), 17, Update::Steered(Ok(())));
+        });
+        let c = &rt.state.composers[&key];
+        assert!(c.paused && c.record.steering.is_none());
+        assert_eq!(c.record.stashes[0].text, "saved");
+        assert_eq!(c.draft.text, "current draft");
+        assert_eq!((c.draft.anchor, c.draft.focus), (2, 7));
+        assert_eq!(c.record.draft.files[0], std::path::Path::new("notes.md"));
+        assert_eq!(
+            c.record
+                .queue
+                .iter()
+                .map(|d| d.text.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "last"]
+        );
+        assert_eq!(rt.state.work.records[&key.row_key()].queue.len(), 2);
     }
 
     #[test]

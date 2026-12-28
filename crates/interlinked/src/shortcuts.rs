@@ -12,6 +12,7 @@ use crate::state::{App, Dialog};
 pub enum Command {
     Commands,
     Buffer,
+    Steer,
     ToggleSidebar,
     Projects,
     Attention,
@@ -78,6 +79,7 @@ pub struct Binding {
     pub keys: &'static [Keys],
 }
 
+const ENTER: char = '\r';
 const CMD: u8 = 1;
 const CTRL: u8 = 2;
 const ALT: u8 = 4;
@@ -87,6 +89,11 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
     (
         "Session",
         &[
+            Binding {
+                command: Command::Steer,
+                description: "Steer the running turn",
+                keys: &[Keys::Modified(ENTER, CTRL), Keys::Modified(ENTER, CMD)],
+            },
             Binding {
                 command: Command::Buffer,
                 description: "Save prompt until the next reply",
@@ -374,6 +381,7 @@ impl Keys {
 
     pub fn glyph(self) -> String {
         match self {
+            Keys::Modified(ENTER, bits) => format!("{}↩", modifiers(bits, true)),
             Keys::Modified(ch, bits) => {
                 format!("{}{}", modifiers(bits, true), ch.to_ascii_uppercase())
             }
@@ -414,6 +422,7 @@ impl Keys {
 fn key_name(c: char) -> Option<String> {
     match c {
         'a'..='z' | '0'..='9' => Some(c.to_string()),
+        ENTER => Some("enter".into()),
         ',' => Some("comma".into()),
         '.' => Some("period".into()),
         '/' => Some("slash".into()),
@@ -445,11 +454,12 @@ fn modifiers(bits: u8, glyph: bool) -> String {
 fn chord(event: &KeyEvent) -> Option<(char, u8)> {
     let m = event.mods;
     let ch = match &event.key {
+        Key::Enter => ENTER,
         Key::Command(c) => *c,
         Key::Text(s) if s.chars().count() == 1 => s.chars().next()?,
         _ => return None,
     };
-    let ch = if m.ctrl && ('\u{1}'..='\u{1a}').contains(&ch) {
+    let ch = if event.key != Key::Enter && m.ctrl && ('\u{1}'..='\u{1a}').contains(&ch) {
         (ch as u8 + 96) as char
     } else {
         ch.to_ascii_lowercase()
@@ -579,8 +589,10 @@ impl App {
             }
             self.change_binding(cmd, Some(Some((ch, bits))));
         } else {
-            self.shortcuts.error =
-                Some("Use Command or Control with a letter, digit, slash, comma or period".into());
+            self.shortcuts.error = Some(
+                "Use Command or Control with Return, a letter, digit, slash, comma or period"
+                    .into(),
+            );
         }
     }
 }
@@ -646,7 +658,7 @@ pub fn run(s: &mut App, command: Command, tx: &mut Tx) -> bool {
         }
         Command::ToggleSidebar => s.sidebar.toggle(),
         Command::Projects => crate::view::sidebar::open_project_menu(s, tx),
-        Command::Buffer => {
+        Command::Buffer | Command::Steer => {
             let Some(key) = s
                 .selected
                 .clone()
@@ -654,7 +666,11 @@ pub fn run(s: &mut App, command: Command, tx: &mut Tx) -> bool {
             else {
                 return false;
             };
-            s.buffer_draft(&key);
+            if command == Command::Steer {
+                s.steer(&key);
+            } else {
+                s.buffer_draft(&key);
+            }
         }
         Command::Attention => {
             let mut keys = s
@@ -873,6 +889,9 @@ impl App {
                     Rename => supports(SessionOperation::Rename),
                     Repath => supports(SessionOperation::Repath),
                     CopyTo => supports(SessionOperation::Transfer),
+                    Steer => selection
+                        .and_then(|key| self.composers.get(key))
+                        .is_some_and(|c| c.steering_issue(&c.record.draft).is_none()),
                     Compose | Models | Permissions | Stash | Buffer => {
                         selection.is_some_and(|k| self.composers.contains_key(k))
                     }
@@ -951,6 +970,45 @@ mod tests {
             s.shortcuts.command_for(&typed("n", false)),
             Some(Command::Rename)
         );
+    }
+
+    #[test]
+    fn steering_accepts_both_return_shortcuts_and_can_be_reassigned() {
+        let mut s = crate::demo_app(false);
+        let ctrl = KeyEvent {
+            key: Key::Enter,
+            mods: Mods {
+                ctrl: true,
+                ..Default::default()
+            },
+        };
+        let cmd = KeyEvent {
+            key: Key::Enter,
+            mods: Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        };
+        assert_eq!(s.shortcuts.hint(Command::Steer), "⌃↩");
+        assert_eq!(s.shortcuts.command_for(&ctrl), Some(Command::Steer));
+        assert_eq!(s.shortcuts.command_for(&cmd), Some(Command::Steer));
+        s.record_key(Command::Stash, &ctrl);
+        assert!(s.shortcuts.error.is_some());
+        s.record_key(Command::Steer, &cmd);
+        let loaded = Shortcuts::load(&s.settings);
+        assert_eq!(loaded.hint(Command::Steer), "⌘↩");
+        assert_eq!(loaded.command_for(&ctrl), None);
+        s.record_key(
+            Command::Steer,
+            &KeyEvent {
+                key: Key::Command('y'),
+                mods: ctrl.mods,
+            },
+        );
+        assert_eq!(s.shortcuts.hint(Command::Steer), "⌃Y");
+        assert_eq!(s.shortcuts.command_for(&cmd), None);
+        s.change_binding(Command::Steer, None);
+        assert_eq!(s.shortcuts.hint(Command::Steer), "⌃↩");
     }
 
     #[test]

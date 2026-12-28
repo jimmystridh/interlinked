@@ -756,12 +756,49 @@ fn queue(s: &App, k: &'static Kit, key: &SessionKey) -> El {
     let c = &s.composers[key];
     let paused = c.paused;
     let id = key.clone();
-    let mut body=col().w_full().gap(10.).child(line().justify_between().child(title(k,if paused{"Queue paused"}else{"Send in order"}))
-        .child(action(k,if paused{"Resume queue"}else{"Pause queue"},move|s|{
-            if let Some(c)=s.composers.get_mut(&id){c.paused = !paused;}
+    let can_steer = c.running() && c.steer.is_some();
+    let toggle = action(
+        k,
+        if paused {
+            "Resume queue"
+        } else {
+            "Pause queue"
+        },
+        move |s| {
+            if let Some(c) = s.composers.get_mut(&id) {
+                c.paused = !paused;
+            }
             s.drain_queues();
-        }))).child(note(k,"Queued messages use the model and permissions selected when they run. Editing a message saves any current draft below."));
-    if c.record.queue.is_empty() {
+        },
+    );
+    let help = if can_steer {
+        "Steer sends a queued message to the running turn now. Other messages keep their order."
+    } else {
+        "Queued messages use the model and permissions selected when they run. Editing a message saves any current draft below."
+    };
+    let mut body = col()
+        .w_full()
+        .gap(10.)
+        .child(
+            line()
+                .justify_between()
+                .child(title(
+                    k,
+                    if paused {
+                        "Queue paused"
+                    } else {
+                        "Send in order"
+                    },
+                ))
+                .child(toggle),
+        )
+        .child(note(k, help));
+    if let Some(pending) = &c.record.steering {
+        body = body.child(note(k, format!("Steering… {}", pending.text)).key("steering-pending"));
+    } else if let Some(error) = &c.error {
+        body = body.child(note(k, error).color(k.c.warning.fg));
+    }
+    if c.record.queue.is_empty() && c.record.steering.is_none() {
         body = body.child(note(k, "Send during a running turn to queue a follow-up."));
     }
     for stash in [false, true] {
@@ -782,23 +819,37 @@ fn queue(s: &App, k: &'static Kit, key: &SessionKey) -> El {
         for (i, draft) in items.iter().enumerate() {
             let edit = key.clone();
             let remove = key.clone();
+            let mut item = line().key(format!("{stash}/{i}")).child(
+                text(format!("{}  {}", i + 1, draft.display().replace('\n', " ")))
+                    .font(k.ty.ui_medium)
+                    .color(k.c.text_base)
+                    .grow(1.)
+                    .min_w(0.)
+                    .wrap_anywhere(),
+            );
+            if !stash && can_steer {
+                let key = key.clone();
+                let generation = c.generation;
+                let message = draft.text.clone();
+                let issue = c.steering_issue(draft);
+                item = item.child(
+                    Button::new("Steer")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(rune_kit::ControlSize::Small)
+                        .disabled(issue.is_some())
+                        .help(issue.unwrap_or("Send this message to the running turn now"))
+                        .on_press(move |s: &mut App| s.steer_queued(&key, generation, i, &message))
+                        .build(k)
+                        .key(format!("steer-queued/{i}")),
+                );
+            }
             body = body.child(
-                line()
-                    .key(format!("{stash}/{i}"))
-                    .child(
-                        title(
-                            k,
-                            format!("{}  {}", i + 1, draft.display().replace('\n', " ")),
-                        )
-                        .grow(1.)
-                        .min_w(0.),
-                    )
-                    .child(action(k, "Edit", move |s| {
-                        s.restore_message(&edit, i, stash, false)
-                    }))
-                    .child(action(k, "Remove", move |s| {
-                        s.restore_message(&remove, i, stash, true)
-                    })),
+                item.child(action(k, "Edit", move |s| {
+                    s.restore_message(&edit, i, stash, false)
+                }))
+                .child(action(k, "Remove", move |s| {
+                    s.restore_message(&remove, i, stash, true)
+                })),
             );
         }
     }

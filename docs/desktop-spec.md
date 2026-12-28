@@ -213,8 +213,15 @@ and workspace storage. The selected profile cannot change during a turn.
 Default Claude Code authentication preserves an unset `CLAUDE_CONFIG_DIR`.
 
 The composer accepts file references, pasted images, @ mentions, $ skills
-and slash commands. During a turn Return queues the next message and
-⌘Return steers the active CLI. ⌘S stashes a draft.
+and slash commands. During a turn Return queues the next message. ⌃Return
+and ⌘Return steer the running Codex or Claude Code turn with text. The
+shortcut is configurable. An unavailable steer leaves the draft intact.
+**Queue → Steer** sends a text follow-up to the active turn without touching
+the draft, the other messages or the queue’s pause state. Only one steering
+instruction can await confirmation at a time across Mac and mobile. A failed
+or unconfirmed instruction returns to its queue position for review and
+pauses delivery. Files, skills and fresh context need a separate turn.
+⌘S stashes a draft.
 ⌃S saves the current draft with attachments and selection in a visible buffer.
 The next successful intervening prompt restores it if the field is empty.
 Returning to the composer reveals the caret. Approval cards sit above the

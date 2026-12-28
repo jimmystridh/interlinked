@@ -3,10 +3,11 @@ use rune::{TextEdit, Tx};
 use std::path::{Path, PathBuf};
 
 use crate::catalog::SessionKey;
+use crate::conversation::Composer;
 use crate::models::Tab;
 use crate::state::App;
 use crate::workers::Message;
-use crate::workspace::{Kind, Panel};
+use crate::workspace::{Draft, Kind, Panel};
 
 const COMMANDS: &[(&str, &str)] = &[
     ("new", "New session"),
@@ -133,6 +134,57 @@ fn skills(
         }
     }
     result
+}
+
+impl Composer {
+    pub fn steering_issue(&self, draft: &Draft) -> Option<&'static str> {
+        if self.cancel.as_ref().is_none_or(|stop| *stop.borrow()) {
+            Some("No active turn to steer")
+        } else if self.steer.as_ref().is_none_or(|s| s.is_closed()) {
+            Some("This turn doesn’t support steering")
+        } else if self.record.steering.is_some() {
+            Some("Waiting for the previous instruction")
+        } else if !self.approvals.is_empty() {
+            Some("Respond to the pending request before steering")
+        } else if !draft.files.is_empty()
+            || !draft.skills.is_empty()
+            || draft
+                .phone
+                .as_ref()
+                .is_some_and(|p| !p.attachments.is_empty())
+        {
+            Some("Files and skills need a separate turn")
+        } else if draft.phone.as_ref().is_some_and(|p| p.fresh_context) {
+            Some("A fresh context needs a separate turn")
+        } else if draft.text.trim().is_empty() {
+            Some("Enter an instruction to steer the turn")
+        } else {
+            None
+        }
+    }
+
+    pub fn send_steer(&self, draft: &Draft) -> Result<(), &'static str> {
+        if let Some(reason) = self.steering_issue(draft) {
+            return Err(reason);
+        }
+        self.steer
+            .as_ref()
+            .ok_or("Cannot steer this turn")?
+            .send(draft.text.clone())
+            .map_err(|_| "The turn ended before the instruction was sent")
+    }
+
+    pub fn promote_queued(&mut self, index: usize) -> Result<(), &'static str> {
+        let draft = self
+            .record
+            .queue
+            .get(index)
+            .ok_or("Queued message changed")?;
+        self.send_steer(draft)?;
+        self.record.steering = self.record.queue.remove(index);
+        self.record.steering_index = Some(index);
+        Ok(())
+    }
 }
 
 impl App {
@@ -432,21 +484,30 @@ impl App {
         let Some(c) = self.composers.get_mut(key) else {
             return;
         };
-        let draft = &c.record.draft;
-        if draft.text.trim().is_empty() || c.record.steering.is_some() {
+        if let Err(reason) = c.send_steer(&c.record.draft) {
+            self.toast(reason, None, false);
             return;
         }
-        if !draft.files.is_empty() || !draft.skills.is_empty() {
-            self.toast("Queue attachments for the next turn", None, true);
+        c.record.steering = Some(std::mem::take(&mut c.record.draft));
+        c.reset_edit();
+        self.save_draft(key);
+    }
+
+    pub fn steer_queued(&mut self, key: &SessionKey, generation: u64, index: usize, text: &str) {
+        let Some(c) = self.composers.get_mut(key) else {
+            return;
+        };
+        if c.generation != generation || c.record.queue.get(index).is_none_or(|d| d.text != text) {
+            self.toast(
+                "The turn or queue changed. Choose the message again.",
+                None,
+                false,
+            );
             return;
         }
-        if c.steer
-            .as_ref()
-            .is_some_and(|sender| sender.send(draft.text.clone()).is_ok())
-        {
-            c.record.steering = Some(std::mem::take(&mut c.record.draft));
-            c.reset_edit();
-            self.save_draft(key);
+        match c.promote_queued(index) {
+            Ok(()) => self.save_draft(key),
+            Err(reason) => self.toast(reason, None, false),
         }
     }
 

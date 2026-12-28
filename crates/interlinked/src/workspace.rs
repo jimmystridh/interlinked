@@ -97,8 +97,21 @@ pub struct Record {
     pub job: Option<uuid::Uuid>,
     pub job_goal: bool,
     pub steering: Option<Draft>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steering_index: Option<usize>,
 }
 impl Record {
+    pub fn finish_steering(&mut self, accepted: bool) -> bool {
+        let Some(draft) = self.steering.take() else {
+            return false;
+        };
+        let index = self.steering_index.take().unwrap_or_default();
+        if !accepted {
+            self.queue.insert(index.min(self.queue.len()), draft);
+        }
+        true
+    }
+
     pub(crate) fn entry(&self) -> Option<Entry> {
         let start = self.start.as_ref()?;
         let title = self
@@ -838,11 +851,7 @@ impl Composer {
         if let Some(goal) = &mut record.goal {
             goal.finish("", true);
         }
-        let mut recovered = false;
-        if let Some(msg) = record.steering.take() {
-            record.queue.push_front(msg);
-            recovered = true;
-        }
+        let mut recovered = record.finish_steering(false);
         if let Some(msg) = record.active.take() {
             record.queue.push_front(msg);
             recovered = true;
@@ -1089,6 +1098,84 @@ mod tests {
         s.send_prompt(&id);
         s.stop_group(&parent);
         assert!(*s.composers[&id].cancel.as_ref().unwrap().borrow());
+    }
+
+    #[test]
+    fn rejected_or_interrupted_steering_restores_the_original_queue_slot_once() {
+        let mut s = app();
+        let key = s.selected.clone().unwrap();
+        let (sender, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let c = s.composers.get_mut(&key).unwrap();
+        c.steer = Some(sender);
+        c.cancel = Some(tokio::sync::watch::channel(false).0);
+        c.generation = 4;
+        for text in ["first", "focus", "last"] {
+            c.record.queue.push_back(Draft {
+                text: text.into(),
+                ..Default::default()
+            });
+        }
+        let check_restored = |c: &Composer| {
+            assert!(c.paused && c.record.steering.is_none() && c.record.steering_index.is_none());
+            assert_eq!(
+                c.record
+                    .queue
+                    .iter()
+                    .map(|d| d.text.as_str())
+                    .collect::<Vec<_>>(),
+                ["first", "focus", "last"]
+            );
+        };
+        s.steer_queued(&key, 3, 1, "focus");
+        s.steer_queued(&key, 4, 1, "last");
+        assert!(rx.try_recv().is_err());
+        s.steer_queued(&key, 4, 1, "focus");
+        assert_eq!(rx.try_recv().unwrap(), "focus");
+        let saved = serde_json::to_value(&s.work.records[&key.row_key()]).unwrap();
+        check_restored(&Composer::restore(
+            serde_json::from_value(saved).unwrap(),
+            None,
+        ));
+        s.turn_update(key.clone(), 4, Update::Steered(Err("rejected".into())));
+        check_restored(&s.composers[&key]);
+        s.steer_queued(&key, 4, 1, "focus");
+        assert_eq!(rx.try_recv().unwrap(), "focus");
+        s.turn_update(key.clone(), 4, Update::Finished(Ok(())));
+        assert!(!s.turn_update(key.clone(), 4, Update::Steered(Ok(()))));
+        check_restored(&s.composers[&key]);
+    }
+
+    #[test]
+    fn steering_keeps_attachments_skills_and_stopped_turns_in_the_queue() {
+        let mut c = Composer::default();
+        let (sender, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        c.steer = Some(sender);
+        c.cancel = Some(tokio::sync::watch::channel(false).0);
+        for draft in [
+            Draft {
+                text: "inspect".into(),
+                files: vec!["project.txt".into()],
+                ..Default::default()
+            },
+            Draft {
+                text: "review".into(),
+                skills: vec![("test".into(), "SKILL.md".into())],
+                ..Default::default()
+            },
+            Draft {
+                text: "later".into(),
+                ..Default::default()
+            },
+        ] {
+            c.record.queue.push_back(draft);
+        }
+        assert!(c.promote_queued(0).is_err());
+        assert!(c.promote_queued(1).is_err());
+        c.stop();
+        assert!(c.promote_queued(2).is_err());
+        assert!(rx.try_recv().is_err());
+        assert!(c.record.steering.is_none());
+        assert_eq!(c.record.queue.len(), 3);
     }
 
     #[test]

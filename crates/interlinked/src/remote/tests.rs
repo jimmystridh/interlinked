@@ -551,6 +551,42 @@ fn t3_client_interop() {
 }
 
 #[test]
+fn phone_and_desktop_share_pending_steering_and_validate_the_target_turn() {
+    let mut app = fixture();
+    let key = app.selected.clone().unwrap();
+    let (sender, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let c = app.composers.get_mut(&key).unwrap();
+    c.cancel = Some(tokio::sync::watch::channel(false).0);
+    c.steer = Some(sender);
+    c.generation = 7;
+    app.insert_text(&key, "writing on Mac");
+    bridge::send(
+        &mut app,
+        &key,
+        &json!({"messageId":"m","text":"focus","dispatchMode":{"type":"queue_after_active"}}),
+    )
+    .unwrap();
+    let row = bridge::row(&app, app.selected_entry().unwrap());
+    let mut cmd = json!({"targetRunId":"previous", "queuedRunId":bridge::queued_id(&app.composers[&key].record.queue[0],0)});
+    let kind = "queued-message.promote-to-steer";
+    assert!(bridge::queue_command(&mut app, &key, kind, &cmd).is_err());
+    cmd["targetRunId"] = json!(row.run);
+    bridge::queue_command(&mut app, &key, kind, &cmd).unwrap();
+    assert_eq!(rx.try_recv().unwrap(), "focus");
+    app.steer(&key);
+    assert!(rx.try_recv().is_err());
+    assert_eq!(app.composers[&key].draft.text, "writing on Mac");
+    app.turn_update(
+        key.clone(),
+        7,
+        crate::runner::Update::Steered(Err("rejected".into())),
+    );
+    let c = &app.composers[&key];
+    assert!(c.paused);
+    assert_eq!(bridge::queued_id(&c.record.queue[0], 0), cmd["queuedRunId"]);
+}
+
+#[test]
 fn a_phone_send_reports_the_busy_harness_and_preserves_the_local_draft() {
     let mut app = fixture();
     let key = app.selected.clone().unwrap();

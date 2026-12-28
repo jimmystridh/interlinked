@@ -930,22 +930,11 @@ pub(super) fn queue_command(
                 "This turn has finished"
             );
             let index = find(&cmd["queuedRunId"])?;
-            let d = &c.record.queue[index];
-            ensure!(
-                c.record.steering.is_none()
-                    && d.files.is_empty()
-                    && d.skills.is_empty()
-                    && !d.phone.as_ref().is_some_and(|p| p.fresh_context),
-                "Only text can steer a running turn"
-            );
-            ensure!(
-                c.steer
-                    .as_ref()
-                    .is_some_and(|s| s.send(d.text.clone()).is_ok()),
-                "Cannot steer this turn"
-            );
-            let c = app.composers.get_mut(key).unwrap();
-            c.record.steering = c.record.queue.remove(index);
+            app.composers
+                .get_mut(key)
+                .unwrap()
+                .promote_queued(index)
+                .map_err(anyhow::Error::msg)?;
         }
         _ => bail!("Unknown queue command"),
     }
@@ -1090,16 +1079,7 @@ pub(super) fn send(app: &mut App, key: &SessionKey, message: &Value) -> Result<(
             .composers
             .get_mut(key)
             .context("Session cannot continue")?;
-        ensure!(
-            draft.files.is_empty() && c.record.steering.is_none(),
-            "Only one text message can steer a turn"
-        );
-        ensure!(
-            c.steer
-                .as_ref()
-                .is_some_and(|s| s.send(draft.text.clone()).is_ok()),
-            "Cannot steer this turn"
-        );
+        c.send_steer(&draft).map_err(anyhow::Error::msg)?;
         c.record.steering = Some(draft);
         app.save_draft(key);
         return Ok(());

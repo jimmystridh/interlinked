@@ -6,6 +6,7 @@ use rune_kit::{
 
 use crate::catalog::SessionKey;
 use crate::runner::{Approval, Prompt, Reply};
+use crate::shortcuts::Command;
 use crate::state::{App, OpenSession};
 
 use super::{
@@ -300,6 +301,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         let edit = key.clone();
         let send = key.clone();
         let escape = key.clone();
+        let steer = key.clone();
         body = body.child(
             TextArea::new(&c.draft)
                 .label("Message")
@@ -329,11 +331,22 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                         s.send_prompt(&send);
                     }
                 })
-                .on_key(move |s: &mut App, event, _| {
-                    if event.key == Key::Enter && event.mods.cmd {
-                        s.steer(&escape);
-                        return true;
+                .on_key_preview(move |s: &mut App, event, tx| {
+                    if !(event.mods.ctrl || event.mods.cmd) {
+                        return false;
                     }
+                    match s.shortcuts.command_for(event) {
+                        Some(Command::Steer) => s.steer(&steer),
+                        other if event.key == Key::Enter => {
+                            if let Some(command) = other {
+                                crate::shortcuts::run(s, command, tx);
+                            }
+                        }
+                        _ => return false,
+                    }
+                    true
+                })
+                .on_key(move |s: &mut App, event, _| {
                     if let Some(c) = s
                         .composers
                         .get_mut(&escape)
@@ -378,14 +391,19 @@ pub fn view(s: &App, k: &'static Kit) -> El {
     if c.running() {
         let steer = key.clone();
         if c.steer.is_some() && c.approvals.is_empty() {
+            let issue = c.steering_issue(&c.record.draft);
             actions = actions.child(
                 Button::new("Steer")
                     .variant(ButtonVariant::Ghost)
-                    .disabled(empty || c.record.steering.is_some())
+                    .disabled(empty || issue.is_some())
                     .on_press(move |s: &mut App| s.steer(&steer))
                     .build(k)
                     .key("steer-turn")
-                    .help("Send to the running turn · ⌘↩"),
+                    .help(crate::shortcuts::with_hint(
+                        s,
+                        issue.unwrap_or("Send to the running turn"),
+                        Command::Steer,
+                    )),
             );
         }
         actions = actions.child(

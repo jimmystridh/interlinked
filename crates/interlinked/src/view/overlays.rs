@@ -444,6 +444,7 @@ fn shortcuts_dialog(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
     KitDialog::new("shortcuts", "Keyboard shortcuts")
         .width(580.0)
         .fit()
+        .body_scrollable(true)
         .open(true)
         .description("Click an action and press a shortcut. Delete clears it. Esc cancels. Single letters work outside text fields.")
         .on_close(|s:&mut App|{s.shortcuts.recording=None;s.shortcuts.error=None;s.dialog=None;})

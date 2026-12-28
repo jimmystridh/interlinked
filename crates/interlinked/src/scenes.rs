@@ -354,11 +354,33 @@ pub const SCENES: &[Scene] = &[
     }),
     ("queue", |s| {
         open(s, "Fix flaky webhook");
-        let c = s.composers.get_mut(s.selected.as_ref().unwrap()).unwrap();
-        c.record.queue.push_back(crate::workspace::Draft {
-            text: "Check the idempotency key before retrying.".into(),
-            ..Default::default()
+        let key = s.selected.clone().unwrap();
+        let c = s.composers.get_mut(&key).unwrap();
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        c.cancel = Some(tokio::sync::watch::channel(false).0);
+        c.steer = Some(sender);
+        let generation = c.generation;
+        let outbox = s.workers.outbox();
+        std::thread::spawn(move || {
+            while receiver.blocking_recv().is_some() {
+                if !outbox.send(crate::workers::Message::Turn {
+                    key: key.clone(),
+                    generation,
+                    update: crate::runner::Update::Steered(Ok(())),
+                }) {
+                    break;
+                }
+            }
         });
+        for message in [
+            "Check the idempotency key before retrying.",
+            "Focus on the failing signature test first.",
+        ] {
+            c.record.queue.push_back(crate::workspace::Draft {
+                text: message.into(),
+                ..Default::default()
+            });
+        }
         c.record.stashes.push(crate::workspace::Draft {
             text: "Document how to replay a webhook locally.".into(),
             ..Default::default()
