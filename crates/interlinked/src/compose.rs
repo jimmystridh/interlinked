@@ -140,7 +140,7 @@ impl Composer {
     pub fn steering_issue(&self, draft: &Draft) -> Option<&'static str> {
         if self.cancel.as_ref().is_none_or(|stop| *stop.borrow()) {
             Some("No active turn to steer")
-        } else if self.steer.as_ref().is_none_or(|s| s.is_closed()) {
+        } else if self.turn_commands.as_ref().is_none_or(|s| s.is_closed()) {
             Some("This turn doesn’t support steering")
         } else if self.record.steering.is_some() {
             Some("Waiting for the previous instruction")
@@ -167,10 +167,10 @@ impl Composer {
         if let Some(reason) = self.steering_issue(draft) {
             return Err(reason);
         }
-        self.steer
+        self.turn_commands
             .as_ref()
             .ok_or("Cannot steer this turn")?
-            .send(draft.text.clone())
+            .send(crate::runner::TurnCommand::Steer(draft.text.clone()))
             .map_err(|_| "The turn ended before the instruction was sent")
     }
 

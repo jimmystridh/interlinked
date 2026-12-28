@@ -557,7 +557,7 @@ fn phone_and_desktop_share_pending_steering_and_validate_the_target_turn() {
     let (sender, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let c = app.composers.get_mut(&key).unwrap();
     c.cancel = Some(tokio::sync::watch::channel(false).0);
-    c.steer = Some(sender);
+    c.turn_commands = Some(sender);
     c.generation = 7;
     app.insert_text(&key, "writing on Mac");
     bridge::send(
@@ -572,7 +572,10 @@ fn phone_and_desktop_share_pending_steering_and_validate_the_target_turn() {
     assert!(bridge::queue_command(&mut app, &key, kind, &cmd).is_err());
     cmd["targetRunId"] = json!(row.run);
     bridge::queue_command(&mut app, &key, kind, &cmd).unwrap();
-    assert_eq!(rx.try_recv().unwrap(), "focus");
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        crate::runner::TurnCommand::Steer("focus".into())
+    );
     app.steer(&key);
     assert!(rx.try_recv().is_err());
     assert_eq!(app.composers[&key].draft.text, "writing on Mac");

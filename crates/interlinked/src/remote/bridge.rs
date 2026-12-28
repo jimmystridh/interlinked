@@ -206,7 +206,9 @@ pub(super) fn row(app: &App, entry: &Entry) -> Row {
         id,
         entry: entry.clone(),
         choice,
-        mode: record.map(|r| r.mode).unwrap_or_default(),
+        mode: record
+            .map(|r| r.turn_mode.unwrap_or(r.mode))
+            .unwrap_or_default(),
         running: app.running(&key),
         external: app.owner(&key).map(|(_, owner)| owner.activity),
         run: app.running(&key).then(|| run_id(app, &key)),

@@ -694,8 +694,23 @@ fn permissions(s: &App, k: &'static Kit, key: Option<&SessionKey>, confirm: bool
     } else {
         body = body.child(note(k, "Applies to new sessions started from this Mac in this profile, including on connected computers. Existing and related sessions keep their own permissions."));
     }
-    if c.is_some_and(|c| c.running()) {
-        body = body.child(note(k, "Changes apply to the next turn."));
+    if let Some(c) = c.filter(|c| c.running()) {
+        let current = c.current_mode().label();
+        let help = if c.changing_permissions() {
+            format!("Using {current} while Claude Code confirms the change…")
+        } else if c.live_permissions() && c.current_mode() != selected {
+            format!(
+                "Using {current} now. The next turn will request {}.",
+                selected.label()
+            )
+        } else if c.live_permissions() && !c.approvals.is_empty() {
+            "Changes apply to new requests. Answer the pending request separately.".into()
+        } else if c.live_permissions() {
+            "Changes apply to this turn and future turns.".into()
+        } else {
+            format!("Using {current} now. Changes apply to the next turn.")
+        };
+        body = body.child(note(k, help));
     }
     if c.and_then(|c| c.record.relation.as_ref())
         .is_some_and(|r| r.kind == Kind::Delegate)
@@ -723,16 +738,22 @@ fn permissions(s: &App, k: &'static Kit, key: Option<&SessionKey>, confirm: bool
                 s.set_default_permissions(mode);
                 return;
             };
-            if let Some(c) = s.composers.get_mut(key).filter(|c| c.record.allows(mode)) {
-                c.record.mode = mode;
-            }
-            s.save_draft(key);
-            s.panel = None;
+            s.set_session_permissions(key, mode);
         };
         let mut r = card(k).key(mode.label());
         let mut name = line().justify_between().child(title(k, mode.label()));
-        name = if selected == mode {
+        name = if let Some(c) = c.filter(|c| c.changing_permissions()) {
+            if selected == mode {
+                name.child(note(k, "Requesting…"))
+            } else if c.current_mode() == mode {
+                name.child(note(k, "Active"))
+            } else {
+                name
+            }
+        } else if selected == mode && c.is_none_or(|c| c.current_mode() == mode) {
             name.child(note(k, "Selected"))
+        } else if selected == mode && c.is_some_and(|c| !c.live_permissions()) {
+            name.child(note(k, "Next turn"))
         } else if confirm && mode == Mode::Full {
             name.child(submit(
                 k,
@@ -744,7 +765,10 @@ fn permissions(s: &App, k: &'static Kit, key: Option<&SessionKey>, confirm: bool
                 select,
             ))
         } else {
-            name.child(action(k, "Select", select))
+            name.child(
+                action(k, if selected == mode { "Retry" } else { "Select" }, select)
+                    .key(format!("select-{}", mode.label())),
+            )
         };
         r = r.child(name).child(note(k, mode.description()));
         body = body.child(r);
@@ -756,7 +780,7 @@ fn queue(s: &App, k: &'static Kit, key: &SessionKey) -> El {
     let c = &s.composers[key];
     let paused = c.paused;
     let id = key.clone();
-    let can_steer = c.running() && c.steer.is_some();
+    let can_steer = c.running() && c.turn_commands.is_some();
     let toggle = action(
         k,
         if paused {

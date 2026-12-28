@@ -74,7 +74,7 @@ async fn transfer(
     mut cmd: Command,
     request: Request,
     turn: Option<(Option<&Route>, &Channel)>,
-    steering: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+    commands: &mut tokio::sync::mpsc::UnboundedReceiver<crate::runner::TurnCommand>,
 ) -> Result<Option<Event>> {
     let durable = matches!(request, Request::Start { .. } | Request::Follow { .. });
     let following = matches!(request, Request::Follow { .. });
@@ -127,7 +127,7 @@ async fn transfer(
         _ = &mut stop, if !following => bail!("Stopped before sending the prompt"),
         sent = input.write_all(&request) => sent?,
     }
-    let mut steer_open = durable;
+    let mut commands_open = durable;
     let mut pending = HashMap::new();
     let mut answers = JoinSet::new();
     let mut result = None;
@@ -151,8 +151,12 @@ async fn transfer(
                     answers.abort_all();
                     input.write_all(&protocol::encode(&Control::Stop)?).await?;
                 }
-                text=steering.recv(),if steer_open && !stopping=>{
-                    if let Some(text)=text {input.write_all(&protocol::encode(&Control::Steer(text))?).await?;}else{steer_open=false;}
+                command = commands.recv(), if commands_open && !stopping => {
+                    if let Some(command) = command {
+                        input.write_all(&protocol::encode(&Control::Turn(command))?).await?;
+                    } else {
+                        commands_open = false;
+                    }
                 }
                 ready=answers.join_next(),if !answers.is_empty()=>{
                     if let Some(Ok((id,reply)))=ready{
@@ -195,6 +199,7 @@ async fn transfer(
                     Event::Replay => ui.send(Update::Replaying),
                     Event::Heartbeat => {}
                     Event::Usage(u) => ui.send(Update::Usage(u)),
+                    Event::Permissions(report) => ui.send(Update::Permissions(report)),
                     Event::Steered(result) => ui.send(Update::Steered(result)),
                     Event::Compacted => ui.send(Update::Compacted),
                     Event::Bound(id) => {
@@ -271,7 +276,7 @@ pub fn monitor(
     id: uuid::Uuid,
     initial: Option<Request>,
     ui: &Channel,
-    mut steering: tokio::sync::mpsc::UnboundedReceiver<String>,
+    mut commands: tokio::sync::mpsc::UnboundedReceiver<crate::runner::TurnCommand>,
 ) -> Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -288,9 +293,12 @@ pub fn monitor(
                     cmd.arg("--follow-turn");
                     cmd
                 };
-                let request = initial.take().unwrap_or(Request::Follow { id });
+                let request = initial.take().unwrap_or(Request::Follow {
+                    id,
+                    live_permissions: true,
+                });
                 let connected = tokio::time::Instant::now();
-                match transfer(cmd, request, Some((route, ui)), &mut steering).await {
+                match transfer(cmd, request, Some((route, ui)), &mut commands).await {
                     Ok(Some(Event::Done(outcome))) => return outcome.map_err(anyhow::Error::msg),
                     Ok(_) => bail!("Incomplete turn response"),
                     Err(error) if cancelling => {

@@ -43,6 +43,7 @@ fn start(
         .env("CLAUDE_CONFIG_DIR", root.join(".claude"))
         .env("CODEX_HOME", root.join(".codex"))
         .env("CODEX_BINARY", root.join("fixture"))
+        .env("CLAUDE_BINARY", root.join("fixture"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -381,6 +382,103 @@ fn an_open_codex_rollout_is_readable_but_refuses_a_second_writer_even_without_sq
 
 #[cfg(unix)]
 #[test]
+fn live_claude_permissions_reach_the_worker_and_replay_without_answering_a_prompt() {
+    use interlinked_host::protocol::Job;
+    use interlinked_host::runner::TurnCommand;
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("fixture"), include_str!("fixtures/claude.sh")).unwrap();
+    fs::set_permissions(root.join("fixture"), fs::Permissions::from_mode(0o700)).unwrap();
+    let id = uuid::Uuid::new_v4();
+    let request = Request::Start {
+        id,
+        live_permissions: true,
+        job: Box::new(Job {
+            browser: None,
+            target: Target::New {
+                cwd: root.display().to_string(),
+            },
+            choice: Choice::default_for(Harness::Claude),
+            mode: Mode::ReadOnly,
+            text: "plan".into(),
+            files: vec![],
+            usage: None,
+            compact: false,
+        }),
+    };
+    let (mut child, mut output, mut input) = start(root, request);
+    let change = uuid::Uuid::new_v4();
+    let mut approval = None;
+    let mut confirmed = false;
+    loop {
+        match protocol::read(&mut output).unwrap() {
+            Event::Approval { id, .. } => {
+                approval = Some(id);
+                protocol::write(
+                    &mut input,
+                    &Control::Turn(TurnCommand::SetPermissions {
+                        id: change,
+                        mode: Mode::Auto,
+                    }),
+                )
+                .unwrap();
+            }
+            Event::Permissions(report) if report.request == Some(change) => {
+                assert_eq!(report.active, Mode::Auto);
+                assert!(report.error.is_none());
+                confirmed = true;
+                protocol::write(
+                    &mut input,
+                    &Control::Answer {
+                        id: approval.unwrap(),
+                        reply: Reply::Decline,
+                    },
+                )
+                .unwrap();
+            }
+            Event::Withdraw(_) => assert!(confirmed),
+            Event::Heartbeat => panic!("worker did not confirm the permission change"),
+            Event::Done(outcome) => {
+                outcome.unwrap();
+                break;
+            }
+            _ => {}
+        }
+    }
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    assert!(confirmed);
+    let replay = invoke(
+        root,
+        Request::Follow {
+            id,
+            live_permissions: true,
+        },
+    );
+    assert!(replay
+        .iter()
+        .any(|e| matches!(e, Event::Permissions(p) if p.active == Mode::Auto)));
+    let legacy = invoke(
+        root,
+        Request::Follow {
+            id,
+            live_permissions: false,
+        },
+    );
+    assert!(!legacy.iter().any(|e| matches!(e, Event::Permissions(_))));
+    let calls = fs::read_to_string(root.join("requests")).unwrap();
+    assert_eq!(calls.matches("\"type\":\"user\"").count(), 1);
+    assert_eq!(
+        calls.matches("\"subtype\":\"set_permission_mode\"").count(),
+        1
+    );
+    assert!(calls.contains("\"mode\":\"auto\""));
+    assert!(calls.contains("\"behavior\":\"deny\""));
+}
+
+#[cfg(unix)]
+#[test]
 fn reconnecting_after_approval_never_restarts_the_turn() {
     use interlinked_host::protocol::{Attachment, Job};
     use std::os::unix::fs::PermissionsExt;
@@ -392,6 +490,7 @@ fn reconnecting_after_approval_never_restarts_the_turn() {
     let id = uuid::Uuid::new_v4();
     let request = || Request::Start {
         id,
+        live_permissions: true,
         job: Box::new(Job {
             browser: None,
             target: Target::Resume {
@@ -420,7 +519,13 @@ fn reconnecting_after_approval_never_restarts_the_turn() {
     observer.kill().unwrap();
     observer.wait().unwrap();
     drop((input, output));
-    let events = invoke(root, Request::Follow { id });
+    let events = invoke(
+        root,
+        Request::Follow {
+            id,
+            live_permissions: true,
+        },
+    );
     assert!(
         matches!(events.last(), Some(Event::Done(Ok(())))),
         "{events:?}"
@@ -432,7 +537,13 @@ fn reconnecting_after_approval_never_restarts_the_turn() {
             .count(),
         2
     );
-    let replay = invoke(root, Request::Follow { id });
+    let replay = invoke(
+        root,
+        Request::Follow {
+            id,
+            live_permissions: true,
+        },
+    );
     assert!(!replay.iter().any(|e| matches!(e, Event::Approval { .. })));
     assert!(
         matches!(&invoke(root,request())[..],[Event::Done(Err(e))] if e.contains("already submitted"))

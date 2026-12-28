@@ -125,6 +125,7 @@ fn convert(update: Update, pending: &Pending) -> Option<Event> {
         Update::Text(text) => Event::Text(text),
         Update::Usage(usage) => Event::Usage(usage),
         Update::Compacted => Event::Compacted,
+        Update::Permissions(report) => Event::Permissions(report),
         Update::Steered(result) => Event::Steered(result),
         Update::FileChange {
             item_id,
@@ -153,14 +154,18 @@ fn convert(update: Update, pending: &Pending) -> Option<Event> {
 pub fn worker(
     data: &Path,
     id: Uuid,
-    run: impl FnOnce(Channel, tokio::sync::mpsc::UnboundedReceiver<String>, &Path) -> Result<()>,
+    run: impl FnOnce(
+        Channel,
+        tokio::sync::mpsc::UnboundedReceiver<crate::runner::TurnCommand>,
+        &Path,
+    ) -> Result<()>,
 ) -> Result<()> {
     let dir = directory(data, id);
     let guard = File::create_new(dir.join("worker"))?;
     guard.try_lock()?;
     let journal = Arc::new(Mutex::new(File::create_new(dir.join("events"))?));
     let pending = Pending::default();
-    let (steer, steering) = tokio::sync::mpsc::unbounded_channel();
+    let (send_command, commands) = tokio::sync::mpsc::unbounded_channel();
     let (channel, stop) = Channel::new({
         let pending = pending.clone();
         let log = journal.clone();
@@ -203,15 +208,15 @@ pub fn worker(
                         pending.lock().unwrap().clear();
                         let _ = stop.send(true);
                     }
-                    Some(Control::Steer(text)) => {
-                        let _ = steer.send(text);
+                    Some(Control::Turn(command)) => {
+                        let _ = send_command.send(command);
                     }
                     None => {}
                 }
             }
         }
     });
-    let result = run(channel, steering, &dir);
+    let result = run(channel, commands, &dir);
     drop(end);
     let _ = receiver.join();
     protocol::write(
@@ -232,6 +237,7 @@ pub fn worker(
 }
 
 pub fn follow(
+    live_permissions: bool,
     data: &Path,
     id: Uuid,
     mut input: impl BufRead + Send + 'static,
@@ -281,6 +287,7 @@ pub fn follow(
             let event: Event = serde_json::from_slice(&partial)?;
             partial.clear();
             match event {
+                Event::Permissions(_) if !live_permissions => continue,
                 Event::Done(outcome) => return outcome.map_err(anyhow::Error::msg),
                 Event::Approval { id, .. } if dir.join(format!("closed-{id}")).exists() => continue,
                 _ => send(event)?,

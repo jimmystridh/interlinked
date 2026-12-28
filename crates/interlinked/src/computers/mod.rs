@@ -319,6 +319,7 @@ impl Route {
             let files = pack(&spec.draft.files)?;
             let request = Request::Start {
                 id,
+                live_permissions: true,
                 job: Box::new(interlinked_host::protocol::Job {
                     browser: spec.browser,
                     target,
@@ -331,7 +332,7 @@ impl Route {
                 }),
             };
             interlinked_host::protocol::encode(&request)?;
-            ssh::monitor(Some(&self), id, Some(request), &channel, spec.steering)
+            ssh::monitor(Some(&self), id, Some(request), &channel, spec.commands)
         } else {
             ensure!(
                 !spec.compact

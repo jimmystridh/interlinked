@@ -252,8 +252,20 @@ warning icon. Remote Sessions replace the branching arrows with Computers.
 read-only sandbox or Plan mode. Accept edits handles ordinary file edits,
 Auto selects provider review, and Full access requires explicit confirmation.
 Full access accepts ordinary tool requests for that turn. Questions, MCP
-elicitation and Claude plan decisions still reach the user. Changes take
-effect on the next turn. Settings and the permissions panel both offer a
+elicitation and Claude plan decisions still reach the user.
+
+The Mac sends permission changes to a running Claude Code turn after the
+worker reports its active mode. This also works across a background handoff
+or SSH reconnect. The composer shows the active mode until Claude confirms
+the change. An outstanding approval still needs its own answer. A refusal
+shows the reason and keeps the selected mode for the next turn. If Claude
+cannot confirm the change in time, keep a requested read-only boundary or
+leave Full access when requested, the worker stops the turn. On resume,
+Interlinked checks Claude's initial mode against the saved selection.
+Codex, Antigravity, compaction and workers without live permission controls
+apply changes on the next turn.
+
+Settings and the permissions panel both offer a
 profile default for new Sessions started from this Mac, including over SSH.
 Choosing Full access as the default requires its own confirmation. Existing
 Sessions, related Sessions and phone permission controls keep their rules.

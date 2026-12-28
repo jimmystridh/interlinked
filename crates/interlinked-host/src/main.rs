@@ -248,7 +248,7 @@ fn prepare(
             )
         }
     };
-    let (_, steering) = tokio::sync::mpsc::unbounded_channel();
+    let (_, commands) = tokio::sync::mpsc::unbounded_channel();
     Ok(RunSpec {
         browser: None,
         linked,
@@ -263,7 +263,7 @@ fn prepare(
         mode,
         start,
         usage: None,
-        steering,
+        commands,
         compact: false,
     })
 }
@@ -337,11 +337,18 @@ fn serve() -> Result<()> {
         Request::Rewind(req) => send(Event::Rewind(interlinked_host::rewind::execute(
             &history, req,
         )?)),
-        Request::Start { id, job } => {
+        Request::Start {
+            id,
+            job,
+            live_permissions,
+        } => {
             jobs::launch(&roots.data_dir, id, &job)?;
-            jobs::follow(&roots.data_dir, id, input, send)
+            jobs::follow(live_permissions, &roots.data_dir, id, input, send)
         }
-        Request::Follow { id } => jobs::follow(&roots.data_dir, id, input, send),
+        Request::Follow {
+            id,
+            live_permissions,
+        } => jobs::follow(live_permissions, &roots.data_dir, id, input, send),
         Request::ArchiveGroup {
             key,
             cwd,
@@ -534,7 +541,7 @@ fn main() -> Result<()> {
     if command.as_deref() == Some("--turn-worker") {
         let id = args.next().context("Missing turn ID")?.parse()?;
         let roots = HistoryRoots::discover();
-        return jobs::worker(&roots.data_dir, id, |channel, steering, dir| {
+        return jobs::worker(&roots.data_dir, id, |channel, commands, dir| {
             #[cfg(not(windows))]
             let job: protocol::Job = protocol::read(&mut io::stdin().lock())?;
             #[cfg(windows)]
@@ -553,7 +560,7 @@ fn main() -> Result<()> {
             spec.compact = job.compact;
             spec.usage = job.usage;
             spec.browser = job.browser;
-            spec.steering = steering;
+            spec.commands = commands;
             spec.draft.files = unpack(dir, job.files)?;
             runner::run(&history, spec, channel)
         });

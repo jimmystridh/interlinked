@@ -88,6 +88,8 @@ pub struct Record {
     pub queue: VecDeque<Draft>,
     pub stashes: Vec<Draft>,
     pub mode: Mode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_mode: Option<Mode>,
     pub choice: Option<Choice>,
     pub relation: Option<Relation>,
     pub start: Option<Start>,
@@ -848,6 +850,7 @@ impl Composer {
                 ..Default::default()
             };
         }
+        record.turn_mode = None;
         if let Some(goal) = &mut record.goal {
             goal.finish("", true);
         }
@@ -1106,7 +1109,7 @@ mod tests {
         let key = s.selected.clone().unwrap();
         let (sender, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let c = s.composers.get_mut(&key).unwrap();
-        c.steer = Some(sender);
+        c.turn_commands = Some(sender);
         c.cancel = Some(tokio::sync::watch::channel(false).0);
         c.generation = 4;
         for text in ["first", "focus", "last"] {
@@ -1130,7 +1133,10 @@ mod tests {
         s.steer_queued(&key, 4, 1, "last");
         assert!(rx.try_recv().is_err());
         s.steer_queued(&key, 4, 1, "focus");
-        assert_eq!(rx.try_recv().unwrap(), "focus");
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            crate::runner::TurnCommand::Steer("focus".into())
+        );
         let saved = serde_json::to_value(&s.work.records[&key.row_key()]).unwrap();
         check_restored(&Composer::restore(
             serde_json::from_value(saved).unwrap(),
@@ -1139,7 +1145,10 @@ mod tests {
         s.turn_update(key.clone(), 4, Update::Steered(Err("rejected".into())));
         check_restored(&s.composers[&key]);
         s.steer_queued(&key, 4, 1, "focus");
-        assert_eq!(rx.try_recv().unwrap(), "focus");
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            crate::runner::TurnCommand::Steer("focus".into())
+        );
         s.turn_update(key.clone(), 4, Update::Finished(Ok(())));
         assert!(!s.turn_update(key.clone(), 4, Update::Steered(Ok(()))));
         check_restored(&s.composers[&key]);
@@ -1149,7 +1158,7 @@ mod tests {
     fn steering_keeps_attachments_skills_and_stopped_turns_in_the_queue() {
         let mut c = Composer::default();
         let (sender, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        c.steer = Some(sender);
+        c.turn_commands = Some(sender);
         c.cancel = Some(tokio::sync::watch::channel(false).0);
         for draft in [
             Draft {
@@ -1185,10 +1194,13 @@ mod tests {
         s.insert_text(&key, "work");
         s.send_prompt(&key);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        s.composers.get_mut(&key).unwrap().steer = Some(tx);
+        s.composers.get_mut(&key).unwrap().turn_commands = Some(tx);
         s.insert_text(&key, "instead");
         s.steer(&key);
-        assert_eq!(rx.try_recv().unwrap(), "instead");
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            crate::runner::TurnCommand::Steer("instead".into())
+        );
         s.turn_update(key.clone(), 1, Update::Finished(Ok(())));
         assert!(s.composers[&key].paused);
         assert_eq!(s.composers[&key].record.queue[0].text, "instead");

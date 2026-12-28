@@ -2,11 +2,12 @@
 set -eu
 printf '%s\n' "$@" > args
 printf '%s' "${CLAUDE_CONFIG_DIR-<unset>}" > home
+session=session-1
 while [ "$#" -gt 1 ]; do
-    if [ "$1" = "--mcp-config" ]; then
-        cp "$2" mcp.json
-        break
-    fi
+    case "$1" in
+        --mcp-config) cp "$2" mcp.json ;;
+        --session-id) session=$2 ;;
+    esac
     shift
 done
 while IFS= read -r line; do
@@ -14,10 +15,27 @@ while IFS= read -r line; do
     case "$line" in
       *'"type":"control_request"'*)
         id=$(printf '%s\n' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+        case "$line" in
+          *'"set_permission_mode"'*)
+            if [ -f refuse-mode ]; then
+                printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"Auto unavailable"}}\n' "$id"
+                continue
+            fi ;;
+        esac
         printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$id" ;;
       *'"type":"user"'*)
-        echo '{"type":"system","subtype":"init","session_id":"session-1"}'
-        echo '{"type":"stream_event","uuid":"event-1","session_id":"session-1","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}}'
+        if [ -f resumed-plan ]; then
+            printf '{"type":"system","subtype":"init","session_id":"%s","permissionMode":"plan"}\n' "$session"
+        else
+            printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
+        fi
+        printf '{"type":"stream_event","uuid":"event-1","session_id":"%s","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}}\n' "$session"
+        if [ -f after-mode ]; then
+            case "$line" in
+                *next-tool*) ;;
+                *) continue ;;
+            esac
+        fi
         if [ -f steer ]; then
             case "$line" in
                 *redirect*) echo '{"type":"result","subtype":"success","duration_ms":42,"duration_api_ms":40,"is_error":false,"num_turns":1,"session_id":"session-1","result":"Received","usage":{"input_tokens":100,"cache_read_input_tokens":510}}' ;;
@@ -26,6 +44,6 @@ while IFS= read -r line; do
         fi
         echo '{"type":"control_request","request_id":"check","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"example"}}}' ;;
       *'"type":"control_response"'*)
-        echo '{"type":"result","subtype":"success","duration_ms":42,"duration_api_ms":40,"is_error":false,"num_turns":1,"session_id":"session-1","result":"Hi there"}' ;;
+        printf '{"type":"result","subtype":"success","duration_ms":42,"duration_api_ms":40,"is_error":false,"num_turns":1,"session_id":"%s","result":"Hi there"}\n' "$session" ;;
     esac
 done

@@ -14,9 +14,10 @@ use std::time::Duration;
 
 use agent_history_lib::{AgentHistory, ConversationMeta, Harness, SessionOperation};
 use anyhow::{bail, ensure, Context, Result};
+use claude_agents_sdk::_internal::{Query, SubprocessTransport, Transport};
 use claude_agents_sdk::{
-    ClaudeAgentOptions, ClaudeClient, Message as ClaudeMessage, PermissionMode, PermissionResult,
-    SettingSource, SystemPromptConfig, SystemPromptPreset,
+    ClaudeAgentOptions, ClaudeClient, ControlRequestPayload, Message as ClaudeMessage,
+    PermissionResult, SettingSource, SystemPromptConfig, SystemPromptPreset,
 };
 use codex_sdk_rs::{
     ApprovalMode, AsyncCodex, CodexConfig, NotificationPayload, Sandbox, ThreadItem,
@@ -28,6 +29,7 @@ use tokio::time::timeout;
 use tokio_stream::StreamExt;
 
 pub enum Update {
+    Permissions(PermissionReport),
     Replaying,
     Bound(String),
     Steered(Result<(), String>),
@@ -43,6 +45,19 @@ pub enum Update {
     Approval(Approval),
     Withdraw(u64),
     Finished(Result<(), String>),
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum TurnCommand {
+    Steer(String),
+    SetPermissions { id: uuid::Uuid, mode: Mode },
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct PermissionReport {
+    pub active: Mode,
+    pub request: Option<uuid::Uuid>,
+    pub error: Option<String>,
 }
 
 #[derive(Clone)]
@@ -98,7 +113,7 @@ struct Request {
     transfer: bool,
     ledger: agent_history_lib::Settings,
     compact: bool,
-    steering: tokio::sync::mpsc::UnboundedReceiver<String>,
+    commands: tokio::sync::mpsc::UnboundedReceiver<TurnCommand>,
 }
 
 pub fn executable(harness: Harness) -> Result<(PathBuf, OsString)> {
@@ -134,7 +149,7 @@ pub struct RunSpec {
     pub mode: Mode,
     pub start: Option<crate::workspace::Start>,
     pub usage: Option<ContextUsage>,
-    pub steering: tokio::sync::mpsc::UnboundedReceiver<String>,
+    pub commands: tokio::sync::mpsc::UnboundedReceiver<TurnCommand>,
     pub compact: bool,
 }
 
@@ -150,7 +165,7 @@ pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()
         mode,
         start,
         usage,
-        steering,
+        commands,
         compact,
     } = spec;
     let harness = choice.id.harness;
@@ -292,7 +307,7 @@ pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()
         mode,
         transfer,
         compact,
-        steering,
+        commands,
         ledger: crate::handoff::ledger(history),
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -451,7 +466,7 @@ async fn codex(mut req: Request, ui: &Channel) -> Result<()> {
                     }
                     continue;
                 }
-                Some(text)=req.steering.recv()=>{
+                Some(TurnCommand::Steer(text))=req.commands.recv()=>{
                     let result=timeout(Duration::from_secs(10),turn.steer(text)).await
                         .context("Steering timed out").and_then(|r|r.map(|_|()).map_err(Into::into));
                     (ui.emit)(Update::Steered(result.map_err(|e|e.to_string())));
@@ -679,6 +694,90 @@ fn claude_usage(value: &serde_json::Value) -> Option<ContextUsage> {
     })
 }
 
+fn claude_mode(mode: Mode) -> &'static str {
+    match mode {
+        Mode::ReadOnly => "plan",
+        Mode::Supervised => "default",
+        Mode::Edits => "acceptEdits",
+        Mode::Auto => "auto",
+        Mode::Full => "bypassPermissions",
+    }
+}
+
+fn reported_mode(data: &serde_json::Value) -> Option<Mode> {
+    let name = data
+        .get("permissionMode")
+        .or_else(|| data.get("permission_mode"))?
+        .as_str()?;
+    Mode::ALL
+        .into_iter()
+        .find(|mode| claude_mode(*mode) == name)
+}
+
+// The pinned SDK's PermissionMode lacks auto. Its streaming Query accepts
+// Claude's full set of mode names and acknowledges each control request.
+struct ClaudeTurn {
+    query: Query,
+    messages: tokio::sync::mpsc::Receiver<claude_agents_sdk::Result<ClaudeMessage>>,
+    policy: watch::Sender<Mode>,
+}
+
+impl ClaudeTurn {
+    fn apply_mode(&self, active: Mode, requested: Mode) -> Result<bool> {
+        ensure!(
+            active != Mode::Full || requested == Mode::Full,
+            "Stopped because Claude Code reported Full access without confirmation"
+        );
+        ensure!(
+            requested != Mode::ReadOnly || active == Mode::ReadOnly,
+            "Stopped because Claude Code could not keep this turn read only"
+        );
+        Ok(self.policy.send_replace(active) != active)
+    }
+
+    async fn set_permissions(
+        &self,
+        ui: &Channel,
+        request: Option<uuid::Uuid>,
+        mode: Mode,
+        previous: Mode,
+    ) -> Result<()> {
+        if previous == Mode::Full && mode != Mode::Full {
+            self.policy.send_replace(Mode::Supervised);
+        }
+        let response = timeout(
+            Duration::from_secs(10),
+            self.query
+                .send_control_request(ControlRequestPayload::SetPermissionMode {
+                    mode: claude_mode(mode).into(),
+                }),
+        )
+        .await
+        .context("Stopped because Claude Code did not confirm the permission change in time")?;
+        let (active, error) = match response {
+            Ok(data) => {
+                let active = reported_mode(&data).unwrap_or(mode);
+                (
+                    active,
+                    (active != mode).then(|| format!("Claude Code declined {}.", mode.label())),
+                )
+            }
+            Err(error) => (previous, Some(error.to_string())),
+        };
+        self.apply_mode(active, mode)?;
+        self.report(ui, request, error);
+        Ok(())
+    }
+
+    fn report(&self, ui: &Channel, request: Option<uuid::Uuid>, error: Option<String>) {
+        ui.send(Update::Permissions(PermissionReport {
+            active: *self.policy.borrow(),
+            request,
+            error,
+        }));
+    }
+}
+
 async fn claude(mut req: Request, ui: &Channel) -> Result<()> {
     let approvals = ui.clone();
     let env = claude_env(&req.home, &req.path);
@@ -689,18 +788,8 @@ async fn claude(mut req: Request, ui: &Channel) -> Result<()> {
     if let Some(effort) = req.choice.effort {
         extra_args.insert("effort".into(), Some(effort));
     }
-    let read_only = req.mode == Mode::ReadOnly;
-    let full_access = req.mode == Mode::Full;
-    let permission_mode = match req.mode {
-        Mode::ReadOnly => Some(PermissionMode::Plan),
-        Mode::Supervised => Some(PermissionMode::Default),
-        Mode::Edits => Some(PermissionMode::AcceptEdits),
-        Mode::Auto => {
-            extra_args.insert("permission-mode".into(), Some("auto".into()));
-            None
-        }
-        Mode::Full => Some(PermissionMode::BypassPermissions),
-    };
+    let (policy, active) = watch::channel(req.mode);
+    extra_args.insert("permission-mode".into(), Some(claude_mode(req.mode).into()));
     let mcp_file = crate::mcp::claude_file(&req.servers)?;
     let options = ClaudeAgentOptions {
         settings: crate::mcp::catalog::claude_skills(&req.hidden_skills),
@@ -717,7 +806,6 @@ async fn claude(mut req: Request, ui: &Channel) -> Result<()> {
         model: (!req.choice.id.slug.is_empty()).then_some(req.choice.id.slug),
         extra_args,
         include_partial_messages: true,
-        permission_mode,
         system_prompt: Some(SystemPromptConfig::Preset(SystemPromptPreset {
             preset_type: "preset".into(),
             preset: "claude_code".into(),
@@ -733,14 +821,15 @@ async fn claude(mut req: Request, ui: &Channel) -> Result<()> {
     }
     .with_can_use_tool(move |tool, input, _| {
         let approvals = approvals.clone();
+        let active = active.clone();
         async move {
             if *approvals.stop.borrow() {
                 return PermissionResult::deny_with_message("Turn stopped");
             }
-            if read_only && tool == "ExitPlanMode" {
+            if *active.borrow() == Mode::ReadOnly && tool == "ExitPlanMode" {
                 return PermissionResult::deny_with_message("Read only selected in Interlinked");
             }
-            if full_access
+            if *active.borrow() == Mode::Full
                 && !matches!(
                     tool.as_str(),
                     "AskUserQuestion" | "ExitPlanMode" | "EnterPlanMode"
@@ -756,6 +845,7 @@ async fn claude(mut req: Request, ui: &Channel) -> Result<()> {
                 )
                 .await
                 == Reply::Allow
+                && !(tool == "ExitPlanMode" && *active.borrow() == Mode::ReadOnly)
             {
                 PermissionResult::allow()
             } else {
@@ -763,33 +853,46 @@ async fn claude(mut req: Request, ui: &Channel) -> Result<()> {
             }
         }
     });
-    let mut client = ClaudeClient::new(Some(options));
+    let mut transport = SubprocessTransport::new(&options)?;
+    transport
+        .connect()
+        .await
+        .context("Could not start Claude Code")?;
+    let (mut query, messages) = Query::new(transport, &options, None);
+    query.start().await?;
+    let mut client = ClaudeTurn {
+        query,
+        messages,
+        policy,
+    };
     let result = tokio::select! {
         biased;
         _ = ui.stopped() => {
-            let _ = timeout(INTERRUPT_WAIT, client.interrupt()).await;
+            let _ = timeout(INTERRUPT_WAIT, client.query.interrupt()).await;
             Ok(())
         }
-        result = claude_turn(&mut client,ui,&req.id,&req.prompt,req.compact,&mut req.steering)=>result,
+        result = claude_turn(&mut client, ui, &req.id, &req.prompt, req.compact, &mut req.commands) => result,
     };
-    let _ = timeout(INTERRUPT_WAIT, client.disconnect()).await;
+    let _ = timeout(INTERRUPT_WAIT, client.query.stop()).await;
     result
 }
 
 async fn claude_turn(
-    client: &mut ClaudeClient,
+    client: &mut ClaudeTurn,
     ui: &Channel,
     id: &str,
     prompt: &str,
     compact: bool,
-    steering: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+    commands: &mut tokio::sync::mpsc::UnboundedReceiver<TurnCommand>,
 ) -> Result<()> {
     client
-        .connect()
+        .query
+        .initialize()
         .await
-        .context("Could not start Claude Code")?;
+        .context("Could not initialize Claude Code")?;
     client
-        .query(if compact { "/compact" } else { prompt })
+        .query
+        .send_message(if compact { "/compact" } else { prompt })
         .await?;
     ui.working(if compact {
         "Compacting context…"
@@ -799,20 +902,18 @@ async fn claude_turn(
     let mut bound = false;
     let mut measured = false;
     loop {
-        let message = {
-            let mut messages = client.receive_messages();
-            tokio::select! {
-                msg=messages.next()=>Ok(msg),
-                Some(text)=steering.recv()=>Err(text),
-            }
-        };
-        let message = match message {
-            Ok(Some(msg)) => msg?,
-            Ok(None) => break,
-            Err(text) => {
-                (ui.emit)(Update::Steered(
-                    client.query(&text).await.map_err(|e| e.to_string()),
-                ));
+        let message = tokio::select! {
+            msg = client.messages.recv() => msg.context("Claude Code disconnected before completing the turn")??,
+            Some(command) = commands.recv(), if !compact => {
+                match command {
+                    TurnCommand::Steer(text) => {
+                        ui.send(Update::Steered(client.query.send_message(&text).await.map_err(|e| e.to_string())));
+                    }
+                    TurnCommand::SetPermissions { id, mode } => {
+                        let previous = *client.policy.borrow();
+                        client.set_permissions(ui, Some(id), mode, previous).await?;
+                    }
+                }
                 continue;
             }
         };
@@ -826,7 +927,25 @@ async fn claude_turn(
                     if !compact {
                         (ui.emit)(Update::Bound(id.to_owned()));
                     }
+                    if !bound && !compact {
+                        let requested = *client.policy.borrow();
+                        if let Some(active) =
+                            reported_mode(&system.data).filter(|m| *m != requested)
+                        {
+                            client.set_permissions(ui, None, requested, active).await?;
+                        } else {
+                            client.report(ui, None, None);
+                        }
+                    }
                     bound = true;
+                }
+            }
+            ClaudeMessage::System(system) if system.subtype == "status" && bound && !compact => {
+                if let Some(active) = reported_mode(&system.data) {
+                    let previous = *client.policy.borrow();
+                    if client.apply_mode(active, previous)? {
+                        client.report(ui, None, None);
+                    }
                 }
             }
             ClaudeMessage::StreamEvent(part) if part.parent_tool_use_id.is_none() => {
@@ -904,7 +1023,6 @@ async fn claude_turn(
             _ => {}
         }
     }
-    bail!("Claude Code disconnected before completing the turn")
 }
 
 fn claude_env(home: &std::path::Path, path: &std::ffi::OsStr) -> HashMap<String, String> {
@@ -1202,7 +1320,7 @@ mod tests {
                 transfer: false,
                 compact: false,
                 ledger: agent_history_lib::Settings::at(root.join("ledger.json")),
-                steering: tokio::sync::mpsc::unbounded_channel().1,
+                commands: tokio::sync::mpsc::unbounded_channel().1,
             },
         )
     }
@@ -1454,6 +1572,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn claude_reapplies_auto_if_resume_restores_plan_and_reports_refusals() {
+        for refuse in [false, true] {
+            let (dir, mut req) = fixture(Harness::Claude);
+            req.mode = Mode::Auto;
+            fs::write(dir.path().join("resumed-plan"), "").unwrap();
+            if refuse {
+                fs::write(dir.path().join("refuse-mode"), "").unwrap();
+            }
+            let (tx, rx) = mpsc::channel();
+            let (channel, _stop) = Channel::new(move |update| match update {
+                Update::Permissions(p) => tx.send(p).unwrap(),
+                other => decline(other),
+            });
+            timeout(Duration::from_secs(8), claude(req, &channel))
+                .await
+                .unwrap()
+                .unwrap();
+            let report = rx.try_recv().unwrap();
+            assert_eq!(
+                report.active,
+                if refuse { Mode::ReadOnly } else { Mode::Auto }
+            );
+            assert_eq!(
+                report
+                    .error
+                    .as_deref()
+                    .is_some_and(|s| s.contains("Auto unavailable")),
+                refuse
+            );
+            let args = fs::read_to_string(dir.path().join("args")).unwrap();
+            assert!(args.contains("--resume\nsession-1\n"));
+            assert!(args.contains("--permission-mode\nauto\n"));
+            assert!(calls(&dir)
+                .iter()
+                .any(|m| m["request"]["subtype"] == "set_permission_mode"
+                    && m["request"]["mode"] == "auto"));
+        }
+    }
+
+    #[tokio::test]
+    async fn claude_tool_callback_tracks_the_confirmed_mode_during_a_turn() {
+        for (start, next) in [(Mode::Full, Mode::Auto), (Mode::Supervised, Mode::Full)] {
+            let (dir, mut req) = fixture(Harness::Claude);
+            req.mode = start;
+            fs::write(dir.path().join("after-mode"), "").unwrap();
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            req.commands = rx;
+            let id = uuid::Uuid::new_v4();
+            let (approvals, shown) = mpsc::channel();
+            let (channel, _stop) = Channel::new(move |update| match update {
+                Update::Permissions(p) if p.request.is_none() => {
+                    tx.send(TurnCommand::SetPermissions { id, mode: next })
+                        .unwrap();
+                }
+                Update::Permissions(p) => {
+                    assert_eq!(p.request, Some(id));
+                    assert_eq!(p.active, next);
+                    tx.send(TurnCommand::Steer("next-tool".into())).unwrap();
+                }
+                Update::Approval(a) => {
+                    approvals.send(a.title).unwrap();
+                    a.answer.send(Reply::Decline).unwrap();
+                }
+                _ => {}
+            });
+            timeout(Duration::from_secs(8), claude(req, &channel))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(shown.try_recv().is_ok(), next != Mode::Full);
+            let behavior = if next == Mode::Full { "allow" } else { "deny" };
+            assert!(calls(&dir)
+                .iter()
+                .any(|m| m["response"]["response"]["behavior"] == behavior));
+        }
+    }
+
+    #[tokio::test]
     async fn claude_rejects_an_unexpected_native_id_before_binding() {
         let (_dir, mut req) = fixture(Harness::Claude);
         req.id = "expected".into();
@@ -1503,13 +1699,13 @@ mod tests {
             let (dir, mut req) = fixture(h);
             fs::write(dir.path().join("steer"), "").unwrap();
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-            req.steering = rx;
+            req.commands = rx;
             req.mode = Mode::ReadOnly;
             let (events, updates) = mpsc::channel();
             let (channel, _stop) = Channel::new(move |u| {
                 events.send(u).unwrap();
             });
-            tx.send("redirect".into()).unwrap();
+            tx.send(TurnCommand::Steer("redirect".into())).unwrap();
             timeout(Duration::from_secs(6), async {
                 if h == Harness::Codex {
                     codex(req, &channel).await

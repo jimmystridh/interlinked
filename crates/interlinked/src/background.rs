@@ -59,13 +59,13 @@ pub fn launch(history: &AgentHistory, id: Uuid, spec: RunSpec, channel: Channel)
         compact: spec.compact,
     };
     jobs::launch(data, id, &task)?;
-    crate::computers::ssh::monitor(None, id, None, &channel, spec.steering)
+    crate::computers::ssh::monitor(None, id, None, &channel, spec.commands)
 }
 
 fn worker(id: Uuid) -> Result<()> {
     let (roots, settings) = profile();
     let history = AgentHistory::with_roots(roots);
-    jobs::worker(history.data_dir(), id, |channel, steering, _dir| {
+    jobs::worker(history.data_dir(), id, |channel, commands, _dir| {
         #[cfg(windows)]
         let task: LocalTurn = {
             let path = _dir.join("request");
@@ -93,7 +93,7 @@ fn worker(id: Uuid) -> Result<()> {
                 start: task.start,
                 usage: task.usage,
                 compact: task.compact,
-                steering,
+                commands,
             },
             channel,
         )
@@ -106,11 +106,15 @@ fn follow() -> Result<()> {
         version: protocol::VERSION,
     })?;
     let mut input = BufReader::new(io::stdin());
-    let Request::Follow { id } = protocol::read(&mut input)? else {
+    let Request::Follow {
+        id,
+        live_permissions,
+    } = protocol::read(&mut input)?
+    else {
         bail!("Expected a turn ID")
     };
     let (roots, _) = profile();
-    let result = jobs::follow(&roots.data_dir, id, input, send);
+    let result = jobs::follow(live_permissions, &roots.data_dir, id, input, send);
     send(Event::Done(result.map_err(|e| format!("{e:#}"))))
 }
 

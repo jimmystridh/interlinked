@@ -665,7 +665,13 @@ the current token count and, when available, the percentage of the context
 window in use. A `~` marks an estimate from visible text. Click the chart
 for **Context**, the list for **Queue** or the branching arrows for **Related**.
 
-The shield or **⌃⌘A** opens permissions. Changes apply on the next turn.
+The shield or **⌃⌘A** opens permissions. During a Claude Code turn the
+composer shows the active mode until Claude confirms your selection.
+The change applies to new tool requests. Answer any outstanding prompt
+separately. If Claude declines a change, the panel shows the current mode
+and the mode requested for the next turn. For Codex, Antigravity and older
+turn workers, changes apply on the next turn.
+
 Choose **Change default…** here or **Default permissions** in Settings
 to set the initial mode for new sessions started from this Mac in the current
 profile, including sessions on connected computers. Existing sessions keep

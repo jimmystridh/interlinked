@@ -9,7 +9,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::catalog::SessionKey;
 use crate::models::{Choice, Model};
-use crate::runner::{Prompt, Reply};
+use crate::runner::{PermissionReport, Prompt, Reply, TurnCommand};
 use crate::workspace::{ContextUsage, Mode};
 use uuid::Uuid;
 
@@ -465,10 +465,14 @@ pub enum Request {
     Transfer(crate::transfer::Operation),
     Start {
         id: Uuid,
+        #[serde(default)]
+        live_permissions: bool,
         job: Box<Job>,
     },
     Follow {
         id: Uuid,
+        #[serde(default)]
+        live_permissions: bool,
     },
     ArchiveGroup {
         key: SessionKey,
@@ -513,9 +517,13 @@ pub enum Request {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Control {
-    Steer(String),
     Stop,
-    Answer { id: u64, reply: Reply },
+    Answer {
+        id: u64,
+        reply: Reply,
+    },
+    #[serde(untagged)]
+    Turn(TurnCommand),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -595,6 +603,7 @@ pub enum Event {
     Replay,
     Usage(ContextUsage),
     Steered(Result<(), String>),
+    Permissions(PermissionReport),
     Compacted,
     Bound(String),
     Status(String),

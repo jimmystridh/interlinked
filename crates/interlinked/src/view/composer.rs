@@ -390,7 +390,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
     let mut actions = row().center_y().gap(6.);
     if c.running() {
         let steer = key.clone();
-        if c.steer.is_some() && c.approvals.is_empty() {
+        if c.turn_commands.is_some() && c.approvals.is_empty() {
             let issue = c.steering_issue(&c.record.draft);
             actions = actions.child(
                 Button::new("Steer")
@@ -519,7 +519,23 @@ pub fn view(s: &App, k: &'static Kit) -> El {
     }
     controls = controls.child(model.shrink());
     {
-        let mode = c.record.mode;
+        let mode = c.current_mode();
+        let changing = c.changing_permissions();
+        let permission_help = if changing {
+            format!(
+                "Permissions · {} · Requesting {}…",
+                mode.label(),
+                c.record.mode.label()
+            )
+        } else if c.record.mode != mode {
+            format!(
+                "Permissions · {} · Next turn · {}",
+                mode.label(),
+                c.record.mode.label()
+            )
+        } else {
+            format!("Permissions · {}", mode.label())
+        };
         let mode_icon = match mode {
             Mode::ReadOnly => &icons::EYE,
             Mode::Full => &icons::WARNING,
@@ -527,7 +543,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         };
         let permissions = crate::shortcuts::with_hint(
             s,
-            &format!("Permissions · {}", mode.label()),
+            &permission_help,
             crate::shortcuts::Command::Permissions,
         );
         controls = controls
@@ -537,7 +553,12 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                     k,
                     mode_icon,
                     &permissions,
-                    (mode != Mode::Supervised).then(|| mode.label().to_owned()),
+                    if changing {
+                        Some(format!("{}…", mode.label()))
+                    } else {
+                        (mode != Mode::Supervised || mode != c.record.mode)
+                            .then(|| mode.label().to_owned())
+                    },
                     mode == Mode::Full,
                 )
                 .key("mode")

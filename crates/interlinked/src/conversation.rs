@@ -9,6 +9,7 @@ use crate::catalog::SessionKey;
 use crate::runner::{self, Approval, Channel, Reply, Update};
 use crate::state::App;
 use crate::workers::Message;
+use crate::workspace::Mode;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct WorkTime {
@@ -21,6 +22,15 @@ pub enum Outcome {
     Completed,
     Stopped,
     Failed,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum PermissionControl {
+    #[default]
+    NextTurn,
+    OnConnect,
+    Live,
+    Pending(uuid::Uuid),
 }
 
 #[derive(Default)]
@@ -45,7 +55,8 @@ pub struct Composer {
     pub suggestions: Vec<crate::compose::Suggestion>,
     pub request: u64,
     pub highlight: usize,
-    pub steer: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    pub permissions: PermissionControl,
+    pub turn_commands: Option<tokio::sync::mpsc::UnboundedSender<runner::TurnCommand>>,
     pub(crate) generation: u64,
     pub(crate) pending: Option<(SessionKey, crate::models::Choice)>,
 }
@@ -110,6 +121,32 @@ impl Composer {
         }
     }
 
+    pub fn current_mode(&self) -> Mode {
+        self.record.turn_mode.unwrap_or(self.record.mode)
+    }
+
+    pub fn changing_permissions(&self) -> bool {
+        matches!(self.permissions, PermissionControl::Pending(_))
+    }
+
+    pub fn live_permissions(&self) -> bool {
+        self.permissions == PermissionControl::Live || self.changing_permissions()
+    }
+
+    fn send_permissions(&mut self) {
+        let Some(commands) = &self.turn_commands else {
+            return;
+        };
+        let mode = self.record.mode;
+        let id = uuid::Uuid::new_v4();
+        if commands
+            .send(runner::TurnCommand::SetPermissions { id, mode })
+            .is_ok()
+        {
+            self.permissions = PermissionControl::Pending(id);
+        }
+    }
+
     pub fn running(&self) -> bool {
         self.cancel.is_some()
     }
@@ -170,6 +207,31 @@ impl Composer {
 }
 
 impl App {
+    pub fn set_session_permissions(&mut self, key: &SessionKey, mode: Mode) {
+        let Some(c) = self.composers.get_mut(key) else {
+            return;
+        };
+        if !c.record.allows(mode) || c.changing_permissions() {
+            return;
+        }
+        c.record.mode = mode;
+        if c.running() && c.current_mode() != mode && c.turn_commands.is_some() {
+            if c.live_permissions() {
+                c.send_permissions();
+            } else if c
+                .choice
+                .as_ref()
+                .is_some_and(|choice| choice.id.harness == Harness::Claude)
+            {
+                c.permissions = PermissionControl::OnConnect;
+            }
+        } else if c.permissions == PermissionControl::OnConnect {
+            c.permissions = PermissionControl::NextTurn;
+        }
+        self.save_draft(key);
+        self.panel = None;
+    }
+
     pub fn can_link(&self, key: &SessionKey, h: Harness) -> bool {
         if self.is_ssh(key) {
             let Some(name) = self
@@ -485,8 +547,9 @@ impl App {
             && route.as_ref().map_or(self.service.background, |r| r.jobs))
         .then(uuid::Uuid::new_v4);
         c.record.job = ticket;
-        let (sender, steering) = tokio::sync::mpsc::unbounded_channel();
-        c.steer = ((route.is_none() || ticket.is_some())
+        c.record.turn_mode = Some(c.record.mode);
+        let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
+        c.turn_commands = ((route.is_none() || ticket.is_some())
             && !compact
             && choice.id.harness != Harness::Antigravity)
             .then_some(sender);
@@ -581,7 +644,7 @@ impl App {
             mode: c.record.mode,
             start,
             usage,
-            steering,
+            commands,
             compact,
         };
         self.save_draft(key);
@@ -648,9 +711,10 @@ impl App {
                 continue;
             };
             let Some(choice) = &c.choice else { continue };
-            let (sender, steering) = tokio::sync::mpsc::unbounded_channel();
-            c.steer = (choice.id.harness != Harness::Antigravity).then_some(sender);
+            let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
+            c.turn_commands = (choice.id.harness != Harness::Antigravity).then_some(sender);
             c.generation += 1;
+            c.record.turn_mode.get_or_insert(c.record.mode);
             c.status = "Reconnecting…".into();
             c.preview = Some(Preview::new(
                 &Transcript::default(),
@@ -680,7 +744,7 @@ impl App {
             c.cancel = Some(cancel);
             thread::spawn(move || {
                 let result =
-                    crate::computers::ssh::monitor(route.as_ref(), id, None, &channel, steering);
+                    crate::computers::ssh::monitor(route.as_ref(), id, None, &channel, commands);
                 emit(Update::Finished(result.map_err(|e| format!("{e:#}"))));
             });
         }
@@ -845,6 +909,29 @@ impl App {
                 }
                 self.toast("Context compacted", None, false);
             }
+            Update::Permissions(report) => {
+                let previous = composer.permissions;
+                let acknowledged = matches!(previous, PermissionControl::Pending(id) if report.request == Some(id));
+                if !composer.changing_permissions() || acknowledged {
+                    composer.permissions = PermissionControl::Live;
+                }
+                composer.record.turn_mode = Some(report.active);
+                if previous == PermissionControl::OnConnect && composer.record.mode != report.active
+                {
+                    composer.send_permissions();
+                } else if let Some(error) = report
+                    .error
+                    .filter(|_| acknowledged || report.request.is_none())
+                {
+                    self.session_toast(
+                        &key,
+                        "Claude Code couldn’t switch permissions",
+                        Some(format!("{} is active. {error}", report.active.label())),
+                        true,
+                    );
+                }
+                self.save_draft(&key);
+            }
             Update::Steered(result) => {
                 if composer.record.finish_steering(result.is_ok()) {
                     if let Err(e) = result {
@@ -945,7 +1032,9 @@ impl App {
                 composer.changes.clear();
                 composer.answer_input = TextEdit::default();
                 composer.status = if stopped { "Stopped" } else { "" }.into();
-                composer.steer = None;
+                composer.turn_commands = None;
+                composer.permissions = PermissionControl::NextTurn;
+                composer.record.turn_mode = None;
                 if composer.record.finish_steering(false) {
                     composer.paused = true;
                     composer.error = Some(
@@ -1291,7 +1380,7 @@ mod tests {
     fn steering_session() -> (
         rune::Runtime<App>,
         SessionKey,
-        tokio::sync::mpsc::UnboundedReceiver<String>,
+        tokio::sync::mpsc::UnboundedReceiver<runner::TurnCommand>,
     ) {
         let mut rt =
             rune::App::new(spec(session)).headless_runtime((1024., 740.), rune::Env::new(true, 1.));
@@ -1301,7 +1390,7 @@ mod tests {
             let c = s.composers.get_mut(&key).unwrap();
             c.generation = 17;
             c.cancel = Some(watch::channel(false).0);
-            c.steer = Some(sender);
+            c.turn_commands = Some(sender);
         });
         rt.frame(0.);
         rt.key(KeyEvent {
@@ -1310,6 +1399,104 @@ mod tests {
         });
         rt.frame(1. / 60.);
         (rt, key, rx)
+    }
+
+    #[test]
+    fn claude_permissions_picker_waits_for_the_running_turn_to_confirm_auto() {
+        let (mut rt, key, mut rx) = steering_session();
+        let report = |request, active| {
+            Update::Permissions(runner::PermissionReport {
+                active,
+                request,
+                error: None,
+            })
+        };
+        rt.update(|s, _| {
+            let c = s.composers.get_mut(&key).unwrap();
+            c.record.mode = Mode::ReadOnly;
+            c.draft = TextEdit::new("still typing");
+            s.turn_update(key.clone(), 17, report(None, Mode::ReadOnly));
+        });
+        for tag in ["mode", "select-Auto"] {
+            for _ in 0..10 {
+                rt.frame(1. / 60.);
+            }
+            let [x, y, w, h] = rt
+                .elements()
+                .iter()
+                .find(|e| e.key.as_deref() == Some(tag))
+                .unwrap_or_else(|| panic!("missing {tag}"))
+                .target;
+            assert!(y + h / 2. < 740., "{tag} outside dialog: {y}, {h}");
+            rt.pointer_move(x + w / 2., y + h / 2.);
+            rt.pointer_down(x + w / 2., y + h / 2.);
+            rt.pointer_up(x + w / 2., y + h / 2.);
+            rt.frame(1. / 60.);
+        }
+        assert!(rt.state.panel.is_none());
+        assert_eq!(rt.state.composers[&key].record.mode, Mode::Auto);
+        let runner::TurnCommand::SetPermissions {
+            id,
+            mode: Mode::Auto,
+        } = rx.try_recv().unwrap()
+        else {
+            panic!("expected an Auto request");
+        };
+        assert!(rx.try_recv().is_err());
+        let c = &rt.state.composers[&key];
+        assert!(c.changing_permissions());
+        assert_eq!(c.current_mode(), Mode::ReadOnly);
+        assert_eq!(c.record.mode, Mode::Auto);
+        rt.update(|s, _| {
+            assert!(!s.turn_update(key.clone(), 16, report(Some(id), Mode::Auto)));
+            assert!(s.turn_update(key.clone(), 17, report(Some(id), Mode::Auto)));
+        });
+        let c = &rt.state.composers[&key];
+        assert_eq!(c.current_mode(), Mode::Auto);
+        assert!(!c.changing_permissions());
+        assert!(c.running());
+        assert_eq!(c.draft.text, "still typing");
+        assert_eq!(rt.state.work.records[&key.row_key()].mode, Mode::Auto);
+    }
+
+    #[test]
+    fn claude_permissions_changed_during_startup_are_sent_once_and_rejection_is_visible() {
+        let (mut rt, key, mut rx) = steering_session();
+        rt.update(|s, _| {
+            let c = s.composers.get_mut(&key).unwrap();
+            c.choice = Some(crate::models::Choice::default_for(Harness::Claude));
+            c.record.mode = Mode::ReadOnly;
+            c.record.turn_mode = Some(Mode::ReadOnly);
+            s.set_session_permissions(&key, Mode::Auto);
+            assert!(rx.try_recv().is_err());
+            let plan = |request, error| {
+                Update::Permissions(runner::PermissionReport {
+                    active: Mode::ReadOnly,
+                    request,
+                    error,
+                })
+            };
+            s.turn_update(key.clone(), 17, plan(None, None));
+            let runner::TurnCommand::SetPermissions {
+                id,
+                mode: Mode::Auto,
+            } = rx.try_recv().unwrap()
+            else {
+                panic!()
+            };
+            s.turn_update(
+                key.clone(),
+                17,
+                plan(Some(id), Some("Auto unavailable".into())),
+            );
+            let c = &s.composers[&key];
+            assert!(!c.changing_permissions());
+            assert_eq!(c.current_mode(), Mode::ReadOnly);
+            assert!(s.toasts.iter().any(|t| t.session.as_ref() == Some(&key)));
+            assert!(rx.try_recv().is_err());
+            s.turn_update(key.clone(), 17, Update::Finished(Ok(())));
+            assert_eq!(s.composers[&key].current_mode(), Mode::Auto);
+        });
     }
 
     #[test]
@@ -1344,7 +1531,10 @@ mod tests {
                 rt.key(event);
                 rt.frame(1. / 60.);
             }
-            assert_eq!(rx.try_recv().unwrap(), "focus\nnow");
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                crate::runner::TurnCommand::Steer("focus\nnow".into())
+            );
             assert!(rx.try_recv().is_err());
             let c = &rt.state.composers[&key];
             assert!(c.record.queue.is_empty() && c.draft.text.is_empty());
@@ -1398,7 +1588,10 @@ mod tests {
         );
         rt.key(shortcut());
         rt.frame(1. / 60.);
-        assert_eq!(rx.try_recv().unwrap(), "focus");
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            crate::runner::TurnCommand::Steer("focus".into())
+        );
     }
 
     #[test]
@@ -1466,7 +1659,10 @@ mod tests {
         };
         click(&mut rt, "queue");
         click(&mut rt, "steer-queued/1");
-        assert_eq!(rx.try_recv().unwrap(), "focus");
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            crate::runner::TurnCommand::Steer("focus".into())
+        );
         assert!(rt.find("steering-pending").is_some());
         click(&mut rt, "steer-queued/0");
         assert!(rx.try_recv().is_err());

@@ -359,7 +359,7 @@ pub const SCENES: &[Scene] = &[
         let c = s.composers.get_mut(&key).unwrap();
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         c.cancel = Some(tokio::sync::watch::channel(false).0);
-        c.steer = Some(sender);
+        c.turn_commands = Some(sender);
         let generation = c.generation;
         let outbox = s.workers.outbox();
         std::thread::spawn(move || {
