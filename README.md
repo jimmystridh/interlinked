@@ -363,7 +363,23 @@ When a computer becomes unreachable, Interlinked hides its sessions on
 the Mac and in T3 Mobile. The monitor menu still shows the computer’s
 status. Interlinked retries automatically and restores the session list
 and saved drafts when the computer reconnects.
-A running turn has one ID and one worker on its computer. Reconnecting
+
+### Working while a review runs
+
+Ask Claude Code or Codex for a background review. You can switch Sessions
+after the first reply. The progress row shows outstanding work and gives
+requests priority. With an empty queue, compatible settings and no pending
+request, Return sends a plain-text follow-up to the live Session. Claude
+delivers its own reply. Codex child results appear as **Background review**
+on the Mac and paired phone. Interlinked never sends review text as a prompt.
+
+Enable **Background service** before starting work to keep local jobs alive
+across a Mac app restart. Without it, local workers live in the app. SSH jobs
+and direct hosts run on the owning computer. After work settles, the connection
+normally stays ready for two minutes, or up to eight while viewed. A later
+prompt resumes the same native Session. Session actions request idle release.
+
+Each durable job has its own ID and journal. Reconnecting
 follows that worker and recovers pending approvals without resending the
 prompt. A reboot of the computer running the agent can interrupt the turn.
 Review the transcript before retrying in that case. The helper keeps a

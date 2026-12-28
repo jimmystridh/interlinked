@@ -581,6 +581,7 @@ impl Worktree {
 
 pub fn execute(history: &AgentHistory, req: Request) -> Result<Preview> {
     let meta = crate::transfer::resolve(history, &req.key, &req.cwd)?;
+    history.release_worker(&meta)?;
     ensure!(history.blocker(&meta).is_none(), IN_USE);
     let _guard = HeldLock(history.lock_turn(&meta)?);
     let tree = Worktree::open(history.data_dir(), Path::new(&req.cwd), true)?;

@@ -92,11 +92,24 @@ impl AgentHistory {
         }
     }
 
-    /// What makes changes to this Session be refused right now.
+    /// A parked owner can take another send or honor a release request.
+    pub fn admission_blocker(&self, meta: &ConversationMeta) -> Option<Blocker> {
+        if self.idle_worker(meta.harness, &meta.id) {
+            None
+        } else {
+            self.blocker(meta)
+        }
+    }
+
     pub fn blocker(&self, meta: &ConversationMeta) -> Option<Blocker> {
         if self.turn_in_progress(meta) {
             return Some(Blocker::RunningIn("Interlinked"));
         }
+        self.native_blocker(meta)
+    }
+
+    /// Check the Harness again while already holding the Interlinked guard.
+    pub fn native_blocker(&self, meta: &ConversationMeta) -> Option<Blocker> {
         match meta.harness {
             Harness::Claude if meta.kind.is_writable() => {
                 crate::session_lock::claude_open(self.claude_projects_dir(), &meta.id)
@@ -136,7 +149,7 @@ impl AgentHistory {
     }
 
     pub fn rename(&self, meta: &ConversationMeta, name: &str) -> Result<MutationOutcome> {
-        self.require(meta, SessionOperation::Rename)?;
+        let _guard = self.require(meta, SessionOperation::Rename)?;
         match meta.harness {
             Harness::Codex => self.codex_writer().rename(&meta.id, name).map(Into::into),
             Harness::Antigravity => self.antigravity_writer().rename(&meta.id, name),
@@ -151,7 +164,7 @@ impl AgentHistory {
     }
 
     pub fn archive(&self, meta: &ConversationMeta) -> Result<MutationOutcome> {
-        self.require(meta, SessionOperation::Archive)?;
+        let _guard = self.require(meta, SessionOperation::Archive)?;
         match meta.harness {
             Harness::Codex => self.codex_writer().archive(&meta.id).map(Into::into),
             Harness::Antigravity => self.antigravity_writer().archive(&meta.id),
@@ -163,7 +176,7 @@ impl AgentHistory {
     }
 
     pub fn unarchive(&self, meta: &ConversationMeta) -> Result<MutationOutcome> {
-        self.require(meta, SessionOperation::Unarchive)?;
+        let _guard = self.require(meta, SessionOperation::Unarchive)?;
         match meta.harness {
             Harness::Codex => self.codex_writer().unarchive(&meta.id).map(Into::into),
             Harness::Antigravity => self.antigravity_writer().unarchive(&meta.id),
@@ -176,7 +189,7 @@ impl AgentHistory {
     }
 
     pub fn duplicate(&self, meta: &ConversationMeta) -> Result<MutationOutcome> {
-        self.require(meta, SessionOperation::Duplicate)?;
+        let _guard = self.require(meta, SessionOperation::Duplicate)?;
         match meta.harness {
             Harness::Codex => self.codex_writer().duplicate(&meta.id).map(Into::into),
             _ => {
@@ -196,7 +209,7 @@ impl AgentHistory {
     }
 
     pub fn repath(&self, meta: &ConversationMeta, new_cwd: &str) -> Result<MutationOutcome> {
-        self.require(meta, SessionOperation::Repath)?;
+        let _guard = self.require(meta, SessionOperation::Repath)?;
         match meta.harness {
             Harness::Codex => self
                 .codex_writer()
@@ -209,9 +222,19 @@ impl AgentHistory {
         }
     }
 
-    fn require(&self, meta: &ConversationMeta, operation: SessionOperation) -> Result<()> {
+    fn require(
+        &self,
+        meta: &ConversationMeta,
+        operation: SessionOperation,
+    ) -> Result<std::fs::File> {
         if self.supports(meta, operation) {
-            return Ok(());
+            self.release_worker(meta)?;
+            let guard = self.lock_turn(meta)?;
+            if let Some(Blocker::OpenIn(app) | Blocker::RunningIn(app)) = self.native_blocker(meta)
+            {
+                return Err(HistoryError::SessionRunning(app));
+            }
+            return Ok(guard);
         }
         Err(HistoryError::Unsupported(format!(
             "{} is not available for this {} session",

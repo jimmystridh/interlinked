@@ -91,12 +91,23 @@ pub struct Record {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn_mode: Option<Mode>,
     pub choice: Option<Choice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub running_choice: Option<Choice>,
     pub relation: Option<Relation>,
     pub start: Option<Start>,
     pub usage: HashMap<Harness, ContextUsage>,
     pub linking: Option<SessionKey>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reviews: Vec<crate::runner::Review>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<crate::runner::Activity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<Draft>,
+    pub parent_replied: bool,
     pub active: Option<Draft>,
     pub job: Option<uuid::Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_worker_job: Option<uuid::Uuid>,
     pub job_goal: bool,
     pub steering: Option<Draft>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -849,7 +860,11 @@ impl Composer {
     pub fn restore(mut record: Record, choice: Option<Choice>) -> Self {
         if record.job.is_some() {
             return Self {
-                choice: record.choice.clone().or(choice),
+                choice: record
+                    .choice
+                    .clone()
+                    .or_else(|| record.running_choice.clone())
+                    .or(choice),
                 draft: TextEdit::new(&record.draft.text),
                 goal_turn: record.job_goal,
                 record,
@@ -857,11 +872,16 @@ impl Composer {
             };
         }
         record.turn_mode = None;
+        record.running_choice = None;
         if let Some(goal) = &mut record.goal {
             goal.finish("", true);
         }
         let mut recovered = record.finish_steering(false);
-        if let Some(msg) = record.active.take() {
+        if let Some(issued) = record.accepted.take() {
+            record.queue.push_front(issued);
+            recovered = true;
+        }
+        if let Some(msg) = record.active.take().filter(|_| !record.parent_replied) {
             record.queue.push_front(msg);
             recovered = true;
         }

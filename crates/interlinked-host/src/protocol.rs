@@ -469,6 +469,8 @@ pub enum Request {
         live_permissions: bool,
         #[serde(default)]
         live_agents: bool,
+        #[serde(default)]
+        lifecycle: bool,
         job: Box<Job>,
     },
     Follow {
@@ -477,6 +479,8 @@ pub enum Request {
         live_permissions: bool,
         #[serde(default)]
         live_agents: bool,
+        #[serde(default)]
+        lifecycle: bool,
     },
     ArchiveGroup {
         key: SessionKey,
@@ -499,6 +503,8 @@ pub enum Request {
     },
     List,
     Presence {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        viewed: Vec<SessionKey>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sync: Option<serde_json::Value>,
         watching: Vec<(SessionKey, String)>,
@@ -574,6 +580,8 @@ pub enum Event {
     Presence {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sync: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        continuations: Vec<(Uuid, Uuid)>,
         owners: Vec<agent_history_lib::LiveSession>,
         checked: Vec<(SessionKey, Option<Busy>)>,
     },
@@ -586,6 +594,8 @@ pub enum Event {
         presence: bool,
         #[serde(default)]
         jobs: bool,
+        #[serde(default)]
+        lifecycle: bool,
         #[serde(default)]
         archived: Vec<Session>,
         os: String,
@@ -605,10 +615,14 @@ pub enum Event {
     Archived,
     Heartbeat,
     Replay,
+    CaughtUp,
     Usage(ContextUsage),
     Steered(Result<(), String>),
     Permissions(PermissionReport),
     Agents(crate::runner::AgentActivity),
+    Settled,
+    Review(crate::runner::Review),
+    Activity(crate::runner::Activity),
     Compacted,
     Bound(String),
     Status(String),

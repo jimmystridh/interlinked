@@ -26,6 +26,7 @@ base64 = "0.22"
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 zstd = "0.13"
 sha2 = "0.10"
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 
 [dev-dependencies]
 agent-history-lib = { path = "../agent-history-lib", features = ["fixtures"] }

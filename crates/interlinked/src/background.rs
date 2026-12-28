@@ -58,46 +58,43 @@ pub fn launch(history: &AgentHistory, id: Uuid, spec: RunSpec, channel: Channel)
         usage: spec.usage,
         compact: spec.compact,
     };
-    jobs::launch(data, id, &task)?;
+    jobs::launch_session(data, id, &task)?;
     crate::computers::ssh::monitor(None, id, None, &channel, spec.commands)
 }
 
 fn worker(id: Uuid) -> Result<()> {
-    let (roots, settings) = profile();
-    let history = AgentHistory::with_roots(roots);
-    jobs::worker(history.data_dir(), id, |channel, commands, _dir| {
-        #[cfg(windows)]
-        let task: LocalTurn = {
-            let path = _dir.join("request");
-            let input = protocol::read(&mut BufReader::new(File::open(&path)?));
-            fs::remove_file(path)?;
-            input?
-        };
-        #[cfg(not(windows))]
-        let task: LocalTurn = protocol::read(&mut io::stdin().lock())?;
-        ensure!(
-            task.profile == history.data_dir(),
-            "Profile changed before the turn started"
-        );
-        runner::run(
-            &history,
-            RunSpec {
-                browser: task.browser,
-                linked: task.linked,
-                settings,
-                source: task.source,
-                target: task.target,
-                choice: task.choice,
-                draft: task.draft,
-                mode: task.mode,
-                start: task.start,
-                usage: task.usage,
-                compact: task.compact,
-                commands,
-            },
-            channel,
-        )
-    })
+    let (roots, _) = profile();
+    jobs::serve(
+        &roots.data_dir,
+        id,
+        |task: LocalTurn, ticket, channel, commands, _dir| {
+            let (roots, settings) = profile();
+            let history = AgentHistory::with_roots(roots);
+            ensure!(
+                task.profile == history.data_dir(),
+                "Profile changed before the turn started"
+            );
+            runner::run_job(
+                &history,
+                RunSpec {
+                    browser: task.browser,
+                    linked: task.linked,
+                    settings,
+                    source: task.source,
+                    target: task.target,
+                    choice: task.choice,
+                    draft: task.draft,
+                    mode: task.mode,
+                    start: task.start,
+                    usage: task.usage,
+                    compact: task.compact,
+                    commands,
+                },
+                channel,
+                ticket,
+            )
+        },
+    )
 }
 
 fn follow() -> Result<()> {
@@ -110,6 +107,7 @@ fn follow() -> Result<()> {
         id,
         live_permissions,
         live_agents,
+        lifecycle,
     } = protocol::read(&mut input)?
     else {
         bail!("Expected a turn ID")
@@ -118,6 +116,7 @@ fn follow() -> Result<()> {
     let result = jobs::follow(
         live_permissions,
         live_agents,
+        lifecycle,
         &roots.data_dir,
         id,
         input,

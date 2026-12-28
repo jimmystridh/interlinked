@@ -257,7 +257,7 @@ fn remote_decisions_are_scoped_to_the_current_request_and_never_raise_the_mode()
     let mut cmd = json!({"type":"runtime-request.respond","threadId":id,"requestId":"stale","commandId":"a","decision":"accept"});
     assert!(bridge::execute(&mut app, &cmd, false, [0; 32]).is_err());
     assert!(receive.try_recv().is_err());
-    cmd["requestId"] = json!(format!("{}-9", Uuid::nil()));
+    cmd["requestId"] = json!(bridge::request_id(&app, &key, 9));
     bridge::execute(&mut app, &cmd, false, [0; 32]).unwrap();
     assert_eq!(receive.try_recv(), Ok(Reply::Allow));
     assert!(bridge::execute(&mut app,&json!({"type":"thread.runtime-mode.set","threadId":id,"commandId":"b","runtimeMode":"full-access"}),false,[1;32]).is_err());
@@ -282,7 +282,7 @@ fn the_phone_cannot_answer_private_questions_or_reply_to_the_wrong_id() {
             },
             answer: send,
         });
-        let mut cmd = json!({"type":"runtime-request.respond","threadId":id,"requestId":format!("{}-10",Uuid::nil()),"commandId":"a"});
+        let mut cmd = json!({"type":"runtime-request.respond","threadId":id,"requestId":bridge::request_id(&app,&key,10),"commandId":"a"});
         for answers in [
             json!({"answer":"other"}),
             json!({"tests":" "}),
@@ -920,4 +920,62 @@ fn fresh_context_binds_a_new_native_session_and_keeps_the_original_thread() {
     assert_eq!(pair.member(key.harness), Some(&next));
     assert_ne!(pair.prefix(&key), pair.prefix(&next));
     assert!(app.pairs.fresh(&app.settings, &key, key.clone()).is_err());
+}
+
+#[test]
+fn late_reviews_and_equal_approval_numbers_stay_with_their_own_jobs() {
+    use crate::runner::{Review, Update};
+    let mut app = fixture();
+    let first = app.selected.clone().unwrap();
+    scenes::open(&mut app, "Retry billing client");
+    let other = app.selected.clone().unwrap();
+    let mut replies = vec![];
+    for key in [&first, &other] {
+        let c = app.composers.get_mut(key).unwrap();
+        c.cancel = Some(tokio::sync::watch::channel(false).0);
+        c.generation = 3;
+        c.record.job = Some(Uuid::new_v4());
+        let (answer, rx) = oneshot::channel();
+        replies.push(rx);
+        app.turn_update(
+            key.clone(),
+            3,
+            Update::Approval(Approval {
+                id: 1,
+                title: "Reviewer".into(),
+                detail: "cargo test".into(),
+                prompt: Prompt::Command,
+                answer,
+            }),
+        );
+    }
+    let review = Review {
+        thread: "child".into(),
+        turn: "n1".into(),
+        text: "Only in the first Session".into(),
+    };
+    for _ in 0..2 {
+        app.turn_update(first.clone(), 3, Update::Review(review.clone()));
+    }
+    let row = |key| bridge::row(&app, app.catalog.live().get(key).unwrap());
+    let a = row(&first);
+    let b = row(&other);
+    assert_eq!(a.reviews, vec![review]);
+    assert!(b.reviews.is_empty());
+    let request = a.pending.as_ref().unwrap().id.clone();
+    assert_ne!(request, b.pending.unwrap().id);
+    let snapshot = wire::thread(Uuid::nil(), a, &Default::default(), None, None).unwrap();
+    assert_eq!(
+        snapshot["projection"]["messages"]
+            .to_string()
+            .matches("Only in the first Session")
+            .count(),
+        1
+    );
+    let cmd = json!({"requestId":request,"decision":"accept"});
+    assert!(bridge::answer(&mut app, &other, &cmd).is_err());
+    assert!(replies[1].try_recv().is_err());
+    bridge::answer(&mut app, &first, &cmd).unwrap();
+    assert_eq!(replies[0].try_recv(), Ok(Reply::Allow));
+    assert!(bridge::answer(&mut app, &first, &cmd).is_err());
 }

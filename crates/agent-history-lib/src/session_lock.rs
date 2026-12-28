@@ -227,6 +227,66 @@ impl AgentHistory {
         live
     }
 
+    pub fn claude_session_pid(&self, id: &str) -> Option<u32> {
+        claude_records(self.claude_projects_dir())
+            .find(|r| r.session_id == id && r.owner_alive())
+            .map(|r| r.pid)
+    }
+
+    pub fn worker_path(&self, harness: Harness, id: &str) -> std::path::PathBuf {
+        let name: String = id.bytes().map(|b| format!("{b:02x}")).collect();
+        self.data_dir()
+            .join("workers-v1/owners")
+            .join(format!("{}-{name}", harness.badge()))
+    }
+
+    /// The idle marker is valid only while locked by the owner in this Profile.
+    pub fn idle_worker(&self, harness: Harness, id: &str) -> bool {
+        File::open(self.worker_path(harness, id).join("idle"))
+            .is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+    }
+
+    pub fn visible_workers(&self) -> Vec<LiveSession> {
+        self.live_sessions()
+            .into_iter()
+            .filter(|s| !self.idle_worker(s.harness, &s.id))
+            .collect()
+    }
+
+    pub fn view_worker(&self, meta: &ConversationMeta) {
+        if self.idle_worker(meta.harness, &meta.id) {
+            let _ = File::create(self.worker_path(meta.harness, &meta.id).join("view"));
+        }
+    }
+
+    pub fn release_worker(&self, meta: &ConversationMeta) -> Result<()> {
+        if self.idle_worker(meta.harness, &meta.id) {
+            let path = self.worker_path(meta.harness, &meta.id);
+            let generation = fs::read_to_string(path.join("generation"))?;
+            if !generation.is_empty()
+                && generation.len() <= 40
+                && generation.chars().all(|c| c.is_ascii_hexdigit())
+            {
+                File::create(path.join(format!("release-{generation}")))?;
+                for _ in 0..100 {
+                    if !self.turn_in_progress(meta) {
+                        return Ok(());
+                    }
+                    if fs::read_to_string(path.join("generation")).ok().as_ref()
+                        != Some(&generation)
+                    {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        }
+        if self.turn_in_progress(meta) {
+            return Err(HistoryError::SessionRunning("Interlinked"));
+        }
+        Ok(())
+    }
+
     fn turn_lock_path(&self, meta: &ConversationMeta) -> std::path::PathBuf {
         // IDs also come from imported transcripts. Keep path separators out of lock names.
         let id: String = meta.id.bytes().map(|b| format!("{b:02x}")).collect();

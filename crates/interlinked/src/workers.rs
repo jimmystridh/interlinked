@@ -91,6 +91,7 @@ pub enum Message {
         result: Result<crate::providers::Health, String>,
     },
     AccountStatus(String),
+    ProfileReady(String, Result<(), String>),
     Attached {
         key: SessionKey,
         file: std::path::PathBuf,
@@ -639,7 +640,7 @@ impl Workers {
                         .chain(requests.try_iter())
                         .collect::<std::collections::HashMap<_, _>>();
                     for (key, meta) in pending {
-                        let blocker = history.blocker(&meta);
+                        let blocker = history.admission_blocker(&meta);
                         if !outbox.send(Message::Blocker { key, blocker }) {
                             return;
                         }
@@ -661,7 +662,7 @@ impl Workers {
                 let _ = blockers.send((key, meta));
                 None
             }
-            None => Some(self.history.blocker(&meta)),
+            None => Some(self.history.admission_blocker(&meta)),
         }
     }
 

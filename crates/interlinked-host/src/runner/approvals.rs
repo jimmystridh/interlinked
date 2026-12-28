@@ -91,6 +91,18 @@ impl Drop for Withdraw<'_> {
 
 impl Channel {
     pub async fn ask(&self, prompt: Prompt, title: String, detail: String) -> Reply {
+        self.ask_observer(prompt, title, detail)
+            .await
+            .unwrap_or_default()
+    }
+
+    /// A vanished observer has made no decision. The durable owner keeps waiting.
+    pub async fn ask_observer(
+        &self,
+        prompt: Prompt,
+        title: String,
+        detail: String,
+    ) -> Option<Reply> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let (answer, response) = oneshot::channel();
@@ -104,8 +116,8 @@ impl Channel {
         }));
         tokio::select! {
             biased;
-            _ = self.stopped() => Reply::Decline,
-            reply = response => reply.unwrap_or_default(),
+            _ = self.stopped() => None,
+            reply = response => reply.ok(),
         }
     }
 

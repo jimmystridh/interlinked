@@ -1,5 +1,15 @@
 #!/bin/sh
 set -eu
+printf 'start %s\n' "$$" >> lifecycle
+trap 'printf "exit %s\n" "$$" >> lifecycle' EXIT
+barrier() {
+    count=0
+    while [ ! -f "$1" ]; do
+        count=$((count+1))
+        if [ "$count" -ge 500 ]; then exit 90; fi
+        sleep 0.02
+    done
+}
 printf '%s\n' "$@" > args
 printf '%s' "${CLAUDE_CONFIG_DIR-<unset>}" > home
 session=session-1
@@ -7,6 +17,7 @@ while [ "$#" -gt 1 ]; do
     case "$1" in
         --mcp-config) cp "$2" mcp.json ;;
         --session-id) session=$2 ;;
+        --resume) if [ -f reuse ]; then session=$2; fi ;;
     esac
     shift
 done
@@ -28,6 +39,29 @@ while IFS= read -r line; do
         esac
         printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$id" ;;
       *'"type":"user"'*)
+        if [ -f reuse ]; then
+            printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
+            printf '{"type":"result","subtype":"success","duration_ms":42,"duration_api_ms":40,"is_error":false,"num_turns":1,"session_id":"%s","result":"Done"}\n' "$session"
+            printf '{"type":"system","subtype":"session_state_changed","session_id":"%s","state":"idle"}\n' "$session"
+            if [ -f spontaneous ]; then
+                barrier wake
+                printf '{"type":"result","subtype":"success","duration_ms":42,"duration_api_ms":40,"is_error":false,"num_turns":1,"session_id":"%s","result":"Native continuation"}\n' "$session"
+                printf '{"type":"system","subtype":"session_state_changed","session_id":"%s","state":"idle"}\n' "$session"
+            fi
+            continue
+        fi
+        if [ -f late-child ]; then
+            echo '{"type":"system","subtype":"init","session_id":"session-1"}'
+            echo '{"type":"system","subtype":"task_started","session_id":"session-1","task_type":"local_agent","task_id":"a1","run_id":"zz","description":"Review","is_backgrounded":true}'
+            echo '{"type":"result","subtype":"success","duration_ms":42,"duration_api_ms":40,"is_error":false,"num_turns":1,"session_id":"session-1","result":"Started review"}'
+            echo '{"type":"system","subtype":"session_state_changed","session_id":"session-1","state":"idle"}'
+            echo '{"type":"system","subtype":"background_tasks_changed","session_id":"session-1","tasks":[]}'
+            if [ -f missing-notification ]; then continue; fi
+            barrier complete
+            echo '{"type":"system","subtype":"task_notification","session_id":"session-1","task_id":"a1","run_id":"zz","status":"completed"}'
+            echo '{"type":"result","subtype":"success","duration_ms":42,"duration_api_ms":40,"is_error":false,"num_turns":1,"session_id":"session-1","result":"Review finished"}'
+            continue
+        fi
         if [ -f background-idle ]; then
             echo '{"type":"system","subtype":"init","session_id":"session-1"}'
             echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"Agent resumed"}]},"tool_use_result":{"success":true,"resumedAgentId":"a1","revivedAgentId":"a1"}}'

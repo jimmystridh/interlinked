@@ -4,6 +4,28 @@ Where each Harness keeps its history, what Interlinked reads and writes, and how
 
 All paths are below `$HOME`. Every root can be pointed elsewhere through `HistoryRoots` (the fixture home in `fixtures.rs` does exactly that).
 
+## Interlinked Session workers
+
+Under each Profile's data root, `workers-v1/owners/` contains per-Harness
+bindings with filesystem-safe Session IDs, a generation, an OS-locked idle
+marker, expiring view signals and release requests. A status file records
+opaque runtime and job identifiers, use count and state. A retained marker
+describes a listening child or inconclusive probe. Use OS locks for liveness.
+A leftover file alone never proves a writer exists. The existing shared
+`turn-locks/` guard stays held through SDK shutdown.
+
+The executable-specific subdirectory under `workers-v1/` contains admission
+and liveness locks and a fresh mailbox incarnation. The `continuations/`
+directory links a previous job UUID to the next UUID when a parked runtime
+reports native work. No prompt accompanies this link. Only job IDs travel
+through that mailbox. Each `turns/<uuid>/` owns its private, bounded input,
+ordered controls, event journal, closed-request markers, worker lock and
+finish marker. Input is consumed once. Journals can contain sensitive
+conversation and approval contents. Completed journals age out after a day
+on subsequent launches. Interlinked stores Codex review results and job
+recovery state with the Session in `workspace/drafts.json`. The Harness
+remains authoritative for the native Transcript.
+
 ## Claude Code
 
 | What | Where |

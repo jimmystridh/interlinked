@@ -1,0 +1,1049 @@
+//! An app-server has a single reader. Install routes before writing turn/start.
+use super::*;
+use codex_sdk_rs::{
+    ApprovalDecision, ApprovalRequest, ApprovalResponse, AsyncThread, Notification,
+};
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::{Mutex, Weak};
+use tokio::sync::{mpsc, oneshot};
+use uuid::Uuid;
+
+type Routes = Arc<Mutex<Table>>;
+
+#[derive(Default)]
+struct Table {
+    roots: HashSet<String>,
+    routes: HashMap<String, Route>,
+    closing: HashMap<String, oneshot::Sender<()>>,
+    unconfirmed: HashSet<String>,
+    retired: VecDeque<(String, String)>,
+    early: VecDeque<Notification>,
+    dead: bool,
+}
+
+#[derive(Clone)]
+struct Route {
+    root: String,
+    turn: Option<String>,
+    starting: bool,
+    mode: Mode,
+    ui: watch::Receiver<Option<Channel>>,
+    events: mpsc::Sender<Notification>,
+    requests: watch::Sender<usize>,
+}
+
+struct PendingRequest(watch::Sender<usize>);
+
+impl Drop for PendingRequest {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count -= 1);
+    }
+}
+
+fn children(event: &Notification) -> Vec<String> {
+    if event.method != "item/completed" && event.method != "item/started" {
+        return vec![];
+    }
+    let params = event.payload.params();
+    let item = &params["item"];
+    if item["type"] != "collabAgentToolCall"
+        || item["status"] == "failed"
+        || !matches!(
+            item["tool"].as_str(),
+            Some("spawnAgent" | "sendInput" | "resumeAgent")
+        )
+    {
+        return vec![];
+    }
+    item["receiverThreadIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().filter(|s| !s.is_empty()).map(String::from))
+        .collect()
+}
+
+impl Table {
+    fn observe(&mut self, ev: Option<&Notification>) {
+        let Some(ev) = ev else {
+            self.dead = true;
+            self.routes.clear();
+            self.closing.clear();
+            return;
+        };
+        if ev.method == "thread/started" {
+            let p = ev.payload.params();
+            let t = &p["thread"];
+            if let (Some(id), Some(parent)) = (
+                t["id"].as_str(),
+                t["parentThreadId"].as_str().or_else(|| {
+                    t["source"]["subAgent"]["thread_spawn"]["parent_thread_id"].as_str()
+                }),
+            ) {
+                self.register(parent, id);
+            }
+        }
+        let Some(id) = ev.thread_id() else { return };
+        if ev.method == "thread/closed" {
+            if let Some(tx) = self.closing.remove(id) {
+                let _ = tx.send(());
+            }
+        }
+        let Some(route) = self.routes.get_mut(id) else {
+            if ev.turn_id().is_some() && !self.roots.contains(id) && !self.routes.is_empty() {
+                if self.early.len() == 256 {
+                    self.early.pop_front();
+                }
+                self.early.push_back(ev.clone());
+            }
+            return;
+        };
+        if route.ui.borrow().is_none() && route.turn.is_none() && ev.method != "turn/started" {
+            if ev.method == "thread/closed" && route.root == id {
+                self.routes.retain(|_, r| r.root != id);
+            }
+            return;
+        }
+        if let Some(turn) = ev.turn_id() {
+            if self.retired.contains(&(id.into(), turn.into())) && ev.method != "item/completed" {
+                return;
+            }
+            if route.turn.is_none() && (route.starting || ev.method == "turn/started") {
+                route.turn = Some(turn.into());
+            }
+            if route.turn.as_deref() != Some(turn) && ev.method != "item/completed" {
+                return;
+            }
+        }
+        if route.events.try_send(ev.clone()).is_err() {
+            let key = route.root.clone();
+            self.routes.retain(|_, r| r.root != key);
+            return;
+        }
+        for child in children(ev) {
+            self.register(id, &child);
+        }
+    }
+
+    fn register(&mut self, parent: &str, id: &str) {
+        if self.roots.contains(id) || self.routes.contains_key(id) {
+            return;
+        }
+        if let Some(from) = self.routes.get(parent) {
+            self.routes.insert(
+                id.into(),
+                Route {
+                    turn: None,
+                    starting: true,
+                    ..from.clone()
+                },
+            );
+            let mut early = std::mem::take(&mut self.early);
+            while let Some(event) = early.pop_front() {
+                if event.thread_id() == Some(id) {
+                    self.observe(Some(&event));
+                } else {
+                    self.early.push_back(event);
+                }
+            }
+        }
+    }
+
+    fn approval(&mut self, request: &ApprovalRequest) -> Option<(String, Route, PendingRequest)> {
+        let (thread, turn) = match request {
+            ApprovalRequest::Command(v) => (&v.thread_id, Some(&v.turn_id)),
+            ApprovalRequest::FileChange(v) => (&v.thread_id, Some(&v.turn_id)),
+            ApprovalRequest::Permissions(v) => (&v.thread_id, Some(&v.turn_id)),
+            ApprovalRequest::UserInput(v) => (&v.thread_id, Some(&v.turn_id)),
+            ApprovalRequest::Elicitation(v) => (&v.thread_id, v.turn_id.as_ref()),
+            _ => return None,
+        };
+        let route = self.routes.get_mut(thread)?;
+        if let Some(turn) = turn {
+            if self.retired.contains(&(thread.clone(), turn.clone())) {
+                return None;
+            }
+            if route.starting && route.turn.is_none() {
+                route.turn = Some(turn.clone())
+            }
+            if route.turn.as_ref() != Some(turn) {
+                return None;
+            }
+        } else if route.turn.is_none() {
+            return None;
+        }
+        route.requests.send_modify(|count| *count += 1);
+        Some((
+            thread.clone(),
+            route.clone(),
+            PendingRequest(route.requests.clone()),
+        ))
+    }
+}
+
+async fn answer(
+    target: Option<(String, Route, PendingRequest)>,
+    request: ApprovalRequest,
+) -> ApprovalResponse {
+    let Some((id, mut r, _pending)) = target else {
+        return ApprovalResponse::Decline;
+    };
+    let ui = {
+        let Ok(ready) = r.ui.wait_for(Option::is_some).await else {
+            return ApprovalResponse::Decline;
+        };
+        ready.clone().unwrap()
+    };
+    if *ui.stop.borrow() {
+        return ApprovalResponse::Decline;
+    }
+    match (r.mode, request) {
+        (Mode::Full, ApprovalRequest::Command(_) | ApprovalRequest::FileChange(_)) => {
+            ApprovalResponse::Decision(ApprovalDecision::Accept)
+        }
+        (Mode::Full, ApprovalRequest::Permissions(p)) => ApprovalResponse::Permissions {
+            permissions: p.permissions,
+            scope: codex_sdk_rs::PermissionGrantScope::Turn,
+        },
+        (Mode::Edits, ApprovalRequest::FileChange(c)) if c.grant_root.is_none() => {
+            ApprovalResponse::Decision(ApprovalDecision::Accept)
+        }
+        (_, request) => ui.review(&id, request).await,
+    }
+}
+
+struct Server {
+    id: Uuid,
+    client: AsyncCodex,
+    routes: Routes,
+    share: bool,
+    shutdown: tokio::sync::OnceCell<()>,
+    pid: Option<u32>,
+}
+type Cell = tokio::sync::OnceCell<Server>;
+static POOL: OnceLock<Mutex<HashMap<[u8; 32], Weak<Cell>>>> = OnceLock::new();
+
+impl Server {
+    async fn start(req: &Request, probe: bool) -> Result<Self> {
+        let routes = Routes::default();
+        let table = routes.clone();
+        let config = CodexConfig {
+            config_overrides: req
+                .servers
+                .iter()
+                .map(crate::mcp::Server::codex)
+                .chain(crate::mcp::catalog::codex_skills(&req.hidden_skills))
+                .collect(),
+            codex_bin: Some(req.binary.clone()),
+            cwd: Some(req.cwd.clone().into()),
+            env: [
+                ("PATH".into(), req.path.clone()),
+                ("CODEX_HOME".into(), req.home.clone().into()),
+            ]
+            .into(),
+            client_name: "interlinked".into(),
+            client_title: "Interlinked".into(),
+            ..Default::default()
+        }
+        .with_async_approval_handler(move |request| {
+            let target = table.lock().unwrap().approval(&request);
+            async move { Ok(answer(target, request).await) }
+        });
+        let client = AsyncCodex::new(config);
+        let table = routes.clone();
+        client
+            .observe(move |event| table.lock().unwrap().observe(event))
+            .await?;
+        let pid = client.process_id().await?;
+        let share = probe
+            && matches!(
+                timeout(
+                    Duration::from_secs(2),
+                    client.unsubscribe_thread(&Uuid::new_v4().to_string())
+                )
+                .await,
+                Ok(Ok(_))
+            );
+        Ok(Self {
+            id: Uuid::new_v4(),
+            client,
+            routes,
+            share,
+            shutdown: Default::default(),
+            pid,
+        })
+    }
+
+    async fn stop(&self) {
+        self.shutdown
+            .get_or_init(|| async {
+                let _ = self.client.close().await;
+            })
+            .await;
+    }
+
+    async fn unload(&self, thread: &str) -> bool {
+        let (tx, rx) = oneshot::channel();
+        self.routes
+            .lock()
+            .unwrap()
+            .closing
+            .insert(thread.into(), tx);
+        let result = timeout(INTERRUPT_WAIT, async {
+            match self.client.unsubscribe_thread(thread).await {
+                Ok(true) => rx.await.is_ok(),
+                Ok(false) => true,
+                Err(_) => false,
+            }
+        })
+        .await
+        .unwrap_or(false);
+        self.routes.lock().unwrap().closing.remove(thread);
+        result
+    }
+}
+
+pub(super) struct Connection {
+    server: Arc<Cell>,
+    thread: AsyncThread,
+    children: HashSet<String>,
+    dormant: Option<Dormant>,
+}
+
+struct Dormant {
+    requests: watch::Receiver<usize>,
+    gate: watch::Sender<Option<Channel>>,
+    events: mpsc::Receiver<Notification>,
+}
+
+fn policy(mode: Mode) -> (Sandbox, ApprovalMode) {
+    match mode {
+        Mode::ReadOnly => (Sandbox::ReadOnly, ApprovalMode::DenyAll),
+        Mode::Supervised | Mode::Edits => (Sandbox::WorkspaceWrite, ApprovalMode::User),
+        Mode::Full => (Sandbox::FullAccess, ApprovalMode::DenyAll),
+        Mode::Auto => (Sandbox::WorkspaceWrite, ApprovalMode::AutoReview),
+    }
+}
+
+impl Connection {
+    fn server(&self) -> &Server {
+        self.server.get().unwrap()
+    }
+    pub(super) fn id(&self) -> &str {
+        &self.thread.id
+    }
+    pub(super) fn runtime(&self) -> Uuid {
+        self.server().id
+    }
+    pub(super) fn pid(&self) -> Option<u32> {
+        self.server().pid
+    }
+    pub(super) fn alive(&self) -> bool {
+        let table = self.server().routes.lock().unwrap();
+        !table.dead && (self.dormant.is_none() || table.routes.contains_key(&self.thread.id))
+    }
+
+    pub(super) async fn open(req: &Request, pool: Option<[u8; 32]>) -> Result<Self> {
+        let mut cell = if let Some(key) = pool {
+            let mut cells = POOL.get_or_init(Default::default).lock().unwrap();
+            cells.retain(|_, weak| weak.strong_count() > 0);
+            let slot = cells.entry(key).or_default();
+            slot.upgrade()
+                .filter(|s| s.get().is_none_or(|v| !v.routes.lock().unwrap().dead))
+                .unwrap_or_else(|| {
+                    let s = Arc::new(Cell::new());
+                    *slot = Arc::downgrade(&s);
+                    s
+                })
+        } else {
+            Arc::new(Cell::new())
+        };
+        let server = cell
+            .get_or_try_init(|| Server::start(req, pool.is_some()))
+            .await?;
+        if pool.is_some() && !server.share && Arc::strong_count(&cell) > 1 {
+            cell = Arc::new(Cell::new_with(Some(Server::start(req, false).await?)));
+        }
+        let server = cell.get().unwrap();
+        let client = &server.client;
+        let (sandbox, approval) = policy(req.mode);
+        let thread = if let Some(parent) = &req.fork {
+            client
+                .thread_fork_with(
+                    parent,
+                    &codex_sdk_rs::ThreadForkOptions {
+                        cwd: Some(req.cwd.clone()),
+                        model: req.choice.model(),
+                        sandbox: Some(sandbox),
+                        approval_mode: Some(approval),
+                        include_turns: Some(false),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .context("Codex could not fork this thread")?
+        } else if req.new_session {
+            client
+                .thread_start_with(&ThreadStartOptions {
+                    cwd: Some(req.cwd.clone()),
+                    model: req.choice.model(),
+                    sandbox: Some(sandbox),
+                    approval_mode: approval,
+                    ..Default::default()
+                })
+                .await
+                .context("Codex could not start a session")?
+        } else {
+            client
+                .thread_resume_with(
+                    &req.id,
+                    &ThreadResumeOptions {
+                        cwd: Some(req.cwd.clone()),
+                        model: req.choice.model(),
+                        sandbox: Some(sandbox),
+                        approval_mode: Some(approval),
+                        include_turns: Some(false),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .context("Codex could not resume this session")?
+        };
+        ensure!(
+            !thread.id.is_empty() && (req.new_session || thread.id == req.id),
+            "Codex returned a different thread"
+        );
+        ensure!(
+            req.fork.as_ref() != Some(&thread.id),
+            "Codex returned the parent instead of a fork"
+        );
+        ensure!(
+            server
+                .routes
+                .lock()
+                .unwrap()
+                .roots
+                .insert(thread.id.clone()),
+            "Codex thread already loaded"
+        );
+        Ok(Self {
+            server: cell,
+            thread,
+            children: HashSet::new(),
+            dormant: None,
+        })
+    }
+
+    pub(super) async fn close(self) {
+        let root = self.thread.id.clone();
+        let server = self.server();
+        server
+            .routes
+            .lock()
+            .unwrap()
+            .routes
+            .retain(|_, r| r.root != root);
+        let shared = {
+            let mut pool = POOL.get_or_init(Default::default).lock().unwrap();
+            let shared = Arc::strong_count(&self.server) > 1;
+            if !shared {
+                pool.retain(|_, s| !s.ptr_eq(&Arc::downgrade(&self.server)));
+            }
+            shared
+        };
+        if shared {
+            for id in self.children.iter().chain([&root]) {
+                if !server.unload(id).await && !server.routes.lock().unwrap().dead {
+                    // Do not admit more threads or trust a second unsubscribe after
+                    // losing the close notification. Hold every affected guard until exit.
+                    POOL.get()
+                        .unwrap()
+                        .lock()
+                        .unwrap()
+                        .retain(|_, s| !s.ptr_eq(&Arc::downgrade(&self.server)));
+                    server
+                        .routes
+                        .lock()
+                        .unwrap()
+                        .unconfirmed
+                        .insert(root.clone());
+                    loop {
+                        let draining = server.routes.lock().unwrap().unconfirmed.len();
+                        if Arc::strong_count(&self.server) <= draining {
+                            server.stop().await;
+                            break;
+                        }
+                        if server.routes.lock().unwrap().dead {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                    break;
+                }
+            }
+        }
+        server.routes.lock().unwrap().roots.remove(&root);
+        if let Some(cell) = Arc::into_inner(self.server) {
+            cell.get().unwrap().stop().await;
+        }
+    }
+
+    pub(super) async fn execute(&mut self, req: &mut Request, ui: &Channel) -> Result<()> {
+        let id = self.thread.id.clone();
+        if req.compact {
+            return compact_codex(&self.thread, ui).await;
+        }
+        if req.new_session {
+            ui.send(Update::Bound(id.clone()));
+        }
+        let Some(input) = codex_input(
+            &self.thread,
+            ui,
+            &req.prompt,
+            &req.draft,
+            req.transfer,
+            &req.ledger,
+        )
+        .await?
+        else {
+            return Ok(());
+        };
+        let (sandbox, approval) = policy(req.mode);
+        let options = TurnOptions {
+            approval_mode: Some(approval),
+            sandbox: Some(sandbox),
+            model: req.choice.model(),
+            service_tier: req.choice.tier.clone(),
+            effort: req
+                .choice
+                .effort
+                .clone()
+                .map(serde_json::Value::String)
+                .map(serde_json::from_value)
+                .transpose()?,
+            ..Default::default()
+        };
+        let mut route = self.route(req.mode, ui)?;
+        let result = self
+            .turns(
+                &options,
+                &mut req.commands,
+                ui,
+                &mut route,
+                Some(input),
+                req.new_session,
+            )
+            .await;
+        self.complete(result, route, ui).await
+    }
+
+    fn route(&mut self, mode: Mode, ui: &Channel) -> Result<Dormant> {
+        let id = self.thread.id.clone();
+        let (events, rx) = mpsc::channel(2048);
+        let (gate, channel) = watch::channel(Some(ui.clone()));
+        let (requests, count) = watch::channel(0);
+        let route = Route {
+            requests,
+            events,
+            mode,
+            ui: channel,
+            root: id.clone(),
+            turn: None,
+            starting: true,
+        };
+        let mut table = self.server().routes.lock().unwrap();
+        ensure!(
+            !table.dead && (self.dormant.is_none() || table.routes.contains_key(&id)),
+            "Codex disconnected before the send"
+        );
+        ensure!(
+            !self.awakened(),
+            "Native work just started. Wait for the Session to reconnect."
+        );
+        table.routes.retain(|_, r| r.root != id);
+        table.routes.insert(id.clone(), route);
+        for child in &self.children {
+            table.register(&id, child);
+        }
+        Ok(Dormant {
+            requests: count,
+            gate,
+            events: rx,
+        })
+    }
+    pub(super) fn awakened(&self) -> bool {
+        self.dormant.as_ref().is_some_and(|p| !p.events.is_empty())
+    }
+    pub(super) async fn resume_activity(
+        &mut self,
+        ui: &Channel,
+        mut commands: tokio::sync::mpsc::UnboundedReceiver<TurnCommand>,
+    ) -> Result<()> {
+        let mut pending = self.dormant.take().context("No native activity")?;
+        pending.gate.send_replace(Some(ui.clone()));
+        let result = self
+            .turns(
+                &TurnOptions::default(),
+                &mut commands,
+                ui,
+                &mut pending,
+                None,
+                false,
+            )
+            .await;
+        self.complete(result, pending, ui).await
+    }
+
+    async fn complete(&mut self, result: Result<()>, route: Dormant, ui: &Channel) -> Result<()> {
+        let parked = result.is_ok() && !*ui.stop.borrow();
+        let id = self.thread.id.clone();
+        let table = self.server().routes.clone();
+        let mut interrupts = vec![];
+        {
+            let mut table = table.lock().unwrap();
+            table.routes.retain(|thread, r| {
+                if r.root != id {
+                    return true;
+                }
+                if thread != &id {
+                    self.children.insert(thread.clone());
+                }
+                if parked {
+                    return true;
+                }
+                if let Some(turn) = &r.turn {
+                    interrupts.push((thread.clone(), turn.clone()))
+                }
+                false
+            });
+        }
+        if parked {
+            self.dormant = Some(route);
+        }
+        for (thread, turn) in interrupts {
+            let _ = timeout(
+                INTERRUPT_WAIT,
+                self.server().client.interrupt_turn(&thread, &turn),
+            )
+            .await;
+        }
+        result
+    }
+    async fn turns(
+        &self,
+        options: &TurnOptions,
+        commands: &mut tokio::sync::mpsc::UnboundedReceiver<TurnCommand>,
+        ui: &Channel,
+        route: &mut Dormant,
+        input: Option<Vec<codex_sdk_rs::InputItem>>,
+        new_session: bool,
+    ) -> Result<()> {
+        let Dormant {
+            events,
+            gate,
+            requests,
+        } = route;
+        let thread = &self.thread;
+        let table = &self.server().routes;
+        let start = |input: Vec<codex_sdk_rs::InputItem>| async {
+            {
+                let mut routes = table.lock().unwrap();
+                let r = routes
+                    .routes
+                    .get_mut(&thread.id)
+                    .context("Codex disconnected")?;
+                r.starting = true;
+                r.turn = None;
+            }
+            let start = thread.turn_with(input, options);
+            tokio::pin!(start);
+            let turn = tokio::select! {
+                result=&mut start=>result?,
+                _=ui.stopped()=>timeout(INTERRUPT_WAIT,&mut start).await.context("Codex did not acknowledge the interrupted turn")??,
+            };
+            drop(turn.stream()?);
+            {
+                let mut routes = table.lock().unwrap();
+                let r = routes
+                    .routes
+                    .get_mut(&thread.id)
+                    .context("Codex disconnected")?;
+                ensure!(
+                    r.turn.as_ref().is_none_or(|t| t == &turn.id),
+                    "Mismatched Codex turn"
+                );
+                r.starting = false;
+                r.turn = Some(turn.id.clone());
+            }
+            ui.send(Update::Foreground(turn.id.clone()));
+            Ok::<_, anyhow::Error>(turn)
+        };
+        let native_activity = input.is_none();
+        let mut first = native_activity;
+        let mut automatic = None;
+        let mut turn = if let Some(input) = input {
+            Some(start(input).await?)
+        } else {
+            None
+        };
+        if !new_session {
+            ui.send(Update::Bound(thread.id.clone()));
+        }
+        ui.working("Working");
+        let mut summary = String::new();
+        let mut questions = tokio::task::JoinSet::<Option<String>>::new();
+        let mut pending = BTreeMap::<String, BackgroundAgent>::new();
+        let mut results = HashMap::<String, String>::new();
+        let mut outstanding = BTreeMap::<(String, String, String), BackgroundAgent>::new();
+        let mut launches = HashSet::new();
+        let mut last = AgentActivity::default();
+        loop {
+            let next = AgentActivity {
+                waiting: turn.is_none() && automatic.is_none(),
+                running: pending
+                    .values()
+                    .chain(outstanding.values())
+                    .cloned()
+                    .collect(),
+            };
+            if next != last {
+                last = next.clone();
+                ui.send(Update::Agents(next));
+            }
+            if !first
+                && turn.is_none()
+                && automatic.is_none()
+                && pending.is_empty()
+                && outstanding.is_empty()
+                && questions.is_empty()
+            {
+                let mut routes = table.lock().unwrap();
+                if events.is_empty() && *requests.borrow() == 0 {
+                    ensure!(
+                        !routes.dead && routes.routes.contains_key(&thread.id),
+                        "Codex disconnected before settlement"
+                    );
+                    for r in routes.routes.values_mut().filter(|r| r.root == thread.id) {
+                        r.starting = false;
+                    }
+                    gate.send_replace(None);
+                    return Ok(());
+                }
+            }
+            let event = tokio::select! {
+                biased;
+                _=ui.stopped()=>return Ok(()),
+                Some(reply)=questions.join_next(), if !questions.is_empty()=>{
+                    if let (Some(text),Some(active))=(reply?,turn.as_ref()){
+                        match timeout(Duration::from_secs(10),active.steer(text)).await{
+                            Ok(Ok(_))=>ui.working("Answer sent"),
+                            _=>ui.working("Could not confirm answer. Check the conversation."),
+                        }
+                    }
+                    continue;
+                }
+                Ok(()) = requests.changed() => continue,
+                event=events.recv()=>event.context("Codex disconnected before completing the turn")?,
+                Some(TurnCommand::Steer(text))=commands.recv()=>{
+                    if native_activity || automatic.is_some(){ui.send(Update::Steered(Err("Wait for the native response before sending.".into())));continue}
+                    if let Some(active)=&turn{
+                        let result=timeout(Duration::from_secs(10),active.steer(text)).await.context("Steering timed out").and_then(|r|r.map(|_|()).map_err(Into::into));
+                        ui.send(Update::Steered(result.map_err(|e|e.to_string())));
+                    }else{
+                        match start(vec![codex_sdk_rs::InputItem::text(text)]).await {
+                            Ok(active)=>{turn=Some(active);ui.send(Update::Steered(Ok(())));}
+                            Err(e)=>{ui.send(Update::Steered(Err("Follow-up unconfirmed. Check the Session.".into())));return Err(e)}
+                        }
+                    }
+                    continue;
+                }
+            };
+            first = false;
+            let origin = event.thread_id().unwrap_or_default().to_owned();
+            let native = event.turn_id().unwrap_or_default().to_owned();
+            if event.method == "thread/closed" {
+                if origin != thread.id && !pending.contains_key(&origin) {
+                    continue;
+                }
+                bail!("Codex closed a thread before its work settled")
+            }
+            if event.method == "turn/completed" {
+                let mut t = table.lock().unwrap();
+                let pair = (origin.clone(), native.clone());
+                if t.retired.contains(&pair) {
+                    continue;
+                }
+                if t.retired.len() == 2048 {
+                    t.retired.pop_front();
+                }
+                t.retired.push_back(pair);
+                if let Some(route) = t.routes.get_mut(&origin) {
+                    route.turn = None;
+                    route.starting = false;
+                }
+            }
+            let params = event.payload.params();
+            let item = &params["item"];
+            if let Some(item_id) = item["id"].as_str() {
+                let key = (origin.clone(), native.clone(), item_id.to_string());
+                if event.method == "item/started"
+                    && (matches!(
+                        item["type"].as_str(),
+                        Some("dynamicToolCall" | "mcpToolCall")
+                    ) || (item["type"] == "commandExecution" && item["processId"].is_string()))
+                {
+                    outstanding.insert(
+                        key,
+                        BackgroundAgent {
+                            id: item_id.into(),
+                            description: "Background task".into(),
+                            detail: item["tool"].as_str().unwrap_or("Running command").into(),
+                        },
+                    );
+                } else if event.method == "item/completed" {
+                    outstanding.remove(&key);
+                    if !turn.as_ref().is_some_and(|active| active.id == native)
+                        && table
+                            .lock()
+                            .unwrap()
+                            .retired
+                            .contains(&(origin.clone(), native.clone()))
+                    {
+                        continue;
+                    }
+                }
+            }
+            for child in children(&event) {
+                if !launches.insert((
+                    origin.clone(),
+                    native.clone(),
+                    item["id"].as_str().unwrap_or("").to_string(),
+                    child.clone(),
+                )) {
+                    continue;
+                }
+                if table
+                    .lock()
+                    .unwrap()
+                    .routes
+                    .get(&child)
+                    .is_some_and(|r| r.root == thread.id)
+                {
+                    pending.entry(child.clone()).or_insert(BackgroundAgent {
+                        id: child,
+                        description: "Background review".into(),
+                        detail: String::new(),
+                    });
+                }
+            }
+            if origin != thread.id {
+                if native.is_empty() {
+                    continue;
+                }
+                let work = pending
+                    .entry(origin.clone())
+                    .or_insert_with(|| BackgroundAgent {
+                        id: origin.clone(),
+                        description: "Background agent".into(),
+                        detail: String::new(),
+                    });
+                match event.payload {
+                    NotificationPayload::AgentMessageDelta(d) => {
+                        let text = results.entry(origin).or_default();
+                        if text.len() < 262144 {
+                            text.push_str(&d.delta);
+                        }
+                    }
+                    NotificationPayload::ItemStarted(item) => {
+                        work.detail = item.item.kind().unwrap_or("Working").to_string()
+                    }
+                    NotificationPayload::ItemCompleted(item) => {
+                        if let ThreadItem::AgentMessage(m) = item.item {
+                            results.insert(origin, m.text);
+                        }
+                    }
+                    NotificationPayload::TurnCompleted(done) => {
+                        pending.remove(&origin);
+                        let text = results
+                            .remove(&origin)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| {
+                                format!(
+                                    "Child Session ended ({:?}). Open its transcript to review.",
+                                    done.turn.status
+                                )
+                            });
+                        ui.send(Update::Review(Review {
+                            thread: origin,
+                            turn: native,
+                            text,
+                        }));
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            if turn.is_none() && event.method == "turn/started" {
+                ui.send(Update::Foreground(native.clone()));
+                automatic = Some(native.clone());
+            }
+            if !turn.as_ref().is_some_and(|active| active.id == native)
+                && automatic.as_ref() != Some(&native)
+            {
+                continue;
+            }
+            match event.payload {
+                NotificationPayload::Known(raw) | NotificationPayload::Unknown(raw)
+                    if event.method == "item/reasoning/summaryTextDelta" =>
+                {
+                    if let Some(delta) = raw.params.get("delta").and_then(|v| v.as_str()) {
+                        if summary.len() < 1800 {
+                            summary.extend(delta.chars().take(1800 - summary.len()));
+                            if summary.ends_with([' ', '.', '\n']) || summary.len() == delta.len() {
+                                ui.working(&format!(
+                                    "Thinking · {}",
+                                    summary.trim().trim_matches('*')
+                                ));
+                            }
+                        }
+                    }
+                }
+                NotificationPayload::ThreadTokenUsageUpdated(u) => {
+                    (ui.emit)(Update::Usage(ContextUsage {
+                        used: u.token_usage.last.total_tokens,
+                        limit: u.token_usage.model_context_window,
+                    }))
+                }
+                NotificationPayload::AgentMessageDelta(delta) => {
+                    (ui.emit)(Update::Delta(delta.delta))
+                }
+                NotificationPayload::ItemStarted(item) => {
+                    if let ThreadItem::Other(raw) = item.item {
+                        match raw.kind() {
+                            Some("commandExecution") => {
+                                let action =
+                                    raw.fields.get("commandActions").and_then(|a| a.get(0));
+                                let label = match action.and_then(|a| a["type"].as_str()) {
+                                    Some("read") => file_activity(
+                                        "Reading",
+                                        action.and_then(|a| a["path"].as_str()),
+                                    ),
+                                    Some("search") => "Searching files".into(),
+                                    Some("listFiles") => "Listing files".into(),
+                                    _ => "Running".into(),
+                                };
+                                ui.working(&command_activity(
+                                    &label,
+                                    raw.fields.get("command").and_then(|s| s.as_str()),
+                                ));
+                            }
+                            Some("fileChange") => {
+                                let path = raw
+                                    .fields
+                                    .get("changes")
+                                    .and_then(|a| a.get(0))
+                                    .and_then(|v| v["path"].as_str());
+                                ui.working(&file_activity("Editing", path));
+                                if let (Some(id), Some(changes)) = (
+                                    raw.id(),
+                                    raw.fields.get("changes").and_then(|v| v.as_array()),
+                                ) {
+                                    if !changes.is_empty() {
+                                        (ui.emit)(Update::FileChange {
+                                            item_id: id.into(),
+                                            description: approvals::describe_changes(changes),
+                                        });
+                                    }
+                                }
+                            }
+                            Some("mcpToolCall" | "dynamicToolCall") => {
+                                let tool = raw
+                                    .fields
+                                    .get("tool")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("tool");
+                                ui.working(&format!("Using {tool}"));
+                            }
+                            Some("webSearch") => ui.working("Searching the web"),
+                            Some("collabAgentToolCall") => ui.working("Coordinating agents"),
+                            Some("contextCompaction") => ui.working("Compacting context…"),
+                            Some("reasoning") => {
+                                summary.clear();
+                                ui.working("Thinking");
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                NotificationPayload::ItemCompleted(item) => {
+                    if let ThreadItem::Other(raw) = &item.item {
+                        if raw.kind() == Some("reasoning") {
+                            let provided = raw
+                                .fields
+                                .get("summary")
+                                .and_then(|v| v.as_array())
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|v| v.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            let summary = if provided.is_empty() {
+                                summary.as_str()
+                            } else {
+                                provided.as_str()
+                            };
+                            if !summary.trim().is_empty() {
+                                ui.working(&format!(
+                                    "Thinking · {}",
+                                    summary
+                                        .trim()
+                                        .trim_matches('*')
+                                        .chars()
+                                        .take(1800)
+                                        .collect::<String>()
+                                ));
+                            }
+                        }
+                        if matches!(
+                            raw.kind(),
+                            Some(
+                                "commandExecution"
+                                    | "fileChange"
+                                    | "mcpToolCall"
+                                    | "dynamicToolCall"
+                                    | "webSearch"
+                                    | "collabAgentToolCall"
+                            )
+                        ) {
+                            ui.working("Working");
+                        }
+                    } else if let ThreadItem::AgentMessage(message) = item.item {
+                        if message.delivery.as_ref().and_then(|v| v.as_str()) == Some("async") {
+                            if let Some(batch) = message.questions.filter(|q| !q.is_empty()) {
+                                let ui = ui.clone();
+                                questions.spawn(async move {
+                                    ui.async_questions(message.id, batch).await
+                                });
+                            }
+                        }
+                        (ui.emit)(Update::Text(message.text));
+                    }
+                }
+                NotificationPayload::TurnCompleted(done) => {
+                    if let Some(error) = done.turn.error {
+                        bail!("{}", error.message);
+                    }
+                    ensure!(
+                        done.turn.status == TurnStatus::Completed,
+                        "Codex turn ended: {:?}",
+                        done.turn.status
+                    );
+                    ui.send(Update::Settled);
+                    turn = None;
+                    automatic = None;
+                }
+                _ => {}
+            }
+        }
+    }
+}

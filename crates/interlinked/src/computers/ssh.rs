@@ -77,6 +77,16 @@ async fn transfer(
     commands: &mut tokio::sync::mpsc::UnboundedReceiver<crate::runner::TurnCommand>,
 ) -> Result<Option<Event>> {
     let durable = matches!(request, Request::Start { .. } | Request::Follow { .. });
+    let lifecycle = matches!(
+        request,
+        Request::Follow {
+            lifecycle: true,
+            ..
+        } | Request::Start {
+            lifecycle: true,
+            ..
+        }
+    );
     let following = matches!(request, Request::Follow { .. });
     let mut child = cmd
         .stdin(Stdio::piped())
@@ -159,7 +169,7 @@ async fn transfer(
                     }
                 }
                 ready=answers.join_next(),if !answers.is_empty()=>{
-                    if let Some(Ok((id,reply)))=ready{
+                    if let Some(Ok((id,Some(reply))))=ready{
                         if pending.remove(&id).is_some() && !stopping{
                             input.write_all(&protocol::encode(&Control::Answer{id,reply})?).await?;
                         }
@@ -196,11 +206,20 @@ async fn transfer(
             event => {
                 let (route, ui) = turn.context("Unexpected turn event")?;
                 match event {
-                    Event::Replay => ui.send(Update::Replaying),
+                    Event::Replay => {
+                        ui.send(Update::Replaying);
+                        if lifecycle {
+                            ui.send(Update::Restoring);
+                        }
+                    }
+                    Event::CaughtUp => ui.send(Update::CaughtUp),
                     Event::Heartbeat => {}
                     Event::Usage(u) => ui.send(Update::Usage(u)),
                     Event::Permissions(report) => ui.send(Update::Permissions(report)),
                     Event::Agents(agents) => ui.send(Update::Agents(agents)),
+                    Event::Settled => ui.send(Update::Settled),
+                    Event::Activity(a) => ui.send(Update::Activity(a)),
+                    Event::Review(r) => ui.send(Update::Review(r)),
                     Event::Steered(result) => ui.send(Update::Steered(result)),
                     Event::Compacted => ui.send(Update::Compacted),
                     Event::Bound(id) => {
@@ -236,9 +255,9 @@ async fn transfer(
                             let ui = ui.clone();
                             pending.insert(
                                 id,
-                                answers.spawn(
-                                    async move { (id, ui.ask(prompt, title, detail).await) },
-                                ),
+                                answers.spawn(async move {
+                                    (id, ui.ask_observer(prompt, title, detail).await)
+                                }),
                             );
                         }
                     }
@@ -298,6 +317,7 @@ pub fn monitor(
                     id,
                     live_permissions: true,
                     live_agents: true,
+                    lifecycle: route.is_none_or(|r| r.lifecycle),
                 });
                 let connected = tokio::time::Instant::now();
                 match transfer(cmd, request, Some((route, ui)), &mut commands).await {
@@ -308,7 +328,7 @@ pub fn monitor(
                             "Could not confirm cancellation. Check the session on the host.",
                         ))
                     }
-                    Err(error) if route.is_none() => return Err(error),
+                    Err(error) if route.is_none() && backoff >= 8 => return Err(error),
                     Err(_) => {
                         if connected.elapsed() > Duration::from_secs(30) {
                             backoff = 1;
@@ -358,6 +378,7 @@ mod tests {
             cwd,
             native: None,
             jobs: true,
+            lifecycle: true,
             archived: false,
             pair: None,
             cache: Default::default(),

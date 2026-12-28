@@ -135,6 +135,9 @@ mod scenes_match_their_goldens {
     scene!(codex, "codex");
     scene!(session_in_use, "session-in-use");
     scene!(follow_up, "follow-up");
+    scene!(worker_waiting, "worker-waiting");
+    scene!(worker_approval, "worker-approval");
+    scene!(worker_reconnect, "worker-reconnect");
     scene!(streaming, "streaming");
     scene!(new_session, "new-session");
     scene!(permissions, "permissions");

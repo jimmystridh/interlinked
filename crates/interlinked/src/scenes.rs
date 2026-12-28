@@ -388,6 +388,9 @@ pub const SCENES: &[Scene] = &[
         });
         s.panel = Some(crate::workspace::Panel::Queue);
     }),
+    ("worker-waiting", |s| worker(s, false, false)),
+    ("worker-approval", |s| worker(s, true, false)),
+    ("worker-reconnect", |s| worker(s, false, true)),
     ("streaming", |s| {
         open(s, "Retry billing client");
         let session = s.open.as_ref().unwrap();
@@ -584,6 +587,47 @@ pub const SCENES: &[Scene] = &[
 ];
 
 /// Labels on a few Sessions, as someone using them would have.
+fn worker(s: &mut App, approval: bool, disconnected: bool) {
+    open(s, "Retry billing client");
+    let session = s.open.as_ref().unwrap();
+    let mut preview = crate::conversation::Preview::new(
+        session.transcript.as_ref().unwrap(),
+        "Review the retry logic in the background.".into(),
+    );
+    preview.reply = "The review is running. You can keep working here.".into();
+    preview.started_ms = s.now_ms() - 73_000;
+    let c = s.composers.get_mut(&session.key).unwrap();
+    c.cancel = Some(tokio::sync::watch::channel(false).0);
+    c.preview = Some(preview);
+    c.record.parent_replied = true;
+    c.disconnected = disconnected;
+    c.status = if disconnected {
+        "Reconnecting…"
+    } else {
+        "Reviewing retries"
+    }
+    .into();
+    if !disconnected {
+        c.agents = Some(crate::runner::AgentActivity {
+            waiting: true,
+            running: vec![crate::runner::BackgroundAgent {
+                id: "child".into(),
+                description: "Retry logic".into(),
+                detail: "Checking backoff limits".into(),
+            }],
+        });
+    }
+    if approval {
+        c.approvals.push_back(crate::runner::Approval {
+            id: 1,
+            title: "Allow the reviewer to run this command?".into(),
+            detail: "cargo test retry_after".into(),
+            prompt: crate::runner::Prompt::Command,
+            answer: tokio::sync::oneshot::channel().0,
+        });
+    }
+}
+
 fn label_demo(s: &mut App) {
     let labelled = [
         ("Fix flaky webhook", &["bug", "ci"][..]),

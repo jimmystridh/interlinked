@@ -42,6 +42,7 @@ type Source = Option<Uuid>;
 type Checks = Vec<(SessionKey, Option<Blocker>)>;
 
 pub struct Sample {
+    continuations: Vec<(Uuid, Uuid)>,
     sync: Option<serde_json::Value>,
     source: Source,
     data: Option<(Vec<LiveSession>, Checks)>,
@@ -91,23 +92,28 @@ impl Live {
 
 fn remote_sample(
     host: Host,
+    viewed: Vec<SessionKey>,
     watching: Vec<(SessionKey, String)>,
     outgoing: Option<serde_json::Value>,
 ) -> Sample {
     let mut sync = None;
+    let mut continuations = vec![];
     let source = Some(host.id);
     let data = match computers::ssh::fetch(
         &host.destination,
         Request::Presence {
+            viewed,
             watching,
             sync: outgoing,
         },
     ) {
         Ok(Event::Presence {
+            continuations: links,
             mut owners,
             checked,
             sync: incoming,
         }) => {
+            continuations = links;
             sync = incoming;
             for owner in &mut owners {
                 owner.id = host.scope(&owner.id);
@@ -125,6 +131,7 @@ fn remote_sample(
         _ => None,
     };
     Sample {
+        continuations,
         sync,
         source,
         data,
@@ -175,6 +182,7 @@ impl App {
                         keys.extend(p.peers().cloned());
                     }
                 }
+                let viewed: Vec<_> = keys.difference(&self.live.watching).cloned().collect();
                 let targets: Vec<_> = keys
                     .into_iter()
                     .filter(|key| {
@@ -192,10 +200,15 @@ impl App {
                     self.live.next_server = clock + 12.;
                 }
                 std::thread::spawn(move || {
-                    let owners = history.live_sessions();
+                    let owners = history.visible_workers();
                     let checked = targets
                         .into_iter()
-                        .map(|(key, meta)| (key, history.blocker(&meta)))
+                        .map(|(key, meta)| {
+                            if viewed.contains(&key) {
+                                history.view_worker(&meta);
+                            }
+                            (key, history.admission_blocker(&meta))
+                        })
                         .collect();
                     #[cfg(target_os = "macos")]
                     let loaded = (probe && owners.iter().any(|o| o.harness == Harness::Codex))
@@ -206,6 +219,7 @@ impl App {
                     #[cfg(not(target_os = "macos"))]
                     let loaded = None;
                     out.send(Message::Presence(Sample {
+                        continuations: interlinked_host::jobs::continuations(history.data_dir()),
                         sync: None,
                         source: None,
                         data: Some((owners, checked)),
@@ -238,9 +252,15 @@ impl App {
                 }
                 let host = c.host.clone();
                 let mut keys = self.live.watching.clone();
+                let mut viewed = vec![];
                 for open in self.open.iter().chain(self.split.other.iter()) {
-                    if self.blockers.get(&open.key).is_some_and(Option::is_some) {
-                        keys.insert(open.key.clone());
+                    let key = self.pairs.active_key(&open.key);
+                    if let Some(id) = key.id.strip_prefix(&host.scope("")) {
+                        viewed.push(SessionKey {
+                            harness: key.harness,
+                            id: id.into(),
+                        });
+                        keys.insert(key.clone());
                     }
                 }
                 let watching = keys
@@ -254,7 +274,9 @@ impl App {
                 let out = self.workers.outbox();
                 let packet = crate::remote::continuity::snapshot(self, Some(&host));
                 std::thread::spawn(move || {
-                    out.send(Message::Presence(remote_sample(host, watching, packet)));
+                    out.send(Message::Presence(remote_sample(
+                        host, viewed, watching, packet,
+                    )));
                 });
             }
         }
@@ -290,6 +312,7 @@ impl App {
                 return false;
             }
         }
+        let joined = self.rejoin_native_activity(sample.source, sample.continuations);
         let synced = sample
             .source
             .and_then(|id| {
@@ -385,7 +408,7 @@ impl App {
                 changed = true;
             }
         }
-        changed || synced
+        changed || synced || joined
     }
 
     fn reload_released(&mut self, id: Uuid, key: &SessionKey) {
@@ -422,6 +445,7 @@ mod tests {
             })
             .collect();
         Sample {
+            continuations: vec![],
             sync: None,
             source,
             data: Some((
@@ -509,6 +533,7 @@ mod tests {
         s.toggle_watch(&key);
         let before = s.toasts.len();
         assert!(s.apply_presence(Sample {
+            continuations: vec![],
             sync: None,
             source,
             data: None,

@@ -54,6 +54,8 @@ fn computer_group(app: &App, entry: &Entry) -> Option<ComputerGroup> {
 }
 
 pub(super) struct Row {
+    pub reviews: Vec<crate::runner::Review>,
+    pub background: usize,
     pub root: Option<String>,
     pub branch: Option<String>,
     pub id: String,
@@ -134,6 +136,9 @@ pub(super) fn lookup(app: &App, id: &str) -> Result<SessionKey> {
 
 fn run_id(app: &App, key: &SessionKey) -> String {
     let c = &app.composers[key];
+    if let Some(job) = c.record.job {
+        return job.to_string();
+    }
     format!(
         "{}-{}-{}",
         app.remote.run.unwrap_or_default(),
@@ -142,8 +147,13 @@ fn run_id(app: &App, key: &SessionKey) -> String {
     )
 }
 
-pub(super) fn request_id(app: &App, id: u64) -> String {
-    format!("{}-{id}", app.remote.run.unwrap_or_default())
+pub(super) fn request_id(app: &App, key: &SessionKey, id: u64) -> String {
+    wire::project_id(&format!(
+        "{}-{}-{}-{id}",
+        app.remote.run.unwrap_or_default(),
+        thread_id(app, key),
+        run_id(app, key)
+    ))
 }
 
 pub(super) fn row(app: &App, entry: &Entry) -> Row {
@@ -161,7 +171,7 @@ pub(super) fn row(app: &App, entry: &Entry) -> Row {
     let pending = composer.and_then(|c| {
         let p = c.approvals.front().filter(|a| !a.answer.is_closed())?;
         Some(Pending {
-            id: request_id(app, p.id),
+            id: request_id(app, &key, p.id),
             title: p.title.clone(),
             detail: c.detail(p),
             prompt: p.prompt.clone(),
@@ -172,6 +182,10 @@ pub(super) fn row(app: &App, entry: &Entry) -> Row {
         .map(|p| p.started_ms);
     let id = thread_id(app, &key);
     Row {
+        reviews: record.map(|r| r.reviews.clone()).unwrap_or_default(),
+        background: composer
+            .and_then(|c| c.agents.as_ref())
+            .map_or(0, |a| a.running.len()),
         root: record.and_then(|r| r.phone_root.clone()),
         branch: record.and_then(|r| r.phone_branch.clone()),
         fresh: record
@@ -565,6 +579,9 @@ impl Desktop {
                     .filter(|o| o.key == key)
                     .and_then(|o| o.transcript.clone());
                 Ok(move || -> Result<_> {
+                    if !family && !local && route.is_none() {
+                        history.view_worker(&info.entry.meta);
+                    }
                     let transcript = if let Some(t) = open {
                         t
                     } else if local {
@@ -1146,7 +1163,7 @@ pub(super) fn answer(app: &mut App, key: &SessionKey, cmd: &Value) -> Result<()>
     let a = c
         .approvals
         .front()
-        .filter(|a| !a.answer.is_closed() && request_id(app, a.id) == cmd["requestId"])
+        .filter(|a| !a.answer.is_closed() && request_id(app, key, a.id) == cmd["requestId"])
         .context("This request is no longer pending")?;
     ensure!(!a.prompt.private(), "Answer this request on the Mac");
     let reply = match cmd["decision"].as_str() {

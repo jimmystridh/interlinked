@@ -72,6 +72,7 @@ pub struct Route {
     pub(crate) cwd: String,
     pub(crate) native: Option<SessionKey>,
     pub jobs: bool,
+    pub lifecycle: bool,
     pub archived: bool,
     pub pair: Option<(crate::handoff::Pair, Vec<Route>)>,
     cache: Cache,
@@ -323,6 +324,7 @@ impl Route {
                 id,
                 live_permissions: true,
                 live_agents: true,
+                lifecycle: self.lifecycle,
                 job: Box::new(interlinked_host::protocol::Job {
                     browser: spec.browser,
                     target,
@@ -399,6 +401,7 @@ pub struct Computer {
     pub presence: bool,
     pub transfers: bool,
     pub jobs: bool,
+    pub lifecycle: bool,
     pub retry_at: Option<Instant>,
     pub failures: u32,
     pub loading: bool,
@@ -431,6 +434,7 @@ impl Computer {
             presence: false,
             transfers: false,
             jobs: false,
+            lifecycle: false,
             retry_at: None,
             failures: 0,
             loading: false,
@@ -449,6 +453,7 @@ impl Computer {
             transfers,
             presence,
             jobs,
+            lifecycle,
             archived,
             os,
             home,
@@ -468,6 +473,7 @@ impl Computer {
         self.presence = presence;
         self.transfers = transfers;
         self.jobs = jobs;
+        self.lifecycle = lifecycle;
         self.os = os;
         self.home = home;
         self.providers = available;
@@ -662,6 +668,7 @@ impl Computers {
         Ok(Some(Route {
             host: c.host.clone(),
             jobs: c.jobs,
+            lifecycle: c.lifecycle,
             archived: entry.meta.archived,
             pair: None,
             cwd: cwd.into(),
@@ -1091,6 +1098,7 @@ pub fn demo(s: &mut App) {
             transfers: true,
             presence: true,
             jobs: true,
+            lifecycle: true,
             archived: vec![],
             os: os.into(),
             home: cwd.into(),
@@ -1259,6 +1267,7 @@ mod tests {
             transfers: true,
             presence: true,
             jobs: true,
+            lifecycle: true,
             os: "windows".into(),
             home: r"C:\Users\Sam".into(),
             available: vec![Harness::Codex, Harness::Claude],

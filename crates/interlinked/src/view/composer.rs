@@ -315,8 +315,15 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         body = body.child(
             TextArea::new(&c.draft)
                 .label("Message")
-                .placeholder(if c.waiting_for_agents() && c.record.queue.is_empty() {
-                    "Message Claude while agents work…".to_owned()
+                .placeholder(if c.disconnected {
+                    "Draft a message while reconnecting…".to_owned()
+                } else if c.waiting_for_agents()
+                    && c.record.queue.is_empty()
+                    && c.approvals.is_empty()
+                {
+                    "Message while background work continues…".to_owned()
+                } else if !c.approvals.is_empty() && c.waiting_for_agents() {
+                    "Draft a message while the reviewer waits…".to_owned()
                 } else if let Some(dest) = computer {
                     if c.running() {
                         format!("Queue a follow-up on {dest}…")

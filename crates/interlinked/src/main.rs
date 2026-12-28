@@ -320,6 +320,9 @@ fn main() {
         .on_ready(native::ready)
         .on_close_request(service::close)
         .run();
+    if _desktop.is_some() {
+        runner::shutdown_local();
+    }
 }
 
 #[cfg(test)]

@@ -85,6 +85,7 @@ fn list(history: &AgentHistory, roots: &HistoryRoots) -> Event {
         codex_default: Choice::configured_codex(&roots.codex_home),
         transfers: true,
         jobs: true,
+        lifecycle: true,
         archived: sessions(history, true),
         presence: true,
         os: std::env::consts::OS.into(),
@@ -127,7 +128,7 @@ fn transcript(
     let meta = resolve_in(history, &key, cwd, archived)?;
     let t = handoff::clean(history.get_transcript_for(&meta.locator())?);
     let busy = if before.is_none() {
-        history.blocker(&meta).map(Into::into)
+        history.admission_blocker(&meta).map(Into::into)
     } else {
         None
     };
@@ -342,11 +343,17 @@ fn serve() -> Result<()> {
             job,
             live_permissions,
             live_agents,
+            lifecycle,
         } => {
-            jobs::launch(&roots.data_dir, id, &job)?;
+            if lifecycle {
+                jobs::launch_session(&roots.data_dir, id, &job)?;
+            } else {
+                jobs::launch(&roots.data_dir, id, &job)?;
+            }
             jobs::follow(
                 live_permissions,
                 live_agents,
+                lifecycle,
                 &roots.data_dir,
                 id,
                 input,
@@ -357,9 +364,11 @@ fn serve() -> Result<()> {
             id,
             live_permissions,
             live_agents,
+            lifecycle,
         } => jobs::follow(
             live_permissions,
             live_agents,
+            lifecycle,
             &roots.data_dir,
             id,
             input,
@@ -467,21 +476,29 @@ fn serve() -> Result<()> {
         Request::Transfer(operation) => {
             send(Event::Transfer(transfer::execute(&roots, operation)?))
         }
-        Request::Presence { watching, sync } => {
+        Request::Presence {
+            watching,
+            sync,
+            viewed,
+        } => {
             let sync = sync.and_then(|data| {
                 interlinked_host::continuity::exchange(&roots.data_dir, false, &data)
                     .ok()
                     .flatten()
             });
-            let owners = history.live_sessions();
+            let owners = history.visible_workers();
             let checked = watching
                 .into_iter()
                 .filter_map(|(key, cwd)| {
                     let meta = resolve(&history, &key, &cwd).ok()?;
-                    Some((key, history.blocker(&meta).map(Into::into)))
+                    if viewed.contains(&key) {
+                        history.view_worker(&meta);
+                    }
+                    Some((key, history.admission_blocker(&meta).map(Into::into)))
                 })
                 .collect();
             send(Event::Presence {
+                continuations: jobs::continuations(&roots.data_dir),
                 owners,
                 checked,
                 sync,
@@ -557,29 +574,25 @@ fn main() -> Result<()> {
     if command.as_deref() == Some("--turn-worker") {
         let id = args.next().context("Missing turn ID")?.parse()?;
         let roots = HistoryRoots::discover();
-        return jobs::worker(&roots.data_dir, id, |channel, commands, dir| {
-            #[cfg(not(windows))]
-            let job: protocol::Job = protocol::read(&mut io::stdin().lock())?;
-            #[cfg(windows)]
-            let job: protocol::Job = {
-                let path = dir.join("request");
-                let input = protocol::read(&mut BufReader::new(std::fs::File::open(&path)?));
-                std::fs::remove_file(path)?;
-                input?
-            };
-            let history = AgentHistory::with_roots(roots.clone());
-            ensure!(
-                job.compact || !job.text.trim().is_empty() || !job.files.is_empty(),
-                "Enter a message"
-            );
-            let mut spec = prepare(&history, job.target, job.choice, job.mode, job.text)?;
-            spec.compact = job.compact;
-            spec.usage = job.usage;
-            spec.browser = job.browser;
-            spec.commands = commands;
-            spec.draft.files = unpack(dir, job.files)?;
-            runner::run(&history, spec, channel)
-        });
+        let data = roots.data_dir.clone();
+        return jobs::serve(
+            &data,
+            id,
+            move |job: protocol::Job, ticket, channel, commands, dir| {
+                let history = AgentHistory::with_roots(roots.clone());
+                ensure!(
+                    job.compact || !job.text.trim().is_empty() || !job.files.is_empty(),
+                    "Enter a message"
+                );
+                let mut spec = prepare(&history, job.target, job.choice, job.mode, job.text)?;
+                spec.compact = job.compact;
+                spec.usage = job.usage;
+                spec.browser = job.browser;
+                spec.commands = commands;
+                spec.draft.files = unpack(dir, job.files)?;
+                runner::run_job(&history, spec, channel, ticket)
+            },
+        );
     }
     if command.as_deref() != Some("--stdio") {
         println!(

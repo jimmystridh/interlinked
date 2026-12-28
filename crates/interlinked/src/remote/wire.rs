@@ -419,6 +419,26 @@ fn history<'a>(
             });
         }
     }
+    for review in &info.reviews {
+        rows.push(HistoryRow {
+            id: format!("review-{}-{}", review.thread, review.turn),
+            role: Role::Assistant,
+            content: Content::Text(format!("**Background review**\n\n{}", review.text)),
+            at: info.entry.activity_ms,
+            live: false,
+            review: None,
+        });
+    }
+    if info.background > 0 && info.running {
+        rows.push(HistoryRow {
+            id: format!("background-{}", info.id),
+            role: Role::Assistant,
+            content: Content::Text(format!("Background tasks running · {}", info.background)),
+            at: info.entry.activity_ms,
+            live: true,
+            review: None,
+        });
+    }
     if let Some(error) = &info.error {
         rows.push(HistoryRow {
             id: format!("error-{}", info.id),

@@ -22,6 +22,10 @@ use uuid::Uuid;
 
 #[derive(Clone, Serialize, Deserialize)]
 struct View {
+    #[serde(default)]
+    background: usize,
+    #[serde(default)]
+    reviews: Vec<crate::runner::Review>,
     key: SessionKey,
     cwd: String,
     reading: Option<Progress>,
@@ -92,7 +96,8 @@ fn view(app: &App, key: &SessionKey, host: Option<&Host>) -> Option<View> {
     let r = c
         .map(|c| &c.record)
         .or_else(|| app.work.records.get(&key.row_key()))?;
-    if r.reading.is_none()
+    if r.reviews.is_empty()
+        && r.reading.is_none()
         && r.draft_at == 0
         && r.draft.text.is_empty()
         && r.queue.is_empty()
@@ -108,7 +113,11 @@ fn view(app: &App, key: &SessionKey, host: Option<&Host>) -> Option<View> {
             .front()
             .filter(|p| !p.answer.is_closed() && !p.prompt.private())?;
         Some(Pending {
-            id: format!("sync-{}-{}", c.generation, bridge::request_id(app, p.id)),
+            id: format!(
+                "sync-{}-{}",
+                c.generation,
+                bridge::request_id(app, key, p.id)
+            ),
             title: p.title.clone(),
             detail: c.detail(p),
             prompt: p.prompt.clone(),
@@ -153,6 +162,10 @@ fn view(app: &App, key: &SessionKey, host: Option<&Host>) -> Option<View> {
         .collect();
     let share_text = r.draft.files.is_empty() && r.draft.skills.is_empty();
     Some(View {
+        background: c
+            .and_then(|c| c.agents.as_ref())
+            .map_or(0, |a| a.running.len()),
+        reviews: r.reviews.clone(),
         key: native,
         cwd,
         reading: r.reading.clone(),
@@ -309,6 +322,7 @@ fn apply_command(app: &mut App, key: &SessionKey, host: Option<&Host>, a: &Actio
         );
         cmd["requestId"] = json!(bridge::request_id(
             app,
+            key,
             c.approvals.front().context("Expired")?.id
         ));
         bridge::answer(app, key, &cmd)
@@ -455,6 +469,16 @@ pub(crate) fn hint(app: &App, key: &SessionKey) -> Option<String> {
 
 pub(super) fn project(app: &App, key: &SessionKey, row: &mut bridge::Row) {
     if let Some(v) = mirror(app, key) {
+        row.background = row.background.max(v.background);
+        for review in &v.reviews {
+            if !row
+                .reviews
+                .iter()
+                .any(|r| r.thread == review.thread && r.turn == review.turn)
+            {
+                row.reviews.push(review.clone());
+            }
+        }
         if row.queue.is_empty() {
             row.held = v.held;
             row.queue.clone_from(&v.queue);

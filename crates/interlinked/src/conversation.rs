@@ -37,6 +37,10 @@ pub enum PermissionControl {
 
 #[derive(Default)]
 pub struct Composer {
+    pub restoring: bool,
+    pub rejoining: bool,
+    pub disconnected: bool,
+
     pub choice: Option<crate::models::Choice>,
     pub draft: TextEdit,
     pub status: String,
@@ -189,6 +193,15 @@ impl Composer {
 
     pub fn can_follow_up(&self, draft: &crate::workspace::Draft) -> bool {
         self.waiting_for_agents()
+            && !self.disconnected
+            && !self.restoring
+            && !self.changing_permissions()
+            && self.current_mode() == self.record.mode
+            && self
+                .record
+                .running_choice
+                .as_ref()
+                .is_none_or(|choice| Some(choice) == self.choice.as_ref())
             && self.record.queue.is_empty()
             && self.steering_issue(draft).is_none()
     }
@@ -592,7 +605,12 @@ impl App {
         let ticket = (self.demo.is_none()
             && route.as_ref().map_or(self.service.background, |r| r.jobs))
         .then(uuid::Uuid::new_v4);
+        c.record.running_choice = Some(choice.clone());
         c.record.job = ticket;
+        c.record.last_worker_job = ticket;
+        c.record.activity = None;
+        c.record.parent_replied = false;
+        c.record.accepted = None;
         c.record.turn_mode = Some(c.record.mode);
         let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
         c.turn_commands = ((route.is_none() || ticket.is_some())
@@ -723,13 +741,57 @@ impl App {
                 } else if let Some(id) = ticket {
                     crate::background::launch(&history, id, spec, channel)
                 } else {
-                    runner::run(&history, spec, channel)
+                    runner::run_job(&history, spec, channel, Some(uuid::Uuid::new_v4()))
                 }
                 .map_err(|error| format!("{error:#}"))
             };
             emit(Update::Finished(result));
         });
         self.mark_active(key);
+    }
+
+    pub fn rejoin_native_activity(
+        &mut self,
+        source: Option<uuid::Uuid>,
+        links: Vec<(uuid::Uuid, uuid::Uuid)>,
+    ) -> bool {
+        if links.is_empty() || self.demo.is_some() {
+            return false;
+        }
+        let links: HashMap<_, _> = links.into_iter().collect();
+        let pending: Vec<_> = self
+            .catalog
+            .live()
+            .entries()
+            .filter_map(|entry| {
+                let key = entry.key();
+                let record = self.work.records.get(&key.row_key())?;
+                if self.running(&key) || record.job.is_some() {
+                    return None;
+                }
+                let job = *links.get(&record.last_worker_job?)?;
+                let route = self.session_route(&key).ok()?;
+                (route.map(|r| r.host.id) == source).then_some((key, job))
+            })
+            .collect();
+        if pending.is_empty() {
+            return false;
+        }
+        for (key, job) in pending {
+            self.ensure_composer(&key);
+            if let Some(c) = self.composers.get_mut(&key) {
+                c.record.job = Some(job);
+                c.record.last_worker_job = Some(job);
+                c.record.activity = None;
+                c.record.parent_replied = true;
+                c.record.job_goal = false;
+                c.record.work_time = None;
+                c.paused = true;
+                self.save_draft(&key);
+            }
+        }
+        self.rejoin_turns();
+        true
     }
 
     pub fn rejoin_turns(&mut self) {
@@ -762,6 +824,8 @@ impl App {
             c.turn_commands = (choice.id.harness != Harness::Antigravity).then_some(sender);
             c.generation += 1;
             c.record.turn_mode.get_or_insert(c.record.mode);
+            c.disconnected = true;
+            c.rejoining = true;
             c.status = "Reconnecting…".into();
             c.preview = Some(Preview::new(
                 &Transcript::default(),
@@ -886,15 +950,65 @@ impl App {
         if stopped && !matches!(update, Update::Finished(_) | Update::Bound(_)) {
             return false;
         }
-        let harness = composer
-            .choice
+        let current_choice = composer
+            .record
+            .running_choice
             .as_ref()
-            .map_or(key.harness, |choice| choice.id.harness);
+            .or(composer.choice.as_ref());
+        let harness = current_choice.map_or(key.harness, |choice| choice.id.harness);
         match update {
+            Update::Foreground(_) | Update::Awaiting(_) => return false,
+            Update::Settled => {
+                composer.record.parent_replied = true;
+                composer.record.accepted = None;
+                self.save_draft(&key);
+            }
+            Update::Review(review) => {
+                if composer
+                    .record
+                    .reviews
+                    .iter()
+                    .any(|r| r.thread == review.thread && r.turn == review.turn)
+                {
+                    return false;
+                }
+                composer.record.reviews.push(review);
+                self.save_draft(&key);
+            }
+            Update::Activity(a) => {
+                if composer.record.job.is_some_and(|id| a.job != id)
+                    || composer
+                        .record
+                        .activity
+                        .as_ref()
+                        .is_some_and(|last| last.job == a.job && last.sequence >= a.sequence)
+                {
+                    return false;
+                }
+                if a.accepted > composer.record.activity.as_ref().map_or(0, |p| p.accepted)
+                    && composer.record.steering.is_some()
+                {
+                    composer.record.accepted = composer.record.steering.clone();
+                    composer.record.finish_steering(true);
+                }
+                composer.record.last_worker_job = Some(a.job);
+                composer.record.activity = Some(a);
+                self.save_draft(&key);
+            }
             Update::Agents(agents) => {
                 composer.agents = Some(agents);
             }
+            Update::Restoring => {
+                composer.restoring = true;
+                composer.disconnected = true;
+            }
+            Update::CaughtUp => {
+                composer.rejoining = false;
+                composer.restoring = false;
+                composer.disconnected = false;
+            }
             Update::Replaying => {
+                composer.disconnected = false;
                 composer.agents = None;
                 if let Some(p) = &mut composer.preview {
                     p.reply.clear();
@@ -907,7 +1021,7 @@ impl App {
                 composer.steps.clear();
             }
             Update::Bound(id) => {
-                let Some(choice) = composer.choice.clone() else {
+                let Some(choice) = current_choice.cloned() else {
                     return true;
                 };
                 if let Some(start) = &mut composer.record.start {
@@ -954,16 +1068,18 @@ impl App {
                 self.link_recorded_sessions();
             }
             Update::Usage(usage) => {
-                if let Some(choice) = &composer.choice {
+                if let Some(choice) = current_choice {
                     composer.record.usage.insert(choice.id.harness, usage);
                 }
                 self.save_draft(&key);
             }
             Update::Compacted => {
-                if let Some(choice) = &composer.choice {
+                if let Some(choice) = current_choice {
                     composer.record.usage.remove(&choice.id.harness);
                 }
-                self.toast("Context compacted", None, false);
+                if !composer.restoring {
+                    self.toast("Context compacted", None, false);
+                }
             }
             Update::Permissions(report) => {
                 let previous = composer.permissions;
@@ -972,6 +1088,10 @@ impl App {
                     composer.permissions = PermissionControl::Live;
                 }
                 composer.record.turn_mode = Some(report.active);
+                if composer.restoring {
+                    self.save_draft(&key);
+                    return true;
+                }
                 if previous == PermissionControl::OnConnect && composer.record.mode != report.active
                 {
                     composer.send_permissions();
@@ -989,6 +1109,12 @@ impl App {
                 self.save_draft(&key);
             }
             Update::Steered(result) => {
+                if composer.restoring {
+                    return false;
+                }
+                if result.is_ok() && composer.record.steering.is_some() {
+                    composer.record.accepted = composer.record.steering.clone();
+                }
                 if composer.record.finish_steering(result.is_ok()) {
                     if let Err(e) = result {
                         composer.paused = true;
@@ -1006,6 +1132,12 @@ impl App {
                 self.save_draft(&key);
             }
             Update::Working(status) => {
+                if status.starts_with("Reconnecting") {
+                    composer.rejoining = true;
+                    composer.disconnected = true;
+                    composer.approvals.clear();
+                    composer.agents = None;
+                }
                 if composer.status != status && status != "Working" {
                     if status.starts_with("Thinking · ")
                         && composer.status.starts_with("Thinking")
@@ -1060,6 +1192,9 @@ impl App {
                         composer.draft.focused && !composer.draft.text.is_empty();
                 }
                 composer.approvals.push_back(approval);
+                if composer.restoring {
+                    return true;
+                }
                 self.notify_session(&key, notice);
                 if self.selected.as_ref() != Some(&key) {
                     let title = self.catalog.any(&key).map(|e| e.title.clone());
@@ -1068,6 +1203,12 @@ impl App {
                 self.set_snooze(&key, None);
             }
             Update::Finished(result) => {
+                let historical = composer.rejoining && composer.restoring;
+                composer.paused |= historical;
+                composer.rejoining = false;
+                composer.disconnected = false;
+                composer.restoring = false;
+                composer.record.running_choice = None;
                 composer.agents = None;
                 if let Some(time) = &mut composer.record.work_time {
                     let outcome = if stopped {
@@ -1105,13 +1246,25 @@ impl App {
                             .unwrap_or_default();
                         goal.finish(
                             reply,
-                            stopped || result.is_err() || !composer.record.queue.is_empty(),
+                            historical
+                                || stopped
+                                || result.is_err()
+                                || !composer.record.queue.is_empty(),
                         );
                     }
                 }
-                let active = composer.record.active.take();
+                let active = composer
+                    .record
+                    .active
+                    .take()
+                    .filter(|_| !composer.record.parent_replied);
+                composer.record.activity = None;
                 if stopped || result.is_err() {
                     composer.paused = true;
+                    if let Some(sent) = composer.record.accepted.take() {
+                        composer.record.queue.push_front(sent);
+                        composer.error=Some("The last follow-up was accepted. Check its result before sending again.".into());
+                    }
                     if let Some(draft) = active {
                         if composer.record.queue.is_empty()
                             && composer.record.draft.empty()
@@ -1493,6 +1646,96 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("child transcript did not refresh");
+    }
+
+    #[test]
+    fn replay_of_an_already_finished_job_does_not_dispatch_queued_work() {
+        let (mut rt, key, _rx) = steering_session();
+        rt.update(|s, _| {
+            let c = s.composers.get_mut(&key).unwrap();
+            c.record.job = Some(uuid::Uuid::new_v4());
+            c.record.queue.push_back(crate::workspace::Draft {
+                text: "check first".into(),
+                ..Default::default()
+            });
+            c.rejoining = true;
+            for update in [
+                Update::Replaying,
+                Update::Restoring,
+                Update::Settled,
+                Update::Finished(Ok(())),
+            ] {
+                assert!(s.turn_update(key.clone(), 17, update));
+            }
+            let c = &s.composers[&key];
+            assert!(c.paused && !c.running());
+            assert_eq!(c.record.queue.front().unwrap().text, "check first");
+            assert!(!s.turn_update(key.clone(), 17, Update::Finished(Ok(()))));
+        });
+    }
+
+    #[test]
+    fn late_review_survives_selection_and_replay_without_restoring_the_answered_prompt() {
+        let (mut rt, key, _rx) = steering_session();
+        let (answer, mut rx) = tokio::sync::oneshot::channel();
+        rt.update(|s, _| {
+            let c = s.composers.get_mut(&key).unwrap();
+            c.record.active = Some(crate::workspace::Draft {
+                text: "start review".into(),
+                ..Default::default()
+            });
+            c.record.job = Some(uuid::Uuid::new_v4());
+            c.draft = TextEdit::new("unfinished text");
+            s.turn_update(key.clone(), 17, Update::Settled);
+            s.turn_update(
+                key.clone(),
+                17,
+                Update::Agents(runner::AgentActivity {
+                    waiting: true,
+                    running: vec![runner::BackgroundAgent {
+                        id: "a".into(),
+                        ..Default::default()
+                    }],
+                }),
+            );
+            s.turn_update(
+                key.clone(),
+                17,
+                Update::Approval(Approval {
+                    id: 1,
+                    title: "Review".into(),
+                    prompt: runner::Prompt::Command,
+                    detail: "cargo test".into(),
+                    answer,
+                }),
+            );
+            let review = runner::Review {
+                thread: "child".into(),
+                turn: "1".into(),
+                text: "review complete".into(),
+            };
+            for _ in 0..2 {
+                s.turn_update(key.clone(), 17, Update::Review(review.clone()));
+            }
+            assert!(s.pending_input(&key).is_some());
+            assert!(s.running(&key));
+            assert!(rx.try_recv().is_err());
+        });
+        rt.frame(0.1);
+        rt.update(|s, _| {
+            crate::scenes::open(s, "Fix flaky webhook");
+            assert_ne!(s.selected.as_ref(), Some(&key));
+            s.turn_update(
+                key.clone(),
+                17,
+                Update::Finished(Err("worker interrupted".into())),
+            );
+            assert!(!s.turn_update(key.clone(), 17, Update::Finished(Ok(()))));
+            let c = &s.composers[&key];
+            assert_eq!(c.record.reviews.len(), 1);
+            assert!(c.record.queue.is_empty() && c.paused);
+            assert_eq!(c.draft.text, "unfinished text");
+        });
     }
 
     #[test]

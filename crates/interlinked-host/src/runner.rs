@@ -1,8 +1,12 @@
-//! One SDK connection per turn. The harness keeps the conversation and releases
-//! its writer lock when the turn ends.
+//! Native connections belong to Sessions. Channels and controls belong to jobs.
+mod session;
+pub use session::{has_workers, release_all, shutdown_local};
+mod activity;
+pub use activity::{Activity, Review};
 mod antigravity;
 mod approvals;
 mod claude_agents;
+mod codex;
 mod project_access;
 pub use approvals::{Approval, Prompt, QuestionOption, Reply};
 pub use claude_agents::{AgentActivity, BackgroundAgent};
@@ -30,12 +34,20 @@ use codex_sdk_rs::{
 
 use tokio::sync::watch;
 use tokio::time::timeout;
+#[cfg(all(test, unix))]
 use tokio_stream::StreamExt;
 
 pub enum Update {
+    Settled,
+    Foreground(String),
+    Awaiting(Vec<String>),
+    Review(Review),
+    Activity(Activity),
     Agents(AgentActivity),
     Permissions(PermissionReport),
     Replaying,
+    Restoring,
+    CaughtUp,
     Bound(String),
     Steered(Result<(), String>),
     Usage(ContextUsage),
@@ -85,6 +97,10 @@ impl Channel {
 
     pub fn send(&self, update: Update) {
         (self.emit)(update);
+    }
+
+    pub(crate) fn stop_receiver(&self) -> watch::Receiver<bool> {
+        self.stop.clone()
     }
 
     pub async fn stopped(&self) {
@@ -159,6 +175,15 @@ pub struct RunSpec {
 }
 
 pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()> {
+    run_job(history, spec, channel, None)
+}
+
+pub fn run_job(
+    history: &AgentHistory,
+    spec: RunSpec,
+    channel: Channel,
+    job: Option<uuid::Uuid>,
+) -> Result<()> {
     let RunSpec {
         browser,
         linked,
@@ -184,7 +209,6 @@ pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()
         "Mismatched target harness"
     );
     let meta = target.as_ref().unwrap_or(&source);
-    let _turn_lock;
     let mut prompt = draft.display();
     let mut transfer = false;
     let mut fork = None;
@@ -217,10 +241,9 @@ pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()
             meta.file.is_file() && source.file.is_file(),
             "Session file is missing. Refresh the session list."
         );
-        if let Some(blocker) = target.as_ref().and_then(|m| history.blocker(m)) {
-            bail!("{}", blocker.reason("continue here"));
+        if let Some(b) = target.as_ref().and_then(|m| history.admission_blocker(m)) {
+            bail!("{}", b.reason("continue here"));
         }
-        _turn_lock = target.as_ref().map(|m| history.lock_turn(m)).transpose()?;
         if source.harness != harness && !compact {
             channel.working("Preparing handoff…");
             let packed = crate::handoff::prepare(
@@ -276,7 +299,8 @@ pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()
         _ => bail!("Unsupported harness"),
     }
     .to_owned();
-    let recording = crate::rewind::Recording::begin(history, dir, target.as_ref())?;
+    let overlap = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ambiguous = overlap.clone();
     let sent = draft.display();
     let root = cwd.clone();
     let bound = Arc::new(OnceLock::new());
@@ -287,6 +311,11 @@ pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()
         emit: Arc::new(move |update| {
             if let Update::Bound(id) = &update {
                 let _ = session.set(id.clone());
+            }
+            if matches!(&update, Update::Agents(a) if !a.running.is_empty())
+                || matches!(&update, Update::Steered(Ok(())))
+            {
+                ambiguous.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             emit(update);
         }),
@@ -319,253 +348,36 @@ pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()
         commands,
         ledger: crate::handoff::ledger(history),
     };
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?;
-    let result = runtime.block_on(async {
-        match harness {
-            Harness::Codex => codex(request, &channel).await,
-            Harness::Claude => claude(request, &channel).await,
-            Harness::Antigravity => antigravity::run(request, &channel).await,
-            _ => bail!("Unsupported harness"),
+    let mut native = meta.clone();
+    native.harness = harness;
+    native.id = request.id.clone();
+    let mut owner = session::claim(history, &native, &request, job.is_some())?;
+    let recording =
+        crate::rewind::Recording::begin(history, std::path::Path::new(&root), target.as_ref())?;
+    let result = session::runtime().block_on(owner.execute(
+        history,
+        native,
+        request,
+        channel,
+        job,
+        _browser_file.is_some(),
+    ));
+    if result.is_ok() && !overlap.load(std::sync::atomic::Ordering::Relaxed) {
+        if let (Some(rec), Some(id)) = (recording, bound.get()) {
+            let _ = rec.finish(history, harness, id, &root, &sent);
         }
-    });
-    if let (Some(rec), Some(id)) = (recording, bound.get()) {
-        let _ = rec.finish(history, harness, id, &root, &sent);
     }
+    owner.finish(result.is_ok());
     result
 }
 
 const INTERRUPT_WAIT: Duration = Duration::from_secs(3);
 
+#[cfg(all(test, unix))]
 async fn codex(mut req: Request, ui: &Channel) -> Result<()> {
-    use codex_sdk_rs::{ApprovalDecision, ApprovalRequest, ApprovalResponse};
-    let (sandbox, approval) = match req.mode {
-        Mode::ReadOnly => (Sandbox::ReadOnly, ApprovalMode::DenyAll),
-        Mode::Supervised | Mode::Edits => (Sandbox::WorkspaceWrite, ApprovalMode::User),
-        Mode::Full => (Sandbox::FullAccess, ApprovalMode::DenyAll),
-        Mode::Auto => (Sandbox::WorkspaceWrite, ApprovalMode::AutoReview),
-    };
-    let mode = req.mode;
-    let approvals = ui.clone();
-    let identity = Arc::new(OnceLock::<String>::new());
-    let thread_id = identity.clone();
-    let config = CodexConfig {
-        config_overrides: req.servers.iter().map(crate::mcp::Server::codex)
-            .chain(crate::mcp::catalog::codex_skills(&req.hidden_skills))
-            .collect(),
-        codex_bin: Some(req.binary),
-        cwd: Some(req.cwd.clone().into()),
-        env: [
-            ("PATH".into(), req.path),
-            ("CODEX_HOME".into(), req.home.into()),
-        ]
-        .into(),
-        client_name: "interlinked".into(),
-        client_title: "Interlinked".into(),
-        ..Default::default()
-    }
-    .with_async_approval_handler(move |request| {
-        let approvals = approvals.clone();
-        let thread_id = thread_id.clone();
-        async move {
-            if *approvals.stop.borrow() {
-                return Ok(ApprovalResponse::Decline);
-            }
-            match thread_id.get() {
-                Some(id) if mode == Mode::Full => match request {
-                    ApprovalRequest::Command(cmd) if cmd.thread_id == *id =>
-                        Ok(ApprovalResponse::Decision(ApprovalDecision::Accept)),
-                    ApprovalRequest::FileChange(change) if change.thread_id == *id =>
-                        Ok(ApprovalResponse::Decision(ApprovalDecision::Accept)),
-                    ApprovalRequest::Permissions(req) if req.thread_id == *id =>
-                        Ok(ApprovalResponse::Permissions {
-                            permissions: req.permissions,
-                            scope: codex_sdk_rs::PermissionGrantScope::Turn,
-                        }),
-                    other => Ok(approvals.review(id, other).await),
-                },
-                Some(id) if mode == Mode::Edits && matches!(&request,
-                    ApprovalRequest::FileChange(change) if change.thread_id == *id && change.grant_root.is_none()
-                ) => Ok(ApprovalResponse::Decision(ApprovalDecision::Accept)),
-                Some(id) => Ok(approvals.review(id, request).await),
-                None => Ok(codex_sdk_rs::ApprovalResponse::Decline),
-            }
-        }
-    });
-    let client = AsyncCodex::new(config);
-    let result = async {
-        let connect = async {
-            if let Some(parent)=&req.fork{
-                client.thread_fork_with(parent,&codex_sdk_rs::ThreadForkOptions{
-                    cwd: Some(req.cwd),model:req.choice.model(),sandbox:Some(sandbox),
-                    approval_mode:Some(approval.clone()),include_turns:Some(false),..Default::default()
-                }).await.context("Codex could not fork this thread")
-            }else if req.new_session {
-                client.thread_start_with(&ThreadStartOptions {
-                    cwd: Some(req.cwd),
-                    model: req.choice.model(),
-                    sandbox: Some(sandbox),
-                    approval_mode: approval.clone(),
-                    ..Default::default()
-                }).await.context("Codex could not start a session")
-            } else {
-                client.thread_resume_with(&req.id, &ThreadResumeOptions {
-                    cwd: Some(req.cwd),
-                    model: req.choice.model(),
-                    sandbox: Some(sandbox),
-                    approval_mode: Some(approval.clone()),
-                    include_turns: Some(false),
-                    ..Default::default()
-                }).await.context("Codex could not resume this session")
-            }
-        };
-        let thread = tokio::select! {
-            biased;
-            _ = ui.stopped() => return Ok(()),
-            connected = connect => connected?,
-        };
-        ensure!(!thread.id.is_empty() && (req.new_session || thread.id == req.id), "Codex returned a different thread");
-        ensure!(req.fork.as_ref()!=Some(&thread.id),"Codex returned the parent instead of a fork");
-        let _ = identity.set(thread.id.clone());
-        if req.compact {
-            return compact_codex(&thread,ui).await;
-        }
-        if req.new_session { (ui.emit)(Update::Bound(thread.id.clone())); }
-        let input = codex_input(&thread, ui, &req.prompt, &req.draft, req.transfer, &req.ledger).await?;
-        let Some(input) = input else { return Ok(()); };
-        let options = TurnOptions {
-            approval_mode: (mode == Mode::Full).then_some(approval),
-            sandbox: (mode == Mode::Full).then_some(sandbox),
-            model: req.choice.model(),
-            service_tier: req.choice.tier.clone(),
-            effort: req.choice.effort.map(serde_json::Value::String)
-                .map(serde_json::from_value).transpose()?,
-            ..Default::default()
-        };
-        // An approval may reach the UI before the task receives the turn ID.
-        // Keep the start response long enough to interrupt that exact turn.
-        let start = thread.turn_with(input, &options);
-        tokio::pin!(start);
-        let turn = tokio::select! {
-            turn = &mut start => turn?,
-            _ = ui.stopped() => match timeout(INTERRUPT_WAIT, &mut start).await {
-                Ok(Ok(turn)) => turn,
-                _ => return Ok(()),
-            }
-        };
-        if !req.new_session {(ui.emit)(Update::Bound(thread.id.clone()));}
-        ui.working("Working");
-        let mut events = turn.stream()?;
-        let mut summary=String::new();
-        let mut questions = tokio::task::JoinSet::<Option<String>>::new();
-        loop {
-            let event = tokio::select! {
-                _ = ui.stopped() => {
-                    let _ = timeout(INTERRUPT_WAIT, turn.interrupt()).await;
-                    return Ok(());
-                }
-                Some(reply) = questions.join_next(), if !questions.is_empty() => {
-                    if let Some(text) = reply? {
-                        match timeout(Duration::from_secs(10),turn.steer(text)).await {
-                            Ok(Ok(_)) => ui.working("Answer sent"),
-                            _ => ui.working("Could not confirm answer. Check the conversation."),
-                        }
-                    }
-                    continue;
-                }
-                Some(TurnCommand::Steer(text))=req.commands.recv()=>{
-                    let result=timeout(Duration::from_secs(10),turn.steer(text)).await
-                        .context("Steering timed out").and_then(|r|r.map(|_|()).map_err(Into::into));
-                    (ui.emit)(Update::Steered(result.map_err(|e|e.to_string())));
-                    continue;
-                }
-                event = events.next() => event.context("Codex disconnected before completing the turn")??,
-            };
-            match event.payload {
-                NotificationPayload::Known(raw)|NotificationPayload::Unknown(raw) if event.method=="item/reasoning/summaryTextDelta"=>{
-                    if let Some(delta)=raw.params.get("delta").and_then(|v|v.as_str()){
-                        if summary.len()<1800 {
-                            summary.extend(delta.chars().take(1800-summary.len()));
-                            if summary.ends_with([' ','.','\n']) || summary.len()==delta.len(){ui.working(&format!("Thinking · {}",summary.trim().trim_matches('*')));}
-                        }
-                    }
-                }
-                NotificationPayload::ThreadTokenUsageUpdated(u) => (ui.emit)(Update::Usage(ContextUsage {
-                    used: u.token_usage.last.total_tokens,
-                    limit: u.token_usage.model_context_window,
-                })),
-                NotificationPayload::AgentMessageDelta(delta) => (ui.emit)(Update::Delta(delta.delta)),
-                NotificationPayload::ItemStarted(item) => {
-                    if let ThreadItem::Other(raw) = item.item {
-                        match raw.kind() {
-                            Some("commandExecution") => {
-                                let action = raw.fields.get("commandActions").and_then(|a| a.get(0));
-                                let label=match action.and_then(|a| a["type"].as_str()) {
-                                    Some("read")=>file_activity("Reading",action.and_then(|a|a["path"].as_str())),
-                                    Some("search")=>"Searching files".into(),
-                                    Some("listFiles")=>"Listing files".into(),
-                                    _=>"Running".into(),
-                                };
-                                ui.working(&command_activity(&label,raw.fields.get("command").and_then(|s|s.as_str())));
-                            }
-                            Some("fileChange") => {
-                                let path = raw.fields.get("changes").and_then(|a| a.get(0)) .and_then(|v| v["path"].as_str());
-                                ui.working(&file_activity("Editing", path));
-                                if let (Some(id), Some(changes)) = (raw.id(), raw.fields.get("changes").and_then(|v| v.as_array())) {
-                                    if !changes.is_empty() {
-                                        (ui.emit)(Update::FileChange {
-                                            item_id: id.into(),
-                                            description: approvals::describe_changes(changes),
-                                        });
-                                    }
-                                }
-                            }
-                            Some("mcpToolCall" | "dynamicToolCall") => {
-                                let tool = raw.fields.get("tool").and_then(|v| v.as_str()).unwrap_or("tool");
-                                ui.working(&format!("Using {tool}"));
-                            }
-                            Some("webSearch") => ui.working("Searching the web"),
-                            Some("collabAgentToolCall") => ui.working("Coordinating agents"),
-                            Some("contextCompaction") => ui.working("Compacting context…"),
-                            Some("reasoning") => {summary.clear();ui.working("Thinking");},
-                            _ => {}
-                        }
-                    }
-                }
-                NotificationPayload::ItemCompleted(item) => {
-                    if let ThreadItem::Other(raw) = &item.item {
-                        if raw.kind()==Some("reasoning"){
-                            let provided=raw.fields.get("summary").and_then(|v|v.as_array()).into_iter().flatten().filter_map(|v|v.as_str()).collect::<Vec<_>>().join(" ");
-                            let summary=if provided.is_empty(){summary.as_str()}else{provided.as_str()};
-                            if !summary.trim().is_empty(){ui.working(&format!("Thinking · {}",summary.trim().trim_matches('*').chars().take(1800).collect::<String>()));}
-                        }
-                        if matches!(raw.kind(), Some("commandExecution" | "fileChange" | "mcpToolCall" | "dynamicToolCall" | "webSearch" | "collabAgentToolCall")) {
-                            ui.working("Working");
-                        }
-                    } else if let ThreadItem::AgentMessage(message) = item.item {
-                        if message.delivery.as_ref().and_then(|v|v.as_str())==Some("async") {
-                            if let Some(batch) = message.questions.filter(|q| !q.is_empty()) {
-                                let ui=ui.clone();
-                                questions.spawn(async move {ui.async_questions(message.id,batch).await});
-                            }
-                        }
-                        (ui.emit)(Update::Text(message.text));
-                    }
-                }
-                NotificationPayload::TurnCompleted(done) => {
-                    if let Some(error) = done.turn.error {
-                        bail!("{}", error.message);
-                    }
-                    ensure!(done.turn.status == TurnStatus::Completed, "Codex turn ended: {:?}", done.turn.status);
-                    return Ok(());
-                }
-                _ => {}
-            }
-        }
-    }.await;
-    let _ = timeout(INTERRUPT_WAIT, client.close()).await;
+    let mut connection = codex::Connection::open(&req, None).await?;
+    let result = connection.execute(&mut req, ui).await;
+    connection.close().await;
     result
 }
 
@@ -726,6 +538,12 @@ fn reported_mode(data: &serde_json::Value) -> Option<Mode> {
 // The pinned SDK's PermissionMode lacks auto. Its streaming Query accepts
 // Claude's full set of mode names and acknowledges each control request.
 struct ClaudeTurn {
+    invalid: bool,
+    wake: Option<ClaudeMessage>,
+    requested: Arc<std::sync::atomic::AtomicBool>,
+    route: watch::Sender<Option<Channel>>,
+    _config: Option<tempfile::NamedTempFile>,
+    reused: bool,
     query: Query,
     messages: tokio::sync::mpsc::Receiver<claude_agents_sdk::Result<ClaudeMessage>>,
     policy: watch::Sender<Mode>,
@@ -808,8 +626,10 @@ fn claude_startup_hint(line: &str) -> Option<&'static str> {
     }
 }
 
-async fn claude(mut req: Request, ui: &Channel) -> Result<()> {
-    let approvals = ui.clone();
+async fn open_claude(req: &Request, ui: &Channel) -> Result<ClaudeTurn> {
+    let (route, approvals) = watch::channel(Some(ui.clone()));
+    let requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let wake = requested.clone();
     let mut env = claude_env(&req.home, &req.path);
     env.insert("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS".into(), "1".into());
     env.insert("CLAUDE_CODE_BG_TASKS_REPORT_RUNNING".into(), "1".into());
@@ -817,7 +637,7 @@ async fn claude(mut req: Request, ui: &Channel) -> Result<()> {
     if req.new_session {
         extra_args.insert("session-id".into(), Some(req.id.clone()));
     }
-    if let Some(effort) = req.choice.effort {
+    if let Some(effort) = req.choice.effort.clone() {
         extra_args.insert("effort".into(), Some(effort));
     }
     let (policy, active) = watch::channel(req.mode);
@@ -838,13 +658,14 @@ async fn claude(mut req: Request, ui: &Channel) -> Result<()> {
             .as_ref()
             .map(|f| claude_agents_sdk::McpServersConfig::Path(f.path().to_owned()))
             .unwrap_or_default(),
-        cli_path: Some(req.binary),
-        cwd: Some(req.cwd.into()),
+        cli_path: Some(req.binary.clone()),
+        cwd: Some(req.cwd.clone().into()),
         fork_session: req.fork.is_some(),
         resume: req
             .fork
+            .clone()
             .or_else(|| (!req.new_session).then(|| req.id.clone())),
-        model: (!req.choice.id.slug.is_empty()).then_some(req.choice.id.slug),
+        model: (!req.choice.id.slug.is_empty()).then(|| req.choice.id.slug.clone()),
         extra_args,
         include_partial_messages: true,
         system_prompt: Some(SystemPromptConfig::Preset(SystemPromptPreset {
@@ -861,9 +682,21 @@ async fn claude(mut req: Request, ui: &Channel) -> Result<()> {
         ..Default::default()
     }
     .with_can_use_tool(move |tool, input, _| {
-        let approvals = approvals.clone();
+        let mut channel = approvals.clone();
+        let current = channel.borrow().clone();
+        let wake = wake.clone();
         let active = active.clone();
         async move {
+            let approvals = if let Some(current) = current {
+                current
+            } else {
+                wake.store(true, std::sync::atomic::Ordering::Release);
+                match channel.wait_for(Option::is_some).await {
+                    Ok(ready) => ready.clone().unwrap(),
+                    Err(_) => return PermissionResult::deny_with_message("Session closed"),
+                }
+            };
+            drop(channel);
             if *approvals.stop.borrow() {
                 return PermissionResult::deny_with_message("Turn stopped");
             }
@@ -901,83 +734,177 @@ async fn claude(mut req: Request, ui: &Channel) -> Result<()> {
         .context("Could not start Claude Code")?;
     let (mut query, messages) = Query::new(transport, &options, None);
     query.start().await?;
-    let mut client = ClaudeTurn {
+
+    let init = query.initialize().await.with_context(|| {
+        let detail = startup_hint
+            .get()
+            .copied()
+            .unwrap_or("Could not initialize Claude Code.");
+        format!("{detail} No prompt was sent.")
+    });
+    if let Err(error) = init {
+        let _ = timeout(INTERRUPT_WAIT, query.stop()).await;
+        return Err(error);
+    }
+    Ok(ClaudeTurn {
+        invalid: false,
+        wake: None,
+        requested,
         query,
         messages,
         policy,
-    };
-    let result = tokio::select! {
-        biased;
-        _ = ui.stopped() => {
-            let _ = timeout(INTERRUPT_WAIT, client.query.interrupt()).await;
-            Ok(())
-        }
-        result = claude_turn(&mut client, ui, &req.id, &req.prompt, req.compact, &mut req.commands, startup_hint) => result,
-    };
+        route,
+        _config: mcp_file,
+        reused: false,
+    })
+}
+
+#[cfg(all(test, unix))]
+async fn claude(mut req: Request, ui: &Channel) -> Result<()> {
+    let mut client = open_claude(&req, ui).await?;
+    let result = client.execute(&mut req, ui).await;
     let _ = timeout(INTERRUPT_WAIT, client.query.stop()).await;
     result
+}
+
+impl ClaudeTurn {
+    fn awakened(&mut self) -> bool {
+        if self.wake.is_some() || self.requested.load(std::sync::atomic::Ordering::Acquire) {
+            return true;
+        }
+        while let Ok(message) = self.messages.try_recv() {
+            let Ok(message) = message else {
+                self.invalid = true;
+                return false;
+            };
+            if let ClaudeMessage::System(s) = &message {
+                if matches!(s.subtype.as_str(), "status" | "init")
+                    && reported_mode(&s.data).is_some_and(|mode| mode != *self.policy.borrow())
+                {
+                    self.invalid = true;
+                    return false;
+                }
+            }
+            if matches!(&message,ClaudeMessage::System(s) if (s.subtype=="session_state_changed" && s.data["state"]=="idle") || (s.subtype=="background_tasks_changed" && s.data["tasks"].as_array().is_some_and(Vec::is_empty)))
+            {
+                continue;
+            }
+            if matches!(&message,ClaudeMessage::System(s) if !matches!(s.subtype.as_str(),"task_started"|"background_tasks_changed"|"session_state_changed"|"task_notification"))
+            {
+                continue;
+            }
+            self.wake = Some(message);
+            return true;
+        }
+        false
+    }
+
+    async fn execute(&mut self, req: &mut Request, ui: &Channel) -> Result<()> {
+        self.run(
+            &req.id,
+            Some(&req.prompt),
+            req.compact,
+            &mut req.commands,
+            ui,
+        )
+        .await
+    }
+
+    async fn run(
+        &mut self,
+        id: &str,
+        prompt: Option<&str>,
+        compact: bool,
+        commands: &mut tokio::sync::mpsc::UnboundedReceiver<TurnCommand>,
+        ui: &Channel,
+    ) -> Result<()> {
+        self.route.send_replace(Some(ui.clone()));
+        self.requested
+            .store(false, std::sync::atomic::Ordering::Release);
+        let result = tokio::select! {
+            biased;
+            _ = ui.stopped() => {
+                let _ = timeout(INTERRUPT_WAIT, self.query.interrupt()).await;
+                Ok(())
+            }
+            result = claude_turn(self, ui, id,prompt,compact,commands) => result,
+        };
+        self.route.send_replace(None);
+        self.reused = true;
+        result
+    }
 }
 
 async fn claude_turn(
     client: &mut ClaudeTurn,
     ui: &Channel,
     id: &str,
-    prompt: &str,
+    prompt: Option<&str>,
     compact: bool,
     commands: &mut tokio::sync::mpsc::UnboundedReceiver<TurnCommand>,
-    hint: Arc<OnceLock<&'static str>>,
 ) -> Result<()> {
-    client.query.initialize().await.with_context(|| {
-        let detail = hint
-            .get()
-            .copied()
-            .unwrap_or("Could not initialize Claude Code.");
-        format!("{detail} No prompt was sent.")
-    })?;
-    drop(hint);
-    client
-        .query
-        .send_message(if compact { "/compact" } else { prompt })
-        .await?;
+    if client.reused {
+        ui.send(Update::Bound(id.into()));
+        client.report(ui, None, None);
+    }
+    if let Some(prompt) = prompt {
+        client
+            .query
+            .send_message(if compact { "/compact" } else { prompt })
+            .await?;
+    }
     ui.working(if compact {
         "Compacting context…"
     } else {
         "Working"
     });
-    let mut bound = false;
+    let mut bound = client.reused;
     let mut measured = false;
     let mut agents = claude_agents::Agents::default();
-    let mut parent_replied = false;
+    let mut parent_replied = prompt.is_none()
+        && matches!(&client.wake,Some(ClaudeMessage::System(s)) if s.subtype=="task_started"||s.subtype=="background_tasks_changed");
     let mut session_running = None;
     loop {
         agents.publish(ui, parent_replied);
         // A task notification may start another parent turn. Prefer Claude's
         // idle signal and allow older CLIs without session state events to drain.
         let draining = parent_replied && !agents.running();
-        if draining && session_running == Some(false) {
+        if draining
+            && agents.owed.is_empty()
+            && session_running == Some(false)
+            && client.messages.is_empty()
+        {
             return Ok(());
         }
-        let message = tokio::select! {
-            msg = client.messages.recv() => match msg {
-                None if draining => return Ok(()),
-                msg => msg.context("Claude Code disconnected before completing the turn")??,
-            },
-            _ = tokio::time::sleep(Duration::from_secs(3)), if draining && session_running.is_none() => return Ok(()),
-            Some(command) = commands.recv(), if !compact => {
-                match command {
-                    TurnCommand::Steer(text) => {
-                        let sent = client.query.send_message(&text).await.map_err(|e| e.to_string());
-                        if sent.is_ok() {
-                            parent_replied = false;
+        let message = if let Some(message) = client.wake.take() {
+            message
+        } else {
+            tokio::select! {
+                msg = client.messages.recv() => match msg {
+                    None if draining && agents.owed.is_empty() => return Ok(()),
+                    msg => msg.context("Claude Code disconnected before completing the turn")??,
+                },
+                _ = tokio::time::sleep(Duration::from_millis(150)), if draining && agents.owed.is_empty() && session_running.is_none() => return Ok(()),
+                _ = tokio::time::sleep(Duration::from_secs(3)), if parent_replied && (agents.missing() || (draining && session_running != Some(true))) => {
+                    ensure!(!agents.missing() && agents.owed.is_empty(), "Claude did not confirm the background result. Check the Session before continuing.");
+                    return Ok(());
+                },
+                Some(command) = commands.recv(), if !compact => {
+                    match command {
+                        TurnCommand::Steer(text) => {
+                            let sent = client.query.send_message(&text).await.map_err(|e| e.to_string());
+                            if sent.is_ok() {
+                                parent_replied = false;
+                            }
+                            ui.send(Update::Steered(sent));
                         }
-                        ui.send(Update::Steered(sent));
+                        TurnCommand::SetPermissions { id, mode } => {
+                            let previous = *client.policy.borrow();
+                            client.set_permissions(ui, Some(id), mode, previous).await?;
+                        }
                     }
-                    TurnCommand::SetPermissions { id, mode } => {
-                        let previous = *client.policy.borrow();
-                        client.set_permissions(ui, Some(id), mode, previous).await?;
-                    }
+                    continue;
                 }
-                continue;
             }
         };
         match message {
@@ -1027,6 +954,9 @@ async fn claude_turn(
                     };
                 } else {
                     agents.system(&system.subtype, data, ui);
+                    if !agents.owed.is_empty() {
+                        ui.send(Update::Awaiting(agents.owed.iter().cloned().collect()));
+                    }
                 }
             }
             ClaudeMessage::User(user) if !compact && user.parent_tool_use_id.is_none() => {
@@ -1060,6 +990,9 @@ async fn claude_turn(
                 }
             }
             ClaudeMessage::Assistant(message) if message.parent_tool_use_id.is_none() => {
+                if parent_replied {
+                    ui.send(Update::Foreground(uuid::Uuid::new_v4().to_string()));
+                }
                 parent_replied = false;
                 let text = message.text();
                 if !text.is_empty() {
@@ -1106,11 +1039,11 @@ async fn claude_turn(
                 if let Some(text) = result.result.filter(|text| !text.is_empty()) {
                     (ui.emit)(Update::Text(text));
                 }
-                if agents.running() {
-                    parent_replied = true;
-                    continue;
-                }
-                return Ok(());
+                agents.owed.clear();
+                ui.send(Update::Settled);
+                parent_replied = true;
+                session_running = None;
+                measured = false;
             }
             _ => {}
         }
@@ -1423,6 +1356,368 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
+    }
+
+    #[tokio::test]
+    async fn shared_codex_scopes_early_approvals_stop_and_unload_by_thread() {
+        timeout(Duration::from_secs(12), async {
+            for (legacy, full) in [(false, false), (true, false), (false, true)] {
+                let (dir, mut a) = fixture(Harness::Codex);
+                fs::write(dir.path().join("multiplex"), "").unwrap();
+                if legacy {
+                    fs::write(dir.path().join("old-cli"), "").unwrap();
+                }
+                let (_other, mut b) = fixture(Harness::Codex);
+                b.id = "session-2".into();
+                b.cwd = a.cwd.clone();
+                b.binary = a.binary.clone();
+                b.home = a.home.clone();
+                a.mode = Mode::ReadOnly;
+                if full {
+                    b.mode = Mode::Full;
+                }
+                let key = Some([u8::from(legacy); 32]);
+                let mut first = codex::Connection::open(&a, key).await.unwrap();
+                let mut second = codex::Connection::open(&b, key).await.unwrap();
+                assert_eq!(first.runtime() == second.runtime(), !legacy);
+                let capture = || {
+                    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                    let (ui, stop) = Channel::new(move |u| {
+                        if let Update::Approval(a) = u {
+                            tx.send(a).unwrap();
+                        }
+                    });
+                    (ui, stop, rx)
+                };
+                let (one, stop, mut ra) = capture();
+                let (two, _keep, mut rb) = capture();
+                let left = tokio::spawn(async move {
+                    first.execute(&mut a, &one).await.unwrap();
+                    first.close().await;
+                });
+                let right = tokio::spawn(async move {
+                    second.execute(&mut b, &two).await.unwrap();
+                    second.close().await;
+                });
+                let ask_a = ra.recv().await.unwrap();
+                assert_eq!(ask_a.detail, "run session-1");
+                if full {
+                    right.await.unwrap();
+                    assert!(rb.recv().await.is_none());
+                    assert!(!left.is_finished());
+                    assert!(calls(&dir)
+                        .iter()
+                        .any(|e| e["id"] == "review-session-2"
+                            && e["result"]["decision"] == "accept"));
+                    stop.send(true).unwrap();
+                    left.await.unwrap();
+                    continue;
+                }
+                let ask_b = rb.recv().await.unwrap();
+                assert_eq!(ask_b.detail, "run session-2");
+                stop.send(true).unwrap();
+                left.await.unwrap();
+                assert!(!right.is_finished());
+                ask_b.answer.send(Reply::Allow).unwrap();
+                right.await.unwrap();
+                let log = calls(&dir);
+                assert!(log
+                    .iter()
+                    .any(|e| e["method"] == "turn/interrupt"
+                        && e["params"]["threadId"] == "session-1"));
+                assert!(!log
+                    .iter()
+                    .any(|e| e["method"] == "turn/interrupt"
+                        && e["params"]["threadId"] == "session-2"));
+                assert_eq!(
+                    log.iter().any(|e| e["method"] == "thread/unsubscribe"
+                        && e["params"]["threadId"] == "session-1"),
+                    !legacy
+                );
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn follow_up_uses_a_new_codex_turn_and_preserves_both_concurrent_reviews() {
+        let (dir, mut req) = fixture(Harness::Codex);
+        fs::write(dir.path().join("concurrent-child"), "").unwrap();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        req.commands = rx;
+        let (send, events) = mpsc::channel();
+        let (ui, _stop) = Channel::new(move |u| {
+            if matches!(&u, Update::Agents(a) if a.waiting && a.running.len()==2) {
+                tx.send(TurnCommand::Steer("keep going".into())).unwrap();
+            }
+            send.send(u).unwrap();
+        });
+        timeout(Duration::from_secs(8), codex(req, &ui))
+            .await
+            .unwrap()
+            .unwrap();
+        let reviews = events
+            .try_iter()
+            .filter_map(|u| {
+                if let Update::Review(r) = u {
+                    Some(r.text)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(reviews, ["First result", "Second result"]);
+        assert_eq!(
+            calls(&dir)
+                .iter()
+                .filter(|v| v["method"] == "turn/start")
+                .count(),
+            2
+        );
+        assert!(calls(&dir).iter().all(|v| v["method"] != "turn/steer"));
+    }
+
+    #[tokio::test]
+    async fn late_child_approval_holds_the_job_until_answered_or_withdrawn() {
+        for withdraw in [false, true] {
+            let (dir, req) = fixture(Harness::Codex);
+            if withdraw {
+                fs::write(dir.path().join("late-withdraw"), "").unwrap();
+            }
+            for flag in ["late-child", "late-approval"] {
+                fs::write(dir.path().join(flag), "").unwrap();
+            }
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let (ui, _stop) = Channel::new(move |u| {
+                let _ = tx.send(u);
+            });
+            let worker = tokio::spawn(async move { codex(req, &ui).await });
+            timeout(Duration::from_secs(8), async {
+                let mut answer = None;
+                let mut reviewed = false;
+                while !reviewed || answer.is_none() {
+                    match rx.recv().await.unwrap() {
+                        Update::Settled => fs::write(dir.path().join("complete"), "").unwrap(),
+                        Update::Approval(a) => {
+                            assert_eq!(a.detail, "review check");
+                            answer = Some(a.answer);
+                        }
+                        Update::Review(_) => reviewed = true,
+                        _ => {}
+                    }
+                }
+                assert!(!worker.is_finished());
+                assert!(calls(&dir).iter().all(|e| e["id"] != "late"));
+                let mut answer = answer.unwrap();
+                if withdraw {
+                    fs::write(dir.path().join("withdraw"), "").unwrap();
+                    answer.closed().await;
+                } else {
+                    answer.send(Reply::Decline).unwrap();
+                }
+                worker.await.unwrap().unwrap();
+                if withdraw {
+                    assert!(calls(&dir).iter().all(|e| e["id"] != "late"));
+                }
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn late_child_turn_is_absent_from_codex_global_queue() {
+        let (dir, req) = fixture(Harness::Codex);
+        fs::write(dir.path().join("late-child"), "").unwrap();
+        let client = AsyncCodex::new(
+            CodexConfig {
+                codex_bin: Some(req.binary),
+                cwd: Some(req.cwd.into()),
+                env: [("CODEX_HOME".into(), req.home.into())].into(),
+                ..Default::default()
+            }
+            .with_async_approval_handler(|_| async { Ok(codex_sdk_rs::ApprovalResponse::Decline) }),
+        );
+        timeout(Duration::from_secs(8), async {
+            let thread = client.thread_resume(req.id).await.unwrap();
+            let turn = thread.turn("review").await.unwrap();
+            let mut events = turn.stream().unwrap();
+            while let Some(event) = events.next().await {
+                assert_eq!(event.unwrap().thread_id(), Some("session-1"));
+            }
+            drop(events);
+            fs::write(dir.path().join("complete"), "").unwrap();
+            assert_eq!(
+                client.next_notification().await.unwrap().method,
+                "fixture/drained"
+            );
+            client.close().await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn late_child_after_idle_parent_delivers_one_result_without_another_prompt() {
+        for harness in [Harness::Claude, Harness::Codex] {
+            let (dir, req) = fixture(harness);
+            fs::write(dir.path().join("late-child"), "").unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let (ui, _stop) = Channel::new(move |u| {
+                let _ = tx.send(u);
+            });
+            let worker = tokio::spawn(async move {
+                match harness {
+                    Harness::Codex => codex(req, &ui).await,
+                    _ => claude(req, &ui).await,
+                }
+            });
+            timeout(Duration::from_secs(8), async {
+                let mut replies = Vec::new();
+                while let Some(event) = rx.recv().await {
+                    if let Update::Text(text) | Update::Review(Review { text, .. }) = event {
+                        replies.push(text);
+                    }
+                    if replies.len() == 1 {
+                        fs::write(dir.path().join("complete"), "").unwrap();
+                    }
+                }
+                worker.await.unwrap().unwrap();
+                assert_eq!(
+                    replies,
+                    ["Started review", "Review finished"],
+                    "{harness:?}"
+                );
+                assert_eq!(
+                    calls(&dir)
+                        .iter()
+                        .filter(|v| v["type"] == "user" || v["method"] == "turn/start")
+                        .count(),
+                    1
+                );
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_claude_snapshot_without_confirmation_reports_recovery() {
+        let (dir, req) = fixture(Harness::Claude);
+        fs::write(dir.path().join("late-child"), "").unwrap();
+        fs::write(dir.path().join("missing-notification"), "").unwrap();
+        let (ui, _stop) = Channel::new(|_| {});
+        let error = timeout(Duration::from_secs(8), claude(req, &ui))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(error.to_string().contains("did not confirm"), "{error}");
+        assert_eq!(
+            calls(&dir).iter().filter(|v| v["type"] == "user").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn in_process_idle_deadlines_do_not_release_a_claimed_owner_or_replay_a_prompt() {
+        use std::time::Instant;
+        for harness in [Harness::Codex, Harness::Claude] {
+            let (dir, req) = fixture(harness);
+            let root = dir.path();
+            let roots =
+                agent_history_lib::fixtures::build_fixture_home(root, 1700000000000).unwrap();
+            let history = AgentHistory::with_roots(roots);
+            let mut meta = history.list_sessions(Some(harness)).remove(0);
+            meta.id = req.id.clone();
+            meta.path = Some(req.cwd.clone());
+            let path = history.worker_path(harness, &meta.id);
+            fs::write(root.join("reuse"), "").unwrap();
+            let execute = |mut claim: session::Claim, req: Request| {
+                let id = uuid::Uuid::new_v4();
+                let (tx, rx) = mpsc::channel();
+                let (ui, _stop) = Channel::new(move |u| {
+                    if let Update::Activity(a) = u {
+                        tx.send(a).unwrap();
+                    }
+                });
+                session::runtime()
+                    .block_on(claim.execute(&history, meta.clone(), req, ui, Some(id), false))
+                    .unwrap();
+                claim.finish(true);
+                let last = rx.try_iter().last().unwrap();
+                assert_eq!(last.job, id);
+                last.runtime
+            };
+            let next = || {
+                let (_tmp, mut req) = fixture(harness);
+                let cwd = root.canonicalize().unwrap();
+                req.binary = cwd.join("fake agent");
+                req.cwd = cwd.display().to_string();
+                req.home = cwd.join("test home");
+                req
+            };
+            let run = execute(session::claim(&history, &meta, &req, true).unwrap(), req);
+            history.view_worker(&meta);
+            session::sweep(Instant::now() + Duration::from_secs(121), Some(&path));
+            assert!(history.idle_worker(harness, &meta.id));
+            let req = next();
+            let claim = session::claim(&history, &meta, &req, true).unwrap();
+            assert!(session::claim(&history, &meta, &req, true).is_err());
+            session::sweep(Instant::now() + Duration::from_secs(5 * 3600), Some(&path));
+            let started = Instant::now();
+            assert_eq!(execute(claim, req), run, "{harness:?}");
+            let warm = started.elapsed();
+            let starts = || {
+                fs::read_to_string(root.join("lifecycle"))
+                    .unwrap()
+                    .lines()
+                    .filter(|l| l.starts_with("start "))
+                    .count()
+            };
+            assert_eq!(starts(), 1);
+            session::sweep(Instant::now() + Duration::from_secs(481), Some(&path));
+            for _ in 0..100 {
+                if history.blocker(&meta).is_none() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            assert!(history.lock_turn(&meta).is_ok());
+            let req = next();
+            let cold = execute(session::claim(&history, &meta, &req, true).unwrap(), req);
+            assert_ne!(cold, run);
+            let mut req = next();
+            req.hidden_skills.insert("hidden".into());
+            assert_ne!(
+                execute(session::claim(&history, &meta, &req, true).unwrap(), req),
+                cold
+            );
+            history.release_worker(&meta).unwrap();
+            assert_eq!(
+                calls(&dir)
+                    .iter()
+                    .filter(|v| v["method"] == "turn/start" || v["type"] == "user")
+                    .count(),
+                4
+            );
+            assert_eq!(starts(), 3);
+            let mut runtimes = std::collections::HashSet::new();
+            for send in 1..=2 {
+                let req = next();
+                let claim = session::claim(&history, &meta, &req, false).unwrap();
+                let started = Instant::now();
+                assert!(runtimes.insert(execute(claim, req)));
+                if send == 2 {
+                    eprintln!(
+                        "{harness:?}: second send fresh {:?}, reused {warm:?}",
+                        started.elapsed()
+                    );
+                }
+                assert_eq!(starts(), 3 + send);
+                assert!(history.lock_turn(&meta).is_ok());
+            }
+        }
     }
 
     fn decline(update: Update) {

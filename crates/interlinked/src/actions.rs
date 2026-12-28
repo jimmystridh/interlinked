@@ -448,6 +448,9 @@ pub fn resume_in(s: &mut App, key: &SessionKey, terminal: Terminal) {
         }
     };
     s.run_action(move |history| {
+        if let Err(e) = history.release_worker(&meta) {
+            return failure("Session in use", e.to_string());
+        }
         if let Some(blocker) = history.blocker(&meta) {
             return failure("Session in use", blocker.reason("resume in a terminal"));
         }

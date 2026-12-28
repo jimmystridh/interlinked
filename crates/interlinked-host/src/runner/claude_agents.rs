@@ -1,7 +1,7 @@
 //! Claude's parent can return a result while background agents still own work.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Channel, Update};
 
@@ -21,6 +21,7 @@ pub struct BackgroundAgent {
 #[derive(Default)]
 struct Run {
     run_id: String,
+    missing: bool,
     background: bool,
     agent: BackgroundAgent,
 }
@@ -29,6 +30,8 @@ struct Run {
 pub(super) struct Agents {
     tasks: BTreeMap<String, Run>,
     last: AgentActivity,
+    retired: BTreeSet<(String, String)>,
+    pub(super) owed: BTreeSet<String>,
 }
 
 fn name(data: &Value) -> Option<String> {
@@ -45,15 +48,34 @@ fn name(data: &Value) -> Option<String> {
         })
 }
 
-fn is_agent(data: &Value) -> bool {
+fn is_tracked_task(data: &Value) -> bool {
     data["ambient"] != true
         && (matches!(
             data["task_type"].as_str(),
-            Some("local_agent" | "remote_agent")
+            Some(
+                "local_agent"
+                    | "remote_agent"
+                    | "local_bash"
+                    | "remote_bash"
+                    | "background_shell"
+                    | "workflow"
+                    | "local_workflow"
+                    | "scheduled_task"
+                    | "scheduled_wakeup"
+            )
         ) || (data["task_type"].is_null() && data["subagent_type"].is_string()))
 }
 
 impl Agents {
+    pub(super) fn missing(&self) -> bool {
+        self.running()
+            && self
+                .tasks
+                .values()
+                .filter(|r| r.background)
+                .all(|r| r.missing)
+    }
+
     pub(super) fn running(&self) -> bool {
         self.tasks.values().any(|r| r.background)
     }
@@ -75,10 +97,17 @@ impl Agents {
     }
 
     fn start(&mut self, id: &str, data: &Value, background: bool) {
+        if data["run_id"]
+            .as_str()
+            .is_some_and(|key| self.retired.contains(&(id.to_owned(), key.to_owned())))
+        {
+            return;
+        }
         let run = self.tasks.entry(id.to_owned()).or_default();
+        run.missing = false;
         if let Some(key) = data["run_id"].as_str() {
-            if key < run.run_id.as_str() {
-                return;
+            if !run.run_id.is_empty() && key != run.run_id {
+                self.retired.insert((id.to_owned(), run.run_id.clone()));
             }
             if run.run_id != key {
                 run.agent.detail.clear();
@@ -104,10 +133,12 @@ impl Agents {
             let Some(tasks) = data["tasks"].as_array() else {
                 return;
             };
-            self.tasks.retain(|id, r| {
-                !r.background || tasks.iter().any(|t| t["task_id"] == *id && is_agent(t))
-            });
-            for task in tasks.iter().filter(|t| is_agent(t)) {
+            for (id, run) in &mut self.tasks {
+                run.missing = !tasks
+                    .iter()
+                    .any(|t| t["task_id"] == *id && is_tracked_task(t));
+            }
+            for task in tasks.iter().filter(|t| is_tracked_task(t)) {
                 if let Some(id) = task["task_id"].as_str() {
                     self.start(id, task, true);
                 }
@@ -118,7 +149,7 @@ impl Agents {
             return;
         };
         if kind == "task_started" {
-            if is_agent(data) {
+            if is_tracked_task(data) {
                 self.start(id, data, data["is_backgrounded"] != false);
             }
             return;
@@ -163,7 +194,13 @@ impl Agents {
             Some("killed" | "stopped") => "stopped",
             _ => return,
         };
+        if !run.run_id.is_empty() {
+            self.retired.insert((id.into(), run.run_id.clone()));
+        }
         if run.background {
+            if outcome == "completed" {
+                self.owed.insert(format!("{id}/{}", run.run_id));
+            }
             ui.working(&format!("Agent {outcome} · {}", run.agent.description));
         }
         self.tasks.remove(id);

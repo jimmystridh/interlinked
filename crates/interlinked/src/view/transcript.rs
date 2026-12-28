@@ -63,7 +63,9 @@ pub fn view(s: &App, k: &'static Kit, second: bool) -> El {
             .child(Spinner::new().build(k));
     }
     startup_trace!("Transcript view ({} blocks)", open.blocks.len());
-    let rows = open.blocks.len() + usize::from(super::composer::pending(s, open).is_some());
+    let rows = open.blocks.len()
+        + reviews(s, open).len()
+        + usize::from(super::composer::pending(s, open).is_some());
     let viewport = col()
         .key(format!("transcript-scroll/{}", open.key.row_key()))
         .w_full()
@@ -87,7 +89,12 @@ pub fn view(s: &App, k: &'static Kit, second: bool) -> El {
                         s.pane(second)
                             .and_then(|open| open.blocks.get(i))
                             .map(|block| block.key.as_str().into())
-                            .unwrap_or_else(|| "turn-preview".into())
+                            .unwrap_or_else(|| {
+                                s.pane(second)
+                                    .and_then(|o| reviews(s, o).get(i.checked_sub(o.blocks.len())?))
+                                    .map(|r| format!("review/{}/{}", r.thread, r.turn).into())
+                                    .unwrap_or_else(|| "turn-preview".into())
+                            })
                     },
                     move |s: &App, i| block_row(s, i, k, second),
                 ),
@@ -108,11 +115,41 @@ fn empty(k: &Kit, message: &str) -> El {
         )
 }
 
+fn reviews<'a>(s: &'a App, open: &OpenSession) -> &'a [crate::runner::Review] {
+    s.composers
+        .get(&open.key)
+        .map(|c| &c.record)
+        .or_else(|| s.work.records.get(&open.key.row_key()))
+        .map(|r| r.reviews.as_slice())
+        .unwrap_or_default()
+}
+
 fn block_row(s: &App, i: usize, k: &'static Kit, second: bool) -> El {
     let Some(open) = s.pane(second) else {
         return el();
     };
-    if i == open.blocks.len() {
+    if i >= open.blocks.len() {
+        if let Some(r) = reviews(s, open).get(i - open.blocks.len()) {
+            let id = format!("review/{}/{}", r.thread, r.turn);
+            let body = col()
+                .w_full()
+                .gap(6.)
+                .py(10.)
+                .child(
+                    text("Background review")
+                        .font(k.ty.body)
+                        .color(k.c.text_base),
+                )
+                .child(
+                    text(r.text.clone())
+                        .font(k.ty.body)
+                        .color(k.c.text_base)
+                        .wrap_anywhere()
+                        .selectable(true),
+                )
+                .children(copy_row(s, open, &id, r.text.clone(), k));
+            return row().w_full().center().child(body.max_w(COLUMN_WIDTH));
+        }
         return super::composer::preview(s, open, k);
     }
     let (Some(block), Some(transcript)) = (open.blocks.get(i), open.transcript.as_ref()) else {

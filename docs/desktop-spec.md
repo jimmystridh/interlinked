@@ -173,10 +173,23 @@ including requests from T3 Code, and hold an OS file lock through SDK shutdown.
 Only Interlinked uses these additional locks, under `turn-locks/` in its
 shared data directory. An abandoned file does not keep a Session locked.
 
-A send starts a worker using the Session ID and Working directory. Claude
-Code can report the parent reply while background agents are still working.
-The worker keeps the same Claude process open for those agents and their
-follow-up replies. Stop interrupts the whole turn, including its agents.
+Sending binds the native Session ID, Working directory and Profile. Selecting
+a row, reading history and opening a draft never start an SDK. An active
+Session keeps its writer while the parent replies and children continue.
+A parent reply leaves the job open. The queue, goals, completion notification
+and work timer advance only at the end of the job. A late Codex review is
+shown separately as data, keyed by child thread and turn. Claude Code delivers
+its own parent replies. Repeated journal events replace activity and preserve
+the unsent draft. An interrupted or uncertain send pauses automatic delivery.
+
+After settlement, idle workers disappear from activity. Compatible sends can
+reuse the connection for two minutes, extended to eight by recent views.
+Listening descendants can delay release. Mutating a Session or resuming it in
+a terminal requests release and rechecks ownership. A changed CLI, Claude
+model or permission mode, MCP configuration or skill selection can require a
+fresh process resuming the same ID. Turn-scoped browser grants prevent reuse.
+See [ADR 0007](adr/0007-session-workers.md) for capability and recovery limits.
+
 Events are routed by Harness, ID and turn generation. The app shows text as
 it streams and removes the preview when the same text reaches the Transcript.
 The local Harness owns the durable record. Switching rows preserves drafts,
@@ -232,9 +245,9 @@ Default Claude Code authentication preserves an unset `CLAUDE_CONFIG_DIR`.
 The composer accepts file references, pasted images, @ mentions, $ skills
 and slash commands. During a turn Return queues the next message. ⌃Return
 and ⌘Return steer the running Codex or Claude Code turn with text. When
-Claude has replied and is waiting for background agents, Return sends a
+Claude or Codex has replied and is waiting for background work, Return sends a
 plain-text follow-up to that same process if the queue is empty and no
-request is pending. The steering shortcut is configurable. An unavailable
+request is pending. This starts a new native Codex turn on the loaded thread. It uses the existing Claude query. The steering shortcut is configurable. An unavailable
 steer leaves the draft intact.
 **Queue → Steer** sends a text follow-up to the active turn without touching
 the draft, the other messages or the queue’s pause state. Only one steering
@@ -403,7 +416,7 @@ the Session’s relative working directory. Move rechecks code and transcript
 revisions before archiving the original. The compressed code package travels
 in 4 MiB blocks with a 256 MiB limit.
 
-A new turn reserves a UUID before the helper invokes the Harness. Followers
+A new durable job reserves a UUID before the helper invokes the Harness. Followers
 read the worker's event log. Reconnecting only follows the saved ID. A lost
 observer leaves approvals pending. A Stop is an explicit control message.
 The Mac stores the ID with the draft before sending and remembers recent

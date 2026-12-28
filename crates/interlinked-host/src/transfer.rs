@@ -100,6 +100,7 @@ pub fn move_group(
 ) -> agent_history_lib::Result<()> {
     use agent_history_lib::HistoryError;
     for m in &group {
+        history.release_worker(m)?;
         if let Some(b) = history.blocker(m) {
             return Err(HistoryError::Unsupported(b.reason("move linked sessions")));
         }
@@ -303,6 +304,7 @@ fn export(history: &AgentHistory, source: &Source) -> Result<Vec<Snapshot>> {
                 history.supports(&meta, SessionOperation::Duplicate),
                 "This session cannot be copied to another computer"
             );
+            history.release_worker(&meta)?;
             if let Some(b) = history.blocker(&meta) {
                 bail!("{}", b.reason("copy this session"));
             }

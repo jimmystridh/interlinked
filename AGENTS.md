@@ -75,7 +75,11 @@ crates/interlinked/src/
   labeling.rs semantic.rs links.rs scenes.rs view/
 crates/interlinked-host/src/
   main.rs protocol.rs   SSH helper and versioned stdio messages
-  runner.rs runner/ Shared Codex app-server, Claude Code SDK and Antigravity ACP workers
+  runner.rs runner/ Request preparation and Harness adapters
+  runner/session.rs runner/activity.rs Native guards, idle release and job snapshots
+  runner/codex.rs Codex app-server routing, approvals and selective unload
+  jobs.rs jobs/broker.rs Durable job journals, followers and private worker admission
+  ../../../vendor/codex-sdk-rs/ Pinned SDK with ordered notifications and typed unload (ADR 0007)
   catalog.rs models.rs workspace.rs  Session keys and portable turn settings
   mcp.rs providers.rs handoff.rs     Shared provider and context handling
 crates/agent-history-tui/src/   the TUI: app.rs, list_keys.rs, view_keys.rs, session_actions.rs, …

@@ -9,7 +9,7 @@ With Background service enabled, quitting and reopening the Mac app during
 the review has the same outcome. When all work ends, a short idle period
 allows a fast follow-up before the worker releases the native writer.
 
-This is a proposal. [The desktop spec](desktop-spec.md) describes the current
+The implementation and compatibility limits are recorded in [ADR 0007](adr/0007-session-workers.md). This document preserves the original proposal. [The desktop spec](desktop-spec.md) describes the current
 behavior. Give the [implementation prompt](session-workers-prompt.md) to an
 agent working from the repository root.
 

@@ -223,6 +223,7 @@ fn reads_the_selected_native_session_and_rejects_a_moved_or_missing_target() {
     let presence = invoke(
         temp.path(),
         Request::Presence {
+            viewed: vec![],
             sync: None,
             watching: vec![(key.clone(), cwd.clone()), (key.clone(), "missing".into())],
         },
@@ -328,6 +329,7 @@ fn an_open_codex_rollout_is_readable_but_refuses_a_second_writer_even_without_sq
         invoke(
             root,
             Request::Presence {
+                viewed: vec![],
                 sync: None,
                 watching: vec![(key.clone(), cwd.clone())],
             },
@@ -395,6 +397,7 @@ fn live_claude_permissions_reach_the_worker_and_replay_without_answering_a_promp
         id,
         live_permissions: true,
         live_agents: true,
+        lifecycle: false,
         job: Box::new(Job {
             browser: None,
             target: Target::New {
@@ -456,6 +459,7 @@ fn live_claude_permissions_reach_the_worker_and_replay_without_answering_a_promp
             id,
             live_permissions: true,
             live_agents: true,
+            lifecycle: false,
         },
     );
     assert!(replay
@@ -467,6 +471,7 @@ fn live_claude_permissions_reach_the_worker_and_replay_without_answering_a_promp
             id,
             live_permissions: false,
             live_agents: false,
+            lifecycle: false,
         },
     );
     assert!(!legacy.iter().any(|e| matches!(e, Event::Permissions(_))));
@@ -495,6 +500,7 @@ fn reconnecting_after_approval_never_restarts_the_turn() {
         id,
         live_permissions: true,
         live_agents: true,
+        lifecycle: false,
         job: Box::new(Job {
             browser: None,
             target: Target::Resume {
@@ -529,6 +535,7 @@ fn reconnecting_after_approval_never_restarts_the_turn() {
             id,
             live_permissions: true,
             live_agents: true,
+            lifecycle: false,
         },
     );
     assert!(
@@ -548,6 +555,7 @@ fn reconnecting_after_approval_never_restarts_the_turn() {
             id,
             live_permissions: true,
             live_agents: true,
+            lifecycle: false,
         },
     );
     assert!(!replay.iter().any(|e| matches!(e, Event::Approval { .. })));
@@ -912,4 +920,279 @@ fn code_and_conversation_arrive_together_at_the_verified_worktree() {
     ));
     code(root, Code::Discard(ticket));
     code(remote, Code::Discard(ticket));
+}
+
+#[test]
+#[cfg(unix)]
+fn lifecycle_survives_detach_duplicate_start_idle_reuse_and_release() {
+    use interlinked_host::protocol::Job;
+    use std::os::unix::fs::PermissionsExt;
+    use uuid::Uuid;
+    for harness in [Harness::Codex, Harness::Claude] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut key = sample(root);
+        let script = if harness == Harness::Claude {
+            key.harness = harness;
+            let dir = root.join(".claude/projects/fixture");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("session-1.jsonl"),format!("{}\n",serde_json::json!({"type":"user","uuid":"abc","sessionId":"session-1","cwd":root,"timestamp":"2026-09-01T10:00:00Z","message":{"role":"user","content":"Review"}}))).unwrap();
+            include_str!("fixtures/claude.sh")
+        } else {
+            include_str!("fixtures/codex.sh")
+        };
+        fs::write(root.join("fixture"), script).unwrap();
+        fs::set_permissions(root.join("fixture"), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(root.join("late-child"), "").unwrap();
+        let request = |id| Request::Start {
+            id,
+            live_permissions: true,
+            live_agents: true,
+            lifecycle: true,
+            job: Box::new(Job {
+                browser: None,
+                target: Target::Resume {
+                    key: key.clone(),
+                    cwd: root.display().to_string(),
+                },
+                choice: Choice::default_for(harness),
+                mode: Mode::Supervised,
+                text: "single submission".into(),
+                files: vec![],
+                usage: None,
+                compact: false,
+            }),
+        };
+        let first = Uuid::new_v4();
+        let (mut child, mut out, input) = start(root, request(first));
+        loop {
+            match protocol::read(&mut out).unwrap() {
+                Event::Settled => break,
+                Event::Done(r) => panic!("{harness:?} ended early: {r:?}"),
+                _ => {}
+            }
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        drop((input, out));
+        fs::write(root.join("complete"), "").unwrap();
+        let events = invoke(
+            root,
+            Request::Follow {
+                id: first,
+                live_permissions: true,
+                live_agents: true,
+                lifecycle: true,
+            },
+        );
+        let runtime = |events: &[Event], job| {
+            assert!(
+                matches!(events.last(), Some(Event::Done(Ok(())))),
+                "{harness:?} {events:?}"
+            );
+            events
+                .iter()
+                .find_map(|e| {
+                    if let Event::Activity(a) = e {
+                        assert_eq!(a.job, job);
+                        Some(a.runtime)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap()
+        };
+        let first_runtime = runtime(&events, first);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| match e {
+                    Event::Review(r) => r.text == "Review finished",
+                    Event::Text(s) => s == "Review finished",
+                    _ => false,
+                })
+                .count(),
+            1,
+            "{events:?}"
+        );
+        assert_eq!(runtime(&invoke(root, request(first)), first), first_runtime);
+        let legacy = invoke(
+            root,
+            Request::Follow {
+                id: first,
+                live_permissions: false,
+                live_agents: false,
+                lifecycle: false,
+            },
+        );
+        assert!(!legacy.iter().any(|e| matches!(
+            e,
+            Event::Activity(_) | Event::Review(_) | Event::Settled | Event::Agents(_)
+        )));
+        fs::write(root.join("reuse"), "").unwrap();
+        let second = Uuid::new_v4();
+        let start = std::time::Instant::now();
+        assert_eq!(
+            runtime(&invoke(root, request(second)), second),
+            first_runtime
+        );
+        eprintln!("{harness:?} warm follow-up {:?}", start.elapsed());
+        let data = root.join("interlinked");
+        let starts = || {
+            fs::read_to_string(root.join("lifecycle"))
+                .unwrap()
+                .lines()
+                .filter(|l| l.starts_with("start "))
+                .count()
+        };
+        assert_eq!(starts(), 1);
+        assert!(fs::File::open(data.join(format!("turns/{first}/worker")))
+            .unwrap()
+            .try_lock()
+            .is_ok());
+        let mut roots = agent_history_lib::HistoryRoots::under_home(root);
+        roots.data_dir = data.clone();
+        roots.turn_locks = data.join("turn-locks");
+        let history = agent_history_lib::AgentHistory::with_roots(roots);
+        let meta = history.list_sessions(Some(harness)).remove(0);
+        assert!(history.idle_worker(harness, &key.id));
+        assert!(history.blocker(&meta).is_some());
+        assert!(history.admission_blocker(&meta).is_none());
+        assert!(history
+            .visible_workers()
+            .iter()
+            .all(|worker| worker.harness != harness));
+        history.release_worker(&meta).unwrap();
+        assert!(history.lock_turn(&meta).is_ok());
+        let third = Uuid::new_v4();
+        fs::write(root.join("spontaneous"), "").unwrap();
+        let resumed = runtime(&invoke(root, request(third)), third);
+        assert_ne!(resumed, first_runtime);
+        assert!(history.idle_worker(harness, &key.id));
+        fs::write(root.join("wake"), "").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        let successor = loop {
+            if let Some((_, id)) = interlinked_host::jobs::continuations(&data)
+                .into_iter()
+                .find(|(prev, _)| *prev == third)
+            {
+                break id;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Missing {harness:?} continuation"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let activity = invoke(
+            root,
+            Request::Follow {
+                id: successor,
+                live_permissions: true,
+                live_agents: true,
+                lifecycle: true,
+            },
+        );
+        assert_eq!(runtime(&activity, successor), resumed);
+        assert_eq!(
+            activity
+                .iter()
+                .filter(|e| matches!(e, Event::Text(s) if s=="Native continuation"))
+                .count(),
+            1,
+            "{activity:?}"
+        );
+        assert_eq!(starts(), 2);
+        history.release_worker(&meta).unwrap();
+        let calls = fs::read_to_string(root.join("requests")).unwrap();
+        assert_eq!(calls.matches("single submission").count(), 3);
+        assert_eq!(
+            calls
+                .matches(if harness == Harness::Claude {
+                    "\"initialize\""
+                } else {
+                    "\"thread/resume\""
+                })
+                .count(),
+            2
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_dead_worker_and_torn_journal_cannot_restart_or_offer_a_stale_approval() {
+    use interlinked_host::protocol::Job;
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let key = sample(root);
+    fs::write(root.join("fixture"), include_str!("fixtures/codex.sh")).unwrap();
+    fs::set_permissions(root.join("fixture"), fs::Permissions::from_mode(0o700)).unwrap();
+    let id = uuid::Uuid::new_v4();
+    let dir = root.join("interlinked/turns").join(id.to_string());
+    fs::DirBuilder::new().recursive(true).create(&dir).unwrap();
+    fs::write(dir.join("lifecycle"), "").unwrap();
+    let mut worker = Command::new(env!("CARGO_BIN_EXE_interlinked-host"))
+        .current_dir(root)
+        .arg("--turn-worker")
+        .arg(id.to_string())
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", root)
+        .env("XDG_CONFIG_HOME", root)
+        .env("XDG_DATA_HOME", root)
+        .env("CODEX_HOME", root.join(".codex"))
+        .env("CODEX_BINARY", root.join("fixture"))
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let job = Job {
+        browser: None,
+        target: Target::Resume {
+            key,
+            cwd: root.display().to_string(),
+        },
+        choice: Choice::default_for(Harness::Codex),
+        mode: Mode::Supervised,
+        text: "once at most".into(),
+        files: vec![],
+        usage: None,
+        compact: false,
+    };
+    protocol::write(worker.stdin.take().unwrap(), &job).unwrap();
+    let follow = || Request::Follow {
+        id,
+        live_permissions: true,
+        live_agents: true,
+        lifecycle: true,
+    };
+    let (mut observer, mut out, input) = start(root, follow());
+    loop {
+        match protocol::read(&mut out).unwrap() {
+            Event::Approval { .. } => break,
+            Event::Done(outcome) => panic!("missing approval: {outcome:?}"),
+            _ => {}
+        }
+    }
+    observer.kill().unwrap();
+    observer.wait().unwrap();
+    drop((input, out));
+    worker.kill().unwrap();
+    worker.wait().unwrap();
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join("events"))
+        .unwrap();
+    file.write_all(b"{\"Status\":\"unfinished").unwrap();
+    let replay = invoke(root, follow());
+    assert!(
+        matches!(replay.last(),Some(Event::Done(Err(e))) if e.contains("exited unexpectedly")),
+        "{replay:?}"
+    );
+    assert!(!replay.iter().any(|e| matches!(e, Event::Approval { .. })));
+    let log = fs::read_to_string(root.join("requests")).unwrap();
+    assert_eq!(log.matches("once at most").count(), 1);
+    assert!(!log.contains("\"decision\""));
 }

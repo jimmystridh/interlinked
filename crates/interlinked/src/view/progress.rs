@@ -56,8 +56,14 @@ fn tool_activity(call: &ToolCall) -> String {
 }
 
 fn current_action(c: &Composer) -> String {
+    if c.disconnected {
+        return "Reconnecting · Status unknown".into();
+    }
+    if let Some(request) = c.approvals.front().filter(|a| !a.answer.is_closed()) {
+        return request.title.clone();
+    }
     if c.waiting_for_agents() {
-        return "Waiting for background agents".into();
+        return "Parent replied · Background work continues".into();
     }
     if c.status == "Working" {
         if let Some((_, last)) = c.steps.back() {

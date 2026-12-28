@@ -688,6 +688,14 @@ impl App {
                 self.providers.checks.insert(harness, result);
                 true
             }
+            Message::ProfileReady(id, result) => {
+                if let Err(e) =
+                    result.and_then(|_| self.finish_profile_switch(id).map_err(|e| e.to_string()))
+                {
+                    self.providers.error = Some(e);
+                }
+                true
+            }
             Message::AccountStatus(message) => {
                 self.providers.error = Some(message);
                 true

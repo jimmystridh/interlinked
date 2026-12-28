@@ -1,15 +1,29 @@
 #!/bin/sh
 set -eu
+printf 'start %s\n' "$$" >> lifecycle
+trap 'printf "exit %s\n" "$$" >> lifecycle' EXIT
+barrier() {
+    count=0
+    while [ ! -f "$1" ]; do
+        count=$((count+1))
+        if [ "$count" -ge 500 ]; then exit 90; fi
+        sleep 0.02
+    done
+}
 printf '%s\n' "$@" > args
 printf '%s' "$CODEX_HOME" > home
+turns=0
 while IFS= read -r line; do
     printf '%s\n' "$line" >> requests
     id=$(printf '%s\n' "$line" | sed -n 's/^{"id":"\([^"]*\)".*/\1/p')
+    thread=$(printf '%s\n' "$line" | sed -n 's/.*"threadId":"\([^"]*\)".*/\1/p')
+    if [ -z "$thread" ]; then thread=session-1; fi
     case "$line" in
       *'"method":"initialize"'*)
         printf '{"id":"%s","result":{"userAgent":"codex-cli/0.180.0","serverInfo":{"name":"codex-cli","version":"0.180.0"}}}\n' "$id" ;;
       *'"method":"thread/fork"'*|*'"method":"thread/resume"'*|*'"method":"thread/start"'*)
-        printf '{"id":"%s","result":{"thread":{"id":"session-1","sessionId":"session-1","cliVersion":"0.180.0","createdAt":0,"updatedAt":0,"cwd":"/","modelProvider":"mock","preview":"","source":"cli","ephemeral":false,"status":{"type":"idle"},"turns":[]}}}\n' "$id" ;;
+        case "$line" in *'"method":"thread/fork"'*) thread=session-1 ;; esac
+        printf '{"id":"%s","result":{"thread":{"id":"%s","sessionId":"%s","cliVersion":"0.180.0","createdAt":0,"updatedAt":0,"cwd":"/","modelProvider":"mock","preview":"","source":"cli","ephemeral":false,"status":{"type":"idle"},"turns":[]}}}\n' "$id" "$thread" "$thread" ;;
       *'"method":"thread/inject_items"'*)
         if [ -f old-cli ]; then
             printf '{"id":"%s","error":{"code":-32601,"message":"Unsupported"}}\n' "$id"
@@ -25,7 +39,73 @@ while IFS= read -r line; do
       *'"method":"turn/steer"'*)
         printf '{"id":"%s","result":{"turnId":"turn-1"}}\n' "$id"
         echo '{"method":"turn/completed","params":{"threadId":"session-1","turn":{"id":"turn-1","status":"completed","items":[]}}}' ;;
+      *'"id":"review-'*)
+        dest=${id#review-}
+        printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"t-%s","status":"completed","items":[]}}}\n' "$dest" "$dest" ;;
+      *'"method":"thread/unsubscribe"'*)
+        if [ -f old-cli ]; then printf '{"id":"%s","error":{"code":-32601,"message":"Unsupported"}}\n' "$id"; continue; fi
+        printf '{"id":"%s","result":{"status":"unsubscribed"}}\n' "$id"
+        printf '{"method":"thread/closed","params":{"threadId":"%s"}}\n' "$thread" ;;
       *'"method":"turn/start"'*)
+        turns=$((turns+1))
+        if [ -f concurrent-child ]; then
+            printf '{"id":"%s","result":{"turn":{"id":"root-%s","status":"inProgress","items":[]}}}\n' "$id" "$turns"
+            if [ "$turns" = 1 ]; then
+                echo '{"method":"turn/started","params":{"threadId":"early","turn":{"id":"e","status":"inProgress","items":[]}}}'
+                echo '{"method":"item/completed","params":{"threadId":"early","turnId":"e","completedAtMs":1,"item":{"id":"r","type":"agentMessage","text":"First result"}}}'
+                echo '{"method":"item/completed","params":{"threadId":"session-1","turnId":"root-1","completedAtMs":1,"item":{"id":"spawn","type":"collabAgentToolCall","tool":"spawnAgent","receiverThreadIds":["early","later"],"status":"completed"}}}'
+                echo '{"method":"turn/started","params":{"threadId":"later","turn":{"id":"s","status":"inProgress","items":[]}}}'
+                echo '{"method":"turn/completed","params":{"threadId":"session-1","turn":{"id":"root-1","status":"completed","items":[]}}}'
+            else
+                echo '{"method":"turn/completed","params":{"threadId":"early","turn":{"id":"e","status":"completed","items":[]}}}'
+                echo '{"method":"turn/completed","params":{"threadId":"early","turn":{"id":"e","status":"completed","items":[]}}}'
+                echo '{"method":"item/completed","params":{"threadId":"later","turnId":"s","completedAtMs":2,"item":{"id":"b","type":"agentMessage","text":"Second result"}}}'
+                echo '{"method":"turn/completed","params":{"threadId":"later","turn":{"id":"s","status":"completed","items":[]}}}'
+                echo '{"method":"turn/completed","params":{"threadId":"session-1","turn":{"id":"root-2","status":"completed","items":[]}}}'
+            fi
+            continue
+        fi
+        if [ -f multiplex ]; then
+            printf '{"id":"review-%s","method":"item/commandExecution/requestApproval","params":{"threadId":"%s","turnId":"t-%s","itemId":"command","command":"run %s"}}\n' "$thread" "$thread" "$thread" "$thread"
+            printf '{"id":"%s","result":{"turn":{"id":"t-%s","status":"inProgress","items":[]}}}\n' "$id" "$thread"
+            continue
+        fi
+        if [ -f reuse ]; then
+            printf '{"id":"%s","result":{"turn":{"id":"fixture-%s","status":"inProgress","items":[]}}}\n' "$id" "$turns"
+            printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"fixture-%s","status":"completed","items":[]}}}\n' "$thread" "$turns"
+            if [ -f spontaneous ]; then
+                barrier wake
+                printf '{"method":"turn/started","params":{"threadId":"%s","turn":{"id":"automatic","status":"inProgress","items":[]}}}\n' "$thread"
+                printf '{"method":"item/completed","params":{"threadId":"%s","turnId":"automatic","completedAtMs":1,"item":{"id":"auto","type":"agentMessage","text":"Native continuation"}}}\n' "$thread"
+                printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"automatic","status":"completed","items":[]}}}\n' "$thread"
+            fi
+            continue
+        fi
+        if [ -f late-child ]; then
+            printf '{"id":"%s","result":{"turn":{"id":"root-%s","status":"inProgress","items":[]}}}\n' "$id" "$turns"
+            printf '{"method":"item/completed","params":{"threadId":"%s","turnId":"root-%s","completedAtMs":1,"item":{"id":"launch","type":"collabAgentToolCall","tool":"spawnAgent","receiverThreadIds":["child-a"],"status":"completed"}}}\n' "$thread" "$turns"
+            echo '{"method":"turn/started","params":{"threadId":"child-a","turn":{"id":"child-turn","status":"inProgress","items":[]}}}'
+            printf '{"method":"item/completed","params":{"threadId":"%s","turnId":"root-%s","completedAtMs":1,"item":{"id":"parent","type":"agentMessage","text":"Started review"}}}\n' "$thread" "$turns"
+            printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"root-%s","status":"completed","items":[]}}}\n' "$thread" "$turns"
+            barrier complete
+            if [ -f late-approval ]; then
+                echo '{"id":"late","method":"item/commandExecution/requestApproval","params":{"threadId":"child-a","turnId":"child-turn","itemId":"command","command":"review check"}}'
+            fi
+            echo '{"method":"item/completed","params":{"threadId":"child-a","turnId":"child-turn","completedAtMs":2,"item":{"id":"review","type":"agentMessage","text":"Review finished"}}}'
+            echo '{"method":"turn/completed","params":{"threadId":"child-a","turn":{"id":"child-turn","status":"completed","items":[]}}}'
+            if [ -f late-withdraw ]; then
+                barrier withdraw
+                echo '{"method":"serverRequest/resolved","params":{"threadId":"child-a","requestId":"late"}}'
+            fi
+            echo '{"method":"fixture/drained","params":{}}'
+            if [ -f revive-child ]; then
+                barrier wake
+                echo '{"method":"turn/started","params":{"threadId":"child-a","turn":{"id":"revived","status":"inProgress","items":[]}}}'
+                echo '{"method":"item/completed","params":{"threadId":"child-a","turnId":"revived","completedAtMs":3,"item":{"id":"extra","type":"agentMessage","text":"Follow-up findings"}}}'
+                echo '{"method":"turn/completed","params":{"threadId":"child-a","turn":{"id":"revived","status":"completed","items":[]}}}'
+            fi
+            continue
+        fi
         printf '{"id":"%s","result":{"turn":{"id":"turn-1","status":"inProgress","items":[]}}}\n' "$id"
         echo '{"method":"item/agentMessage/delta","params":{"threadId":"session-1","turnId":"turn-1","itemId":"hello","delta":"Hi"}}'
         if [ -f questions ]; then

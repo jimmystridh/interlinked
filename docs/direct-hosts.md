@@ -2,6 +2,22 @@
 
 A direct host runs under your own account. Your phone talks to the computer over Tailscale, including while your Mac sleeps. Each machine has a separate T3 environment and a separate phone grant. The existing SSH helper is still used for sessions you open on the Mac.
 
+## Session workers
+
+Direct hosts use durable jobs. A restart follows the UUID stored in the
+workspace. Disconnecting the phone leaves work and requests on the host.
+A second host or an SSH follower can observe only what the existing sharing
+and pairing grants allow. A live request belongs to one Session and job.
+Reconnecting cannot submit the original prompt again. If the machine or
+worker dies, check the native Transcript before deciding whether to resend.
+
+Use matching builds for the Mac, direct host and SSH helper to see child
+results and reuse idle connections. Older helpers keep their existing
+protocol. The host's private worker mailbox needs no listening port.
+The direct service and SSH helper have separate executable identities and
+share native writer guards. A different executable asks an idle owner to
+release before resuming the same ID.
+
 ## Install on each computer
 
 Download the matching `interlinked-service-*` artifact from the [Interlinked workflow](https://github.com/jimmystridh/interlinked/actions/workflows/ci.yml). Keep the matching `interlinked-host-*` SSH helper installed alongside it. Use the same user and CLI login as the helper.

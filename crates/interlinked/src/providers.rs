@@ -135,6 +135,17 @@ impl Providers {
 
 impl App {
     pub fn switch_profile(&mut self, id: String) -> Result<()> {
+        self.check_profile_switch(&id)?;
+        let out = self.workers.outbox();
+        let data = self.roots.data_dir.clone();
+        std::thread::spawn(move || {
+            let release = crate::runner::release_all(&data).map_err(|e| e.to_string());
+            out.send(Message::ProfileReady(id, release));
+        });
+        Ok(())
+    }
+
+    fn check_profile_switch(&self, id: &str) -> Result<()> {
         if self.demo.is_some() {
             bail!("Profiles are offline in the demo.");
         }
@@ -148,6 +159,11 @@ impl App {
         if !id.is_empty() && !self.providers.saved().iter().any(|p| p.id == id) {
             bail!("Unknown profile.");
         }
+        Ok(())
+    }
+
+    pub(crate) fn finish_profile_switch(&mut self, id: String) -> Result<()> {
+        self.check_profile_switch(&id)?;
         let saved = self.providers.saved().to_vec();
         self.work.flush()?;
         self.providers.save(Profiles { chosen: id, saved })?;
@@ -193,11 +209,18 @@ impl App {
         if self.demo.is_some() {
             return;
         }
+        if self.composers.values().any(|c| c.running()) {
+            self.providers.error =
+                Some("Wait for running Sessions before changing accounts.".into());
+            return;
+        }
+        let data = self.roots.data_dir.clone();
         let terminal = self.terminal();
         let dir = home(&self.roots, h);
         let outbox = self.workers.outbox();
         std::thread::spawn(move || {
             let exec = || -> Result<()> {
+                crate::runner::release_all(&data)?;
                 let (bin, _) = crate::runner::executable(h)?;
                 let mut argv = vec!["/usr/bin/env".into()];
                 if let Some((name, path)) = env_home(h, &dir) {
