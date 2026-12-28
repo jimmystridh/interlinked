@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_os = "linux"))]
 
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -11,6 +11,7 @@ impl Drop for Host {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "uses the T3 Code Effect client over a separate Tailscale port"]
 fn direct_host_serves_a_real_shell_from_a_fixture_home() {
