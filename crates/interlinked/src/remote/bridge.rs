@@ -1163,7 +1163,7 @@ pub(super) fn answer(app: &mut App, key: &SessionKey, cmd: &Value) -> Result<()>
         {
             Reply::Session
         }
-        None if matches!(a.prompt, Prompt::Question { .. } | Prompt::Form) => {
+        None if a.prompt.needs_answer() => {
             let value = &cmd["answers"][a.prompt.question_id()];
             let answer = match value.as_array().map(Vec::as_slice) {
                 Some([one]) => one.as_str(),

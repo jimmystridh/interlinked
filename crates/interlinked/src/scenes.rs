@@ -449,6 +449,37 @@ pub const SCENES: &[Scene] = &[
             });
         }
     }),
+    ("needs-input", |s| {
+        s.compact = true;
+        for (id, title, prompt) in [
+            (1, "Fix flaky webhook", crate::runner::Prompt::Command),
+            (
+                2,
+                "Retry billing client",
+                crate::runner::Prompt::Question {
+                    secret: false,
+                    id: "retry".into(),
+                    options: vec![],
+                },
+            ),
+        ] {
+            open(s, title);
+            let c = s.composers.get_mut(s.selected.as_ref().unwrap()).unwrap();
+            c.cancel = Some(tokio::sync::watch::channel(false).0);
+            c.approvals.push_back(crate::runner::Approval {
+                id,
+                title: prompt.notice().into(),
+                detail: String::new(),
+                prompt,
+                answer: tokio::sync::oneshot::channel().0,
+            });
+        }
+        open(s, "Fix flaky retry test");
+        s.composers
+            .get_mut(s.selected.as_ref().unwrap())
+            .unwrap()
+            .cancel = Some(tokio::sync::watch::channel(false).0);
+    }),
     ("saved-prompt", |s| {
         open(s, "Fix flaky webhook");
         let key = s.selected.clone().unwrap();

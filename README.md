@@ -583,7 +583,14 @@ access on SSH computers are configured separately.
 
 Use **Activity → Enable alerts** in the bundled Mac app to request permission
 for notifications about approvals, completed queues, failures, goal status
-and snooze reminders. Banners include the session title. Click one to open its session and review any pending approval. **⌥⌘A** jumps to the next session waiting for input. Disable alerts in Activity.
+and snooze reminders. Click a banner to open the named session and review
+any pending request. Disable alerts in Activity.
+
+Even with alerts off, sessions waiting for you turn violet in the sidebar.
+A shield means **Approval needed** and a question mark means **Answer needed**.
+Click the row to reveal the request without losing your draft. Click the
+violet count beside **Activity** or press **⌥⌘A** to cycle through sessions
+you can respond to here, including those hidden by a filter or collapsed group.
 
 Open **Activity → Voice** or type **/voice**. Choose **Dictate** to request
 microphone and speech recognition access. Speech recognition uses the

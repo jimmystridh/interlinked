@@ -33,8 +33,12 @@ pub struct QuestionOption {
 }
 
 impl Prompt {
+    pub fn needs_answer(&self) -> bool {
+        matches!(self, Self::Question { .. } | Self::Form)
+    }
+
     pub fn notice(&self) -> &'static str {
-        if matches!(self, Self::Question { .. }) {
+        if self.needs_answer() {
             "Answer needed"
         } else {
             "Approval needed"

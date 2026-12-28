@@ -433,6 +433,13 @@ fn mirror<'a>(app: &'a App, key: &SessionKey) -> Option<&'a View> {
     (native == m.view.key && cwd == m.view.cwd).then_some(&m.view)
 }
 
+pub(crate) fn pending_prompt<'a>(
+    app: &'a App,
+    key: &SessionKey,
+) -> Option<&'a crate::runner::Prompt> {
+    Some(&mirror(app, key)?.pending.as_ref()?.prompt)
+}
+
 pub(super) fn pending(app: &App, key: &SessionKey) -> Option<Pending> {
     mirror(app, key)?.pending.clone()
 }

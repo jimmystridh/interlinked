@@ -158,6 +158,7 @@ mod scenes_match_their_goldens {
     scene!(approval, "approval");
     scene!(saved_prompt, "saved-prompt");
     scene!(question, "question");
+    scene!(needs_input, "needs-input");
     scene!(project_filter, "project-filter");
     scene!(snoozed, "snoozed");
     scene!(antigravity, "antigravity");

@@ -764,7 +764,7 @@ fn approval(
             .child(button("Decline", ButtonVariant::Outline, false, |_| {
                 Reply::Decline
             }));
-    if matches!(request.prompt, Prompt::Question { .. } | Prompt::Form) {
+    if request.prompt.needs_answer() {
         let target = key.clone();
         let options = request.prompt.options();
         if !options.is_empty() {

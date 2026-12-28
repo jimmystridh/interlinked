@@ -678,7 +678,7 @@ pub fn run(s: &mut App, command: Command, tx: &mut Tx) -> bool {
                 .live()
                 .entries()
                 .map(|e| e.key())
-                .filter(|k| s.composers.get(k).is_some_and(|c| !c.approvals.is_empty()))
+                .filter(|k| s.pending_input(k).is_some())
                 .collect::<Vec<_>>();
             if keys.is_empty() {
                 s.toast("No sessions need input", None, false);

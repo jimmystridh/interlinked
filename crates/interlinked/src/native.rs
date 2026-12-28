@@ -351,10 +351,7 @@ impl App {
             }
         }
         self.rebuild_items();
-        self.select(key.clone());
-        if let Some(c) = self.composers.get_mut(&key) {
-            c.folded_approval = false;
-        }
+        self.select_and_reveal_request(&key);
         self.reveal_row = Some(key.row_key());
     }
 

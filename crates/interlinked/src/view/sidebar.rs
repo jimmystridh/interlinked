@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use agent_history_lib::SessionOperation;
-use agent_history_lib::{Harness, SessionScope};
+use agent_history_lib::{Activity, Harness, SessionScope};
 use rune::Shadow;
 use rune::{col, icon, row, text, Cursor, El, PopupMenu, Tx};
 use rune_kit::shell::{RowStatus, Sidebar, SidebarHeader, SidebarRow};
@@ -15,6 +15,8 @@ use uuid::Uuid;
 use crate::catalog::{
     project_title, relative_time, Entry, RecentOrder, SessionKey, SidebarItem, SidebarMode,
 };
+use crate::runner::Prompt;
+use crate::shortcuts::Command;
 use crate::state::App;
 use crate::view::{glyphs, harness_mark, labels};
 
@@ -368,8 +370,6 @@ fn selected_computer(s: &App) -> Option<&str> {
 }
 
 fn computer_menu(s: &App) -> PopupMenu {
-    use agent_history_lib::Activity;
-
     let mut active = std::collections::HashSet::new();
     for (key, owner) in &s.live.owners {
         if matches!(
@@ -633,21 +633,58 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         .iter()
         .filter(|(key, c)| c.running() && s.computers.reachable(key))
         .count();
-    let activity = SidebarRow::new(if count == 0 {
+    let waiting = s
+        .composers
+        .keys()
+        .filter(|key| s.pending_input(key).is_some())
+        .count();
+    let mut activity = SidebarRow::new(if count == 0 {
         "Activity".into()
     } else {
         format!("Activity  ·  {count}")
     })
     .icon(&glyphs::ACTIVITY)
-    .height(32.)
-    .on_select(|s: &mut App, _| s.panel = Some(crate::workspace::Panel::Activity))
-    .build(k)
-    .key("sidebar-activity")
-    .help(crate::shortcuts::with_hint(
-        s,
-        "Activity",
-        crate::shortcuts::Command::Activity,
-    ));
+    .height(32.);
+    if waiting > 0 {
+        let label = if waiting == 1 {
+            "1 needs input".to_owned()
+        } else {
+            format!("{waiting} need input")
+        };
+        activity = activity.trailing(
+            row()
+                .key("next-input")
+                .h(22.)
+                .px(8.)
+                .radius(11.)
+                .gap(4.)
+                .center_y()
+                .fill(input_accent(k).alpha(0.18))
+                .hover_fill(input_accent(k).alpha(0.28))
+                .role("button")
+                .cursor(Cursor::Pointer)
+                .label(format!("{label}. Open next session needing input"))
+                .help(crate::shortcuts::with_hint(
+                    s,
+                    "Next session needing input",
+                    Command::Attention,
+                ))
+                .child(text(label).font(k.ty.small_medium).color(input_ink(k)))
+                .child(icon(&icons::CHEVRON_RIGHT, 12.).color(input_ink(k)))
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    crate::shortcuts::run(s, Command::Attention, tx);
+                }),
+        );
+    }
+    let activity = activity
+        .on_select(|s: &mut App, _| s.panel = Some(crate::workspace::Panel::Activity))
+        .build(k)
+        .key("sidebar-activity")
+        .help(crate::shortcuts::with_hint(
+            s,
+            "Activity",
+            crate::shortcuts::Command::Activity,
+        ));
     sidebar = sidebar.footer(scope_row).footer(activity).footer(settings);
     if s.snoozes.showing {
         sidebar = sidebar.header(
@@ -708,6 +745,73 @@ pub fn view(s: &App, k: &'static Kit) -> El {
             .build(k)
     };
     body.on_hover_change(|s: &mut App, inside, tx: &mut Tx| s.hover_sidebar(inside, tx.t()))
+}
+
+fn input_accent(k: &Kit) -> rune::Color {
+    rune::oklch_mapped(if k.dark { 0.76 } else { 0.53 }, 0.17, 295.)
+}
+
+fn input_ink(k: &Kit) -> rune::Color {
+    rune::oklch_mapped(if k.dark { 0.87 } else { 0.39 }, 0.12, 295.)
+}
+
+struct InputNeeded {
+    label: String,
+    short: &'static str,
+    symbol: &'static rune::Icon,
+}
+
+impl InputNeeded {
+    fn request(prompt: &Prompt, elsewhere: bool) -> Self {
+        let (short, symbol) = if prompt.needs_answer() {
+            ("Question", &icons::HELP_BOLD)
+        } else {
+            ("Approval", &icons::SHIELD)
+        };
+        let label = if elsewhere {
+            format!("{short} on other host")
+        } else {
+            prompt.notice().to_string()
+        };
+        Self {
+            label,
+            short,
+            symbol,
+        }
+    }
+
+    fn for_session(s: &App, key: &SessionKey) -> Option<Self> {
+        if s.scope != SessionScope::Live {
+            return None;
+        }
+        if s.running(key) {
+            return s.pending_input(key).map(|p| Self::request(p, false));
+        }
+        if let Some(prompt) = crate::remote::continuity::pending_prompt(s, key) {
+            return Some(Self::request(prompt, true));
+        }
+        let (native, owner) = s.owner(key)?;
+        (owner.activity == Activity::Waiting).then(|| Self {
+            label: owner.label(native.harness),
+            short: "Input",
+            symbol: &icons::CIRCLE_EXCLAMATION,
+        })
+    }
+
+    fn mark(&self, k: &Kit) -> El {
+        row()
+            .key("needs-input")
+            .size(20., 20.)
+            .radius(10.)
+            .center()
+            .fill(input_accent(k))
+            .child(icon(self.symbol, 14.).color(if k.dark {
+                rune::Color::BLACK
+            } else {
+                rune::Color::WHITE
+            }))
+            .help(self.label.clone())
+    }
 }
 
 fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
@@ -771,6 +875,8 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
                 return rune::el();
             };
             let owner = s.owner(key);
+            let input = InputNeeded::for_session(s, key);
+            let running = s.composers.get(key).filter(|c| c.running());
             let subtitle = match s.mode {
                 SidebarMode::ByProject if s.pairs.pair(key).is_some() => {
                     let active = s.pairs.active(key);
@@ -783,16 +889,16 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
                     .unwrap_or_else(|| entry.source_label().to_string()),
                 SidebarMode::ByDate => entry.project.name(),
             };
-            let subtitle = if let Some(ms) = s
+            let subtitle = if let Some(input) = &input {
+                input.label.clone()
+            } else if let Some(ms) = s
                 .snoozes
                 .until(key)
                 .filter(|_| s.scope == SessionScope::Live)
             {
                 crate::snooze::wake_label(ms)
-            } else if let Some(c) = s.composers.get(key).filter(|c| c.running()) {
-                c.approvals
-                    .front()
-                    .map_or_else(|| c.status.clone(), |a| a.prompt.notice().into())
+            } else if let Some(c) = running {
+                c.status.clone()
             } else if let Some((native, owner)) = owner {
                 owner.label(native.harness)
             } else if crate::remote::reader::unseen(s, key, entry.activity_ms) {
@@ -805,28 +911,29 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
             let mut row = SidebarRow::new(entry.title.clone())
                 .height(height(s))
                 .avatar(harness_mark(s.pairs.active(key), 16.0, k))
-                .trailing(row_actions(s, key, entry, k))
+                .trailing(row_actions(
+                    s,
+                    key,
+                    entry,
+                    k,
+                    input.as_ref().filter(|_| s.compact),
+                ))
                 .selected(s.selected.as_ref() == Some(key))
                 .on_select(move |s: &mut App, tx| {
                     s.touch_sidebar(tx.t());
-                    s.select(select_key.clone());
+                    s.select_and_reveal_request(&select_key);
                 });
             if !s.compact {
                 row = row.subtitle(subtitle);
             }
-            if s.running(key) {
-                row = row.status(
-                    if s.composers
-                        .get(key)
-                        .is_some_and(|c| !c.approvals.is_empty())
-                    {
-                        RowStatus::Attention
-                    } else {
-                        RowStatus::Busy
-                    },
-                );
+            if let Some(input) = &input {
+                row = row
+                    .subtitle_style(k.ty.small_medium)
+                    .subtitle_color(input_ink(k))
+                    .status(RowStatus::Other(input.mark(k)));
+            } else if running.is_some() {
+                row = row.status(RowStatus::Busy);
             } else if let Some((_, owner)) = owner {
-                use agent_history_lib::Activity;
                 row = row.status(match owner.activity {
                     Activity::Waiting => RowStatus::Attention,
                     Activity::Working | Activity::Interlinked => RowStatus::Busy,
@@ -836,13 +943,11 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
                 });
             }
             let hover_key = key.clone();
-            let active = s.running(key)
+            let active = running.is_some()
                 || owner.is_some_and(|(_, o)| {
                     matches!(
                         o.activity,
-                        agent_history_lib::Activity::Working
-                            | agent_history_lib::Activity::Waiting
-                            | agent_history_lib::Activity::Interlinked
+                        Activity::Working | Activity::Waiting | Activity::Interlinked
                     )
                 });
             let heat = if active {
@@ -853,7 +958,16 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
                 0.
             };
             let mut item = row.build(k);
-            if heat > 0. {
+            if let Some(input) = input {
+                let accent = input_accent(k);
+                let selected = s.selected.as_ref() == Some(key);
+                item = item
+                    .fill(accent.alpha(if selected { 0.25 } else { 0.14 }))
+                    .border_sides([0., 0., 0., 3.], accent);
+                if s.compact {
+                    item = item.description(input.label);
+                }
+            } else if heat > 0. {
                 let warm = rune::oklch_mapped(if k.dark { 0.76 } else { 0.64 }, 0.16, 57.);
                 item = item
                     .fill(warm.alpha(
@@ -874,27 +988,30 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
     }
 }
 
-/// The row's time (after its Labels' dots, and a filled star when Starred),
-/// which gives way under the pointer to a star toggle and an archive (or
-/// restore) button in the same width, so the row never reflows.
-fn row_actions(s: &App, key: &SessionKey, entry: &Entry, k: &'static Kit) -> El {
+/// The timestamp or compact status gives way to row actions on hover.
+/// The input icon stays visible outside this area.
+fn row_actions(
+    s: &App,
+    key: &SessionKey,
+    entry: &Entry,
+    k: &'static Kit,
+    input: Option<&InputNeeded>,
+) -> El {
     const WIDTH: f32 = 48.0;
     let starred = s.is_starred(key);
     let session_labels = s.session_labels(key);
     let dots = labels::row_dots(&session_labels, k);
-    let width = WIDTH + session_labels.len().min(labels::ROW_DOTS) as f32 * 10.0;
-    let time = if s.compact && s.running(key) {
-        if s.composers
-            .get(key)
-            .is_some_and(|c| !c.approvals.is_empty())
-        {
-            "Input"
-        } else {
-            "Running"
-        }
-        .to_owned()
+    let status_width = match (input, starred) {
+        (Some(_), true) => 68.,
+        (Some(_), false) => 60.,
+        (None, _) => WIDTH,
+    };
+    let width = status_width + session_labels.len().min(labels::ROW_DOTS) as f32 * 10.;
+    let time = if let Some(input) = input {
+        input.short.to_owned()
+    } else if s.compact && s.running(key) {
+        "Running".to_owned()
     } else if let Some((_, owner)) = s.owner(key).filter(|_| s.compact) {
-        use agent_history_lib::Activity;
         match owner.activity {
             Activity::Open => "Open",
             Activity::Idle => "Idle",
@@ -920,8 +1037,16 @@ fn row_actions(s: &App, key: &SessionKey, entry: &Entry, k: &'static Kit) -> El 
         }))
         .child(
             text(time)
-                .font(k.ty.small)
-                .color(k.c.text_faint)
+                .font(if input.is_some() {
+                    k.ty.small_medium
+                } else {
+                    k.ty.small
+                })
+                .color(if input.is_some() {
+                    input_ink(k)
+                } else {
+                    k.c.text_faint
+                })
                 .a11y_hidden(),
         )
         .group_opacity(1.0, 0.0);
@@ -1134,20 +1259,175 @@ fn mode_toggle(current: SidebarMode, k: &Kit) -> El {
 mod tests {
     use super::*;
 
+    use crate::runner::{Approval, Reply, Update};
+    use tokio::sync::oneshot;
+
+    fn click(rt: &mut rune::Runtime<App>, button: &str) {
+        for _ in 0..15 {
+            rt.frame(1. / 60.);
+        }
+        let [x, y, w, h] = rt.to_window(rt.presented(button).unwrap().0);
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.pointer_up(x + w / 2., y + h / 2.);
+        rt.frame(1. / 60.);
+    }
+
+    fn request(s: &mut App, key: &SessionKey, id: u64, prompt: Prompt) -> oneshot::Receiver<Reply> {
+        let (answer, response) = oneshot::channel();
+        assert!(s.turn_update(
+            key.clone(),
+            1,
+            Update::Approval(Approval {
+                id,
+                title: prompt.notice().into(),
+                prompt,
+                detail: "Check".into(),
+                answer,
+            })
+        ));
+        response
+    }
+
+    fn waiting_session() -> (rune::Runtime<App>, SessionKey, oneshot::Receiver<Reply>) {
+        let mut rt = rune::App::new(crate::spec(|| {
+            let mut s = crate::demo_app(false);
+            crate::scenes::open(&mut s, "Fix flaky webhook");
+            s
+        }))
+        .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        let key = rt.state.selected.clone().unwrap();
+        let s = &mut rt.state;
+        s.insert_text(&key, "Keep typing");
+        let c = s.composers.get_mut(&key).unwrap();
+        c.generation = 1;
+        c.cancel = Some(tokio::sync::watch::channel(false).0);
+        c.draft.focused = true;
+        let response = request(s, &key, 41, Prompt::Command);
+        assert!(s.composers[&key].folded_approval);
+        (rt, key, response)
+    }
+
+    #[test]
+    fn waiting_row_reveals_folded_input_and_tracks_the_front_request_until_withdrawn() {
+        let (mut rt, key, mut response) = waiting_session();
+        let _question = request(
+            &mut rt.state,
+            &key,
+            42,
+            Prompt::Question {
+                id: "mode".into(),
+                options: vec![],
+                secret: false,
+            },
+        );
+        rt.state
+            .turn_update(key.clone(), 1, Update::Working("Thinking".into()));
+        assert_eq!(
+            InputNeeded::for_session(&rt.state, &key).unwrap().label,
+            "Approval needed"
+        );
+        click(&mut rt, "needs-input");
+        assert!(!rt.state.composers[&key].folded_approval);
+        assert_eq!(rt.state.composers[&key].draft.text, "Keep typing");
+        assert_eq!(
+            response.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        );
+        rt.update(|s, _| {
+            s.composers
+                .get_mut(&key)
+                .unwrap()
+                .answer(41, Reply::Decline)
+        });
+        assert_eq!(response.try_recv(), Ok(Reply::Decline));
+        assert_eq!(
+            InputNeeded::for_session(&rt.state, &key).unwrap().label,
+            "Answer needed"
+        );
+        assert!(rt.find("needs-input").is_some());
+        rt.update(|s, _| {
+            s.turn_update(key.clone(), 1, Update::Withdraw(42));
+        });
+        rt.frame(1. / 60.);
+        assert!(rt.state.running(&key));
+        assert!(rt.find("needs-input").is_none());
+        assert!(rt.find("next-input").is_none());
+    }
+
+    #[test]
+    fn activity_count_reveals_a_filtered_session_without_opening_the_activity_panel() {
+        let (mut rt, key, _response) = waiting_session();
+        rt.update(|s, _| {
+            s.compact = true;
+            crate::scenes::open(s, "Retry billing client");
+            s.set_filter(Some(Harness::Claude));
+        });
+        assert!(!rt.state.items().iter().any(|row| row.is_session(&key)));
+        click(&mut rt, "next-input");
+        assert!(rt.state.panel.is_none());
+        assert_eq!(rt.state.selected.as_ref(), Some(&key));
+        assert!(rt.state.items().iter().any(|row| row.is_session(&key)));
+        assert!(!rt.state.composers[&key].folded_approval);
+        assert!(rt.find("request/41").is_some());
+        rt.update(|s, _| s.composers.get_mut(&key).unwrap().stop());
+        rt.frame(1. / 60.);
+        assert!(rt.find("next-input").is_none());
+    }
+
+    #[test]
+    fn activity_count_cycles_sessions_and_skips_answered_forms() {
+        let (mut rt, first, _approval) = waiting_session();
+        crate::scenes::open(&mut rt.state, "Retry billing client");
+        let second = rt.state.selected.clone().unwrap();
+        let c = rt.state.composers.get_mut(&second).unwrap();
+        c.cancel = Some(tokio::sync::watch::channel(false).0);
+        c.generation = 1;
+        let _form = request(&mut rt.state, &second, 42, Prompt::Form);
+        assert_eq!(
+            InputNeeded::for_session(&rt.state, &second).unwrap().label,
+            "Answer needed"
+        );
+        for expected in [&first, &second] {
+            click(&mut rt, "next-input");
+            assert_eq!(rt.state.selected.as_ref(), Some(expected));
+        }
+        rt.update(|s, _| {
+            s.composers
+                .get_mut(&second)
+                .unwrap()
+                .answer(42, Reply::Decline)
+        });
+        click(&mut rt, "next-input");
+        click(&mut rt, "next-input");
+        assert_eq!(rt.state.selected.as_ref(), Some(&first));
+    }
+
+    #[test]
+    fn external_waiting_session_is_marked_but_has_no_local_request() {
+        let mut s = crate::demo_app(false);
+        crate::scenes::open(&mut s, "Retry billing client");
+        let key = s.selected.clone().unwrap();
+        s.live.owners.insert(
+            key.clone(),
+            crate::presence::Owner {
+                activity: Activity::Waiting,
+                attach: false,
+            },
+        );
+        assert_eq!(
+            InputNeeded::for_session(&s, &key).unwrap().label,
+            "Claude Code · Needs input"
+        );
+        assert!(s.pending_input(&key).is_none());
+        s.live.owners.get_mut(&key).unwrap().activity = Activity::Idle;
+        assert!(InputNeeded::for_session(&s, &key).is_none());
+    }
+
     #[test]
     fn project_picker_scopes_both_lists_and_search_without_losing_computer_scope() {
         let mut rt = rune::App::new(crate::spec(|| crate::demo_app(false)))
             .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
         rt.update(|s, _| crate::computers::demo(s));
-        let click = |rt: &mut rune::Runtime<App>, button: &str| {
-            for _ in 0..15 {
-                rt.frame(1. / 60.);
-            }
-            let [x, y, w, h] = rt.to_window(rt.presented(button).unwrap().0);
-            rt.pointer_down(x + w / 2., y + h / 2.);
-            rt.pointer_up(x + w / 2., y + h / 2.);
-            rt.frame(1. / 60.);
-        };
         let id = rt.state.computers.hosts["dev-linux"].host.id;
         let entry = |title: &str| {
             rt.state

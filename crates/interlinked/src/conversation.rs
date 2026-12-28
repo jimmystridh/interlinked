@@ -197,6 +197,20 @@ impl App {
         self.composers.get(key).is_some_and(Composer::running)
     }
 
+    pub fn select_and_reveal_request(&mut self, key: &SessionKey) {
+        self.select(key.clone());
+        if let Some(c) = self.composers.get_mut(key) {
+            c.folded_approval = false;
+        }
+    }
+
+    pub fn pending_input(&self, key: &SessionKey) -> Option<&runner::Prompt> {
+        let c = self.composers.get(key)?;
+        let request = c.approvals.front()?;
+        (c.running() && self.computers.reachable(key) && self.catalog.live().get(key).is_some())
+            .then_some(&request.prompt)
+    }
+
     pub fn send_prompt(&mut self, key: &SessionKey) {
         if self
             .open
