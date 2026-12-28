@@ -139,11 +139,22 @@ pub(super) async fn serve(
             "/api/assets/{token}/attachment",
             get(super::attachments::download),
         )
-        .layer(middleware::from_fn_with_state(host.clone(), boundary))
         .with_state(host.clone());
+    #[cfg(test)]
+    let app = super::mobile::assets(app);
+    let domain = if cfg!(test) {
+        None
+    } else {
+        super::mobile::domain()?
+    };
+    let mobile = super::mobile::serve(app.clone(), domain.clone());
+    let app = app.layer(middleware::from_fn_with_state(host.clone(), boundary));
     desktop.post(move |s| {
         s.remote.address = Some(addr);
-        let url = code.map(|c| format!("http://{addr}/#token={c}"));
+        let url = code.map(|c| match domain {
+            Some(name) => format!("https://{name}/#token={c}"),
+            None => format!("http://{addr}/#token={c}"),
+        });
         s.remote.qr = url.as_deref().map(qr);
         #[cfg(test)]
         {
@@ -154,6 +165,7 @@ pub(super) async fn serve(
     tokio::select! {
         biased;
         _ = &mut stop => Ok(()),
+        result = mobile => result,
         result = watch_address(addr), if !cfg!(test) => result,
         result = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()) => Ok(result?),
         _ = async {

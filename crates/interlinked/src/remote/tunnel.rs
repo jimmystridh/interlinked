@@ -43,7 +43,7 @@ impl Forwards {
 }
 
 pub(super) fn allowed(port: u16, served: u16) -> bool {
-    port != 0 && port != served && !(FIRST..END).contains(&port)
+    port != 0 && port != served && port != super::mobile::PORT && !(FIRST..END).contains(&port)
 }
 
 fn target(app: &App, port: u16) -> Result<(String, u16)> {

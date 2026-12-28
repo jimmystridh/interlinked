@@ -404,6 +404,11 @@ be truncated. Drafts and queues are stored in the Mac profile. The mobile
 model list combines providers from the Mac and shared computers. Choose
 the provider default if a model is unavailable on a host.
 
+## Install Interlinked on a phone or tablet
+
+[Set up the Interlinked web app](docs/mobile.md) over private Tailscale HTTPS.
+It shares the host’s existing phone grant, so choose one client per Profile.
+
 ## Connect the T3 Code iPhone app over Tailscale
 
 For a standalone Windows or Linux host, install the [direct host service](docs/direct-hosts.md).

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="theme-color" content="#12201f" />
+    <title>Interlinked</title>
+    <link rel="manifest" href="/app.webmanifest" />
+    <link rel="icon" href="/icon.svg" />
+    <link rel="stylesheet" href="/app.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <section id="pair" hidden>
+      <img src="/icon.svg" width="72" alt="" />
+      <h1>Interlinked</h1>
+      <p id="host"></p>
+      <p>
+        Install on your Home Screen first. Then paste a fresh pairing link from
+        this computer.
+      </p>
+      <input
+        id="code"
+        type="password"
+        placeholder="Pairing link or code"
+        autocomplete="off"
+      /><button id="join" class="primary">Pair this device</button>
+    </section>
+    <main hidden>
+      <aside>
+        <header>
+          <img src="/icon.svg" width="35" alt="" /><strong>Interlinked</strong
+          ><button id="settings" aria-label="Connection settings">•••</button
+          ><button class="primary" id="new">＋ New</button>
+        </header>
+        <button id="connection"></button>
+        <input
+          type="search"
+          id="search"
+          placeholder="Search Sessions and Projects"
+        />
+        <nav id="filters"></nav>
+        <div id="list"></div>
+      </aside>
+      <section id="detail">
+        <header>
+          <button id="back" aria-label="Sessions">‹</button
+          ><strong id="title">Select a Session</strong
+          ><button id="status"></button
+          ><button id="more" aria-label="Session actions">•••</button>
+        </header>
+        <div id="feed"></div>
+        <button hidden id="bottom">↓ Latest</button>
+        <section id="compose" hidden>
+          <div id="queue"></div>
+          <div id="pending"></div>
+          <div class="row">
+            <input hidden type="file" id="files" multiple /><button
+              id="attach"
+              aria-label="Attach files"
+            >
+              ＋</button
+            ><select id="models" aria-label="Model"></select
+            ><button id="plan">Plan</button><button id="stop">Stop</button>
+          </div>
+          <textarea
+            id="draft"
+            rows="2"
+            placeholder="Message your agent…"
+            aria-label="Message"
+          ></textarea>
+          <div class="row">
+            <span id="attachments"></span><button id="steer">Steer</button
+            ><button class="primary" id="send">Send ↑</button>
+          </div>
+        </section>
+      </section>
+    </main>
+    <dialog>
+      <header>
+        <strong id="heading"></strong
+        ><button id="close" aria-label="Close">✕</button>
+      </header>
+      <section id="panel"></section>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

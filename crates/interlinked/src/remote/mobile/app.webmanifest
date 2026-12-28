@@ -1,0 +1,10 @@
+{
+  "name": "Interlinked",
+  "short_name": "Interlinked",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#12201f",
+  "theme_color": "#12201f",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

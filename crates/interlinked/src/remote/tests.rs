@@ -6,13 +6,13 @@ use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 use tokio_tungstenite::{connect_async, tungstenite::Message as Frame};
 
-fn fixture() -> App {
+pub(super) fn fixture() -> App {
     let mut app = demo_app(false);
     scenes::open(&mut app, "Fix flaky webhook");
     app
 }
 
-fn start(app: &mut App, ip: Ipv4Addr) -> String {
+pub(super) fn start(app: &mut App, ip: Ipv4Addr) -> String {
     let source = app.remote.source;
     let terminal = app.remote.terminal;
     let run = Uuid::new_v4();
@@ -61,7 +61,7 @@ fn start(app: &mut App, ip: Ipv4Addr) -> String {
     }
 }
 
-fn pump<T>(app: &mut App, job: impl FnOnce() -> T + Send + 'static) -> T
+pub(super) fn pump<T>(app: &mut App, job: impl FnOnce() -> T + Send + 'static) -> T
 where
     T: Send + 'static,
 {
@@ -768,12 +768,18 @@ fn media_tickets_only_tunnel_loopback_and_reader_tickets_only_open_once() {
                 };
                 let own = base.rsplit_once(':').unwrap().1.parse::<u16>().unwrap();
                 assert!(dial(own).await.is_err());
+                assert!(dial(mobile::PORT).await.is_err());
                 assert!(connect_async(format!("{ws}/ws?wsTicket={credential}"))
                     .await
                     .is_err());
-                let echo = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-                    .await
-                    .unwrap();
+                let echo = loop {
+                    let candidate = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                        .await
+                        .unwrap();
+                    if tunnel::allowed(candidate.local_addr().unwrap().port(), own) {
+                        break candidate;
+                    }
+                };
                 let port = echo.local_addr().unwrap().port();
                 let echo_task = tokio::spawn(async move {
                     for _ in 0..2 {
