@@ -394,6 +394,7 @@ fn live_claude_permissions_reach_the_worker_and_replay_without_answering_a_promp
     let request = Request::Start {
         id,
         live_permissions: true,
+        live_agents: true,
         job: Box::new(Job {
             browser: None,
             target: Target::New {
@@ -454,6 +455,7 @@ fn live_claude_permissions_reach_the_worker_and_replay_without_answering_a_promp
         Request::Follow {
             id,
             live_permissions: true,
+            live_agents: true,
         },
     );
     assert!(replay
@@ -464,6 +466,7 @@ fn live_claude_permissions_reach_the_worker_and_replay_without_answering_a_promp
         Request::Follow {
             id,
             live_permissions: false,
+            live_agents: false,
         },
     );
     assert!(!legacy.iter().any(|e| matches!(e, Event::Permissions(_))));
@@ -491,6 +494,7 @@ fn reconnecting_after_approval_never_restarts_the_turn() {
     let request = || Request::Start {
         id,
         live_permissions: true,
+        live_agents: true,
         job: Box::new(Job {
             browser: None,
             target: Target::Resume {
@@ -524,6 +528,7 @@ fn reconnecting_after_approval_never_restarts_the_turn() {
         Request::Follow {
             id,
             live_permissions: true,
+            live_agents: true,
         },
     );
     assert!(
@@ -542,6 +547,7 @@ fn reconnecting_after_approval_never_restarts_the_turn() {
         Request::Follow {
             id,
             live_permissions: true,
+            live_agents: true,
         },
     );
     assert!(!replay.iter().any(|e| matches!(e, Event::Approval { .. })));

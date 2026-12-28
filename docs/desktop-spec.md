@@ -165,15 +165,20 @@ including requests from T3 Code, and hold an OS file lock through SDK shutdown.
 Only Interlinked uses these additional locks, under `turn-locks/` in its
 shared data directory. An abandoned file does not keep a Session locked.
 
-A send runs one SDK turn on a worker using the Session ID and Working directory.
+A send starts a worker using the Session ID and Working directory. Claude
+Code can report the parent reply while background agents are still working.
+The worker keeps the same Claude process open for those agents and their
+follow-up replies. Stop interrupts the whole turn, including its agents.
 Events are routed by Harness, ID and turn generation. The app shows text as
 it streams and removes the preview when the same text reaches the Transcript.
 The local Harness owns the durable record. Switching rows preserves drafts,
 requests and active turns. Stop interrupts the selected turn. The app refuses
 to archive, move or rename a Session during a turn. The progress row above the
 composer shows the selected Session's action, elapsed time and pending input.
-Expand it to see up to five recent steps. Interlinked saves the latest turn's
-duration and outcome with the Session and reads native timing when available.
+The row counts running background agents. Expand it to see their names,
+latest tools and tool counts when available, followed by recent steps.
+Interlinked saves the latest turn's duration and outcome with the Session
+and reads native timing when available.
 In Supervised mode Codex routes approvals to a human reviewer. The
 SDK cancels withdrawn requests. Each pending prompt has its own reply channel
 and key so late clicks cannot answer a different prompt. For Codex questions,
@@ -218,8 +223,11 @@ Default Claude Code authentication preserves an unset `CLAUDE_CONFIG_DIR`.
 
 The composer accepts file references, pasted images, @ mentions, $ skills
 and slash commands. During a turn Return queues the next message. ⌃Return
-and ⌘Return steer the running Codex or Claude Code turn with text. The
-shortcut is configurable. An unavailable steer leaves the draft intact.
+and ⌘Return steer the running Codex or Claude Code turn with text. When
+Claude has replied and is waiting for background agents, Return sends a
+plain-text follow-up to that same process if the queue is empty and no
+request is pending. The steering shortcut is configurable. An unavailable
+steer leaves the draft intact.
 **Queue → Steer** sends a text follow-up to the active turn without touching
 the draft, the other messages or the queue’s pause state. Only one steering
 instruction can await confirmation at a time across Mac and mobile. A failed

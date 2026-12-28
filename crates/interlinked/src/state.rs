@@ -1517,7 +1517,7 @@ impl App {
         });
     }
 
-    /// Opens or closes a sub-agent row, loading its Child Session the first time.
+    /// A Claude Child Session can grow again after a later SendMessage.
     pub fn toggle_child(&mut self, block_key: &str, turn: usize, part: usize) {
         self.toggle_block(block_key);
         let history = self.workers.history.clone();
@@ -1531,7 +1531,11 @@ impl App {
         else {
             return;
         };
-        if open.children.contains_key(&call.key) {
+        if !open.toggled.contains(block_key)
+            || matches!(open.children.get(&call.key), Some(ChildState::Loading))
+            || (open.children.contains_key(&call.key)
+                && !matches!(call.name.as_str(), "Agent" | "Task" | "SendMessage"))
+        {
             return;
         }
         let Some(child) = &call.child else { return };

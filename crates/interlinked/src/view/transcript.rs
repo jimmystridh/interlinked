@@ -784,6 +784,7 @@ fn status_glyph(status: ToolStatus, k: &Kit) -> Option<El> {
     match status {
         ToolStatus::Running => Some(Spinner::new().build(k).size(14.0, 14.0)),
         ToolStatus::Failed => Some(icon(&icons::CIRCLE_X, 14.0).color(k.c.danger.icon)),
+        ToolStatus::Stopped => Some(icon(&icons::CIRCLE_X, 14.0).color(k.c.icon_muted)),
         ToolStatus::Succeeded => None,
     }
 }

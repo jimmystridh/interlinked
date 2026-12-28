@@ -65,6 +65,7 @@ pub mod writer;
 pub use antigravity::AntigravityReader;
 pub use antigravity_write::AntigravityWriter;
 pub use claude_desktop::{open_in_claude_desktop, resume_link, ClaudeDesktop};
+pub use claude_parse::claude_background_agent_id;
 pub use codex::CodexReader;
 pub use codex_parse::{is_codex_browser_completion, question_replies};
 pub use codex_store::CodexHome;

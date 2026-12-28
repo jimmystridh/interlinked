@@ -126,6 +126,7 @@ fn convert(update: Update, pending: &Pending) -> Option<Event> {
         Update::Usage(usage) => Event::Usage(usage),
         Update::Compacted => Event::Compacted,
         Update::Permissions(report) => Event::Permissions(report),
+        Update::Agents(agents) => Event::Agents(agents),
         Update::Steered(result) => Event::Steered(result),
         Update::FileChange {
             item_id,
@@ -238,6 +239,7 @@ pub fn worker(
 
 pub fn follow(
     live_permissions: bool,
+    live_agents: bool,
     data: &Path,
     id: Uuid,
     mut input: impl BufRead + Send + 'static,
@@ -288,6 +290,7 @@ pub fn follow(
             partial.clear();
             match event {
                 Event::Permissions(_) if !live_permissions => continue,
+                Event::Agents(_) if !live_agents => continue,
                 Event::Done(outcome) => return outcome.map_err(anyhow::Error::msg),
                 Event::Approval { id, .. } if dir.join(format!("closed-{id}")).exists() => continue,
                 _ => send(event)?,

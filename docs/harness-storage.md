@@ -14,6 +14,7 @@ All paths are below `$HOME`. Every root can be pointed elsewhere through `Histor
 
 - One JSON object per line: `user`, `assistant`, `system`, `summary` records with `uuid`, `parentUuid`, `timestamp`, `cwd`, `gitBranch` and `message.content` blocks (`text`, `thinking`, `tool_use`, `tool_result`). `claude_parse.rs` turns them into a Transcript.
 - Many `user` records weren't typed by the person: slash-command wrappers, `<bash-input>`, command output, background-task notices and injected context. `injected.rs` turns each into the prompt the person actually typed, a Notice, or nothing.
+- A background Agent's `async_launched` result links a Child Session. A successful `SendMessage` that revives it starts a separate run of the same child. The Transcript pairs each run with its task notification, including grouped stops on resume and notifications queued while Claude is busy. A stop reported on resume has no reliable end time.
 - Listing reads only the head of each file, cached per file in `head_cache.rs`. Live sessions are followed from the last complete line in `tail.rs`.
 - Mutations (`writer.rs`), each written to a temp file and renamed into place:
   - rename puts a single `{"type":"summary"}` record first and drops older ones;

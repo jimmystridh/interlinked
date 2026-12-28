@@ -169,6 +169,7 @@ fn part_markdown(part: &Part) -> String {
             let status = match call.status {
                 ToolStatus::Failed => " — failed",
                 ToolStatus::Running => " — running",
+                ToolStatus::Stopped => " — stopped",
                 ToolStatus::Succeeded => "",
             };
             let mut out = format!("**{}** `{}`{}", call.name, call.target, status);

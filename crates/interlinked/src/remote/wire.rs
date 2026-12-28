@@ -247,6 +247,7 @@ pub(super) fn family(info: &Row, t: &Transcript, related: &[Row]) -> Value {
         child["status"] = json!(match call.status {
             ToolStatus::Running => "running",
             ToolStatus::Succeeded => "idle",
+            ToolStatus::Stopped => "interrupted",
             ToolStatus::Failed => "failed",
         });
         for key in [
@@ -536,6 +537,7 @@ fn tool_item(
     let status = match call.status {
         ToolStatus::Running => "running",
         ToolStatus::Succeeded => "completed",
+        ToolStatus::Stopped => "interrupted",
         ToolStatus::Failed => "failed",
     };
     let started = call.started_ms.unwrap_or(row.at);

@@ -128,6 +128,7 @@ fn part_revision(part: &Part, hasher: &mut DefaultHasher) {
                 call.input["title"].as_str().hash(hasher);
             }
             call.target.hash(hasher);
+            call.child.as_ref().map(|child| &child.id).hash(hasher);
             call.status.hash(hasher);
             call.duration_ms.hash(hasher);
             call.exit_code.hash(hasher);
@@ -222,7 +223,16 @@ pub fn tool_verb(call: &ToolCall) -> &'static str {
         (ToolKind::Command, _) => "Ran",
         (ToolKind::Edit, ToolStatus::Running) => "Editing",
         (ToolKind::Edit, _) => "Edited",
+        (ToolKind::SubAgent, ToolStatus::Running) if call.child.is_some() => "Running",
         (ToolKind::SubAgent, ToolStatus::Running) => "Delegating",
+        (ToolKind::SubAgent, ToolStatus::Stopped) => "Stopped",
+        (ToolKind::SubAgent, ToolStatus::Failed) => "Failed",
+        (ToolKind::SubAgent, ToolStatus::Succeeded)
+            if matches!(call.name.as_str(), "SendMessage" | "Agent")
+                || call.input["run_in_background"] == true =>
+        {
+            "Completed"
+        }
         (ToolKind::SubAgent, _) => "Delegated",
         (ToolKind::Other, _) => "Used",
     }

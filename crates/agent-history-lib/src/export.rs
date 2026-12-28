@@ -59,6 +59,7 @@ fn tool_call_html(call: &ToolCall) -> String {
     let status = match call.status {
         ToolStatus::Failed => " (failed)",
         ToolStatus::Running => " (running)",
+        ToolStatus::Stopped => " (stopped)",
         ToolStatus::Succeeded => "",
     };
     let output = call.output.as_deref().unwrap_or("");

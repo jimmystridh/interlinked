@@ -1094,6 +1094,12 @@ pub(super) fn send(app: &mut App, key: &SessionKey, message: &Value) -> Result<(
         matches!(mode, "start_immediately" | "queue_after_active"),
         "Unsupported dispatch mode"
     );
+    if mode == "start_immediately" && c.can_follow_up(&draft) && c.choice.as_ref() == Some(&model) {
+        c.send_steer(&draft).map_err(anyhow::Error::msg)?;
+        c.record.steering = Some(draft);
+        app.save_draft(key);
+        return Ok(());
+    }
     if c.running() || !c.record.queue.is_empty() {
         ensure!(
             mode != "start_immediately",

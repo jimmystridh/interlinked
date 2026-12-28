@@ -2,7 +2,9 @@
 //! its writer lock when the turn ends.
 mod antigravity;
 mod approvals;
+mod claude_agents;
 pub use approvals::{Approval, Prompt, QuestionOption, Reply};
+pub use claude_agents::{AgentActivity, BackgroundAgent};
 
 use crate::models::{Choice, Model, ModelId};
 use crate::workspace::{ContextUsage, Draft, Mode};
@@ -29,6 +31,7 @@ use tokio::time::timeout;
 use tokio_stream::StreamExt;
 
 pub enum Update {
+    Agents(AgentActivity),
     Permissions(PermissionReport),
     Replaying,
     Bound(String),
@@ -780,7 +783,9 @@ impl ClaudeTurn {
 
 async fn claude(mut req: Request, ui: &Channel) -> Result<()> {
     let approvals = ui.clone();
-    let env = claude_env(&req.home, &req.path);
+    let mut env = claude_env(&req.home, &req.path);
+    env.insert("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS".into(), "1".into());
+    env.insert("CLAUDE_CODE_BG_TASKS_REPORT_RUNNING".into(), "1".into());
     let mut extra_args = HashMap::new();
     if req.new_session {
         extra_args.insert("session-id".into(), Some(req.id.clone()));
@@ -901,13 +906,31 @@ async fn claude_turn(
     });
     let mut bound = false;
     let mut measured = false;
+    let mut agents = claude_agents::Agents::default();
+    let mut parent_replied = false;
+    let mut session_running = None;
     loop {
+        agents.publish(ui, parent_replied);
+        // A task notification may start another parent turn. Prefer Claude's
+        // idle signal and allow older CLIs without session state events to drain.
+        let draining = parent_replied && !agents.running();
+        if draining && session_running == Some(false) {
+            return Ok(());
+        }
         let message = tokio::select! {
-            msg = client.messages.recv() => msg.context("Claude Code disconnected before completing the turn")??,
+            msg = client.messages.recv() => match msg {
+                None if draining => return Ok(()),
+                msg => msg.context("Claude Code disconnected before completing the turn")??,
+            },
+            _ = tokio::time::sleep(Duration::from_secs(3)), if draining && session_running.is_none() => return Ok(()),
             Some(command) = commands.recv(), if !compact => {
                 match command {
                     TurnCommand::Steer(text) => {
-                        ui.send(Update::Steered(client.query.send_message(&text).await.map_err(|e| e.to_string())));
+                        let sent = client.query.send_message(&text).await.map_err(|e| e.to_string());
+                        if sent.is_ok() {
+                            parent_replied = false;
+                        }
+                        ui.send(Update::Steered(sent));
                     }
                     TurnCommand::SetPermissions { id, mode } => {
                         let previous = *client.policy.borrow();
@@ -948,7 +971,31 @@ async fn claude_turn(
                     }
                 }
             }
+            ClaudeMessage::System(system) if !compact => {
+                let data = &system.data;
+                if data["session_id"]
+                    .as_str()
+                    .is_some_and(|session| session != id)
+                {
+                    continue;
+                }
+                if system.subtype == "session_state_changed" {
+                    session_running = match data["state"].as_str() {
+                        Some("idle") => Some(false),
+                        Some("running" | "requires_action") => Some(true),
+                        _ => session_running,
+                    };
+                } else {
+                    agents.system(&system.subtype, data, ui);
+                }
+            }
+            ClaudeMessage::User(user) if !compact && user.parent_tool_use_id.is_none() => {
+                if let Some(result) = user.tool_use_result {
+                    agents.tool_result(&result);
+                }
+            }
             ClaudeMessage::StreamEvent(part) if part.parent_tool_use_id.is_none() => {
+                parent_replied = false;
                 ensure!(
                     part.session_id == id,
                     "Claude Code stream belongs to a different session"
@@ -973,6 +1020,7 @@ async fn claude_turn(
                 }
             }
             ClaudeMessage::Assistant(message) if message.parent_tool_use_id.is_none() => {
+                parent_replied = false;
                 let text = message.text();
                 if !text.is_empty() {
                     (ui.emit)(Update::Text(text));
@@ -1017,6 +1065,10 @@ async fn claude_turn(
                 }
                 if let Some(text) = result.result.filter(|text| !text.is_empty()) {
                     (ui.emit)(Update::Text(text));
+                }
+                if agents.running() {
+                    parent_replied = true;
+                    continue;
                 }
                 return Ok(());
             }
@@ -1691,6 +1743,91 @@ mod tests {
         assert!(
             matches!(parts.as_slice(), [agent_history_lib::Part::Answer{question,answer,..},agent_history_lib::Part::Answer{answer:other,..}] if question=="Wake it?" && answer=="Yes" && other=="Two \"machines\"")
         );
+    }
+
+    #[tokio::test]
+    async fn claude_keeps_background_agents_alive_across_parent_results_and_followups() {
+        let (dir, mut req) = fixture(Harness::Claude);
+        fs::write(dir.path().join("background-agents"), "").unwrap();
+        let (commands, rx) = tokio::sync::mpsc::unbounded_channel();
+        req.commands = rx;
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let (channel, _stop) = Channel::new(move |u| tx.send(u).unwrap());
+        let worker = tokio::spawn(async move { claude(req, &channel).await });
+        timeout(Duration::from_secs(8), async {
+            let mut replies = Vec::new();
+            let mut followed = false;
+            let mut progress = false;
+            while let Some(event) = events.recv().await {
+                match event {
+                    Update::Text(text) => replies.push(text),
+                    Update::Agents(a) if a.waiting && a.running.len() == 2 => {
+                        assert_eq!(a.running[1].description, "Check Mac app");
+                        assert_eq!(replies, ["Started both"]);
+                        commands
+                            .send(TurnCommand::Steer("follow-up".into()))
+                            .unwrap();
+                        followed = true;
+                    }
+                    Update::Agents(a) => {
+                        progress |= a
+                            .running
+                            .iter()
+                            .any(|agent| agent.detail == "Read · 7 tool calls");
+                    }
+                    _ => {}
+                }
+            }
+            worker.await.unwrap().unwrap();
+            assert!(followed && progress);
+            assert_eq!(replies, ["Started both", "Still working", "Both finished"]);
+            assert_eq!(
+                calls(&dir).iter().filter(|m| m["type"] == "user").count(),
+                2
+            );
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_revived_claude_agent_keeps_the_worker_until_idle_or_explicit_stop() {
+        for cancel in [false, true] {
+            let (dir, req) = fixture(Harness::Claude);
+            fs::write(dir.path().join("background-idle"), "").unwrap();
+            if cancel {
+                fs::write(dir.path().join("wait-for-stop"), "").unwrap();
+            }
+            let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+            let (channel, stop) = Channel::new(move |u| tx.send(u).unwrap());
+            let task = tokio::spawn(async move { claude(req, &channel).await });
+            timeout(Duration::from_secs(8), async {
+                let mut waiting = false;
+                let mut drained = false;
+                while let Some(event) = events.recv().await {
+                    if let Update::Agents(a) = event {
+                        if a.waiting && a.running.len() == 1 {
+                            waiting = true;
+                            if cancel {
+                                stop.send(true).unwrap();
+                            }
+                        }
+                        drained |= a.running.is_empty();
+                    }
+                }
+                task.await.unwrap().unwrap();
+                assert!(waiting);
+                assert_eq!(drained, !cancel);
+                assert_eq!(
+                    calls(&dir)
+                        .iter()
+                        .any(|m| m["request"]["subtype"] == "interrupt"),
+                    cancel
+                );
+            })
+            .await
+            .unwrap();
+        }
     }
 
     #[tokio::test]

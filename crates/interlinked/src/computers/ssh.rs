@@ -200,6 +200,7 @@ async fn transfer(
                     Event::Heartbeat => {}
                     Event::Usage(u) => ui.send(Update::Usage(u)),
                     Event::Permissions(report) => ui.send(Update::Permissions(report)),
+                    Event::Agents(agents) => ui.send(Update::Agents(agents)),
                     Event::Steered(result) => ui.send(Update::Steered(result)),
                     Event::Compacted => ui.send(Update::Compacted),
                     Event::Bound(id) => {
@@ -296,6 +297,7 @@ pub fn monitor(
                 let request = initial.take().unwrap_or(Request::Follow {
                     id,
                     live_permissions: true,
+                    live_agents: true,
                 });
                 let connected = tokio::time::Instant::now();
                 match transfer(cmd, request, Some((route, ui)), &mut commands).await {

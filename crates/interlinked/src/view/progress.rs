@@ -56,6 +56,9 @@ fn tool_activity(call: &ToolCall) -> String {
 }
 
 fn current_action(c: &Composer) -> String {
+    if c.waiting_for_agents() {
+        return "Waiting for background agents".into();
+    }
     if c.status == "Working" {
         if let Some((_, last)) = c.steps.back() {
             if let Some((_, detail)) = last.split_once(" · ") {
@@ -64,6 +67,45 @@ fn current_action(c: &Composer) -> String {
         }
     }
     c.status.clone()
+}
+
+fn agent_labels(c: &Composer, open: &OpenSession) -> Vec<String> {
+    let active = || {
+        open.transcript
+            .iter()
+            .flat_map(|t| t.tool_calls())
+            .filter(|call| {
+                call.kind == ToolKind::SubAgent
+                    && call.child.is_some()
+                    && call.status == ToolStatus::Running
+            })
+    };
+    let Some(agents) = &c.agents else {
+        // A reattached worker or an external CLI may only have a live transcript.
+        return active().map(|call| call.target.clone()).collect();
+    };
+    agents
+        .running
+        .iter()
+        .map(|agent| {
+            let name = if agent.description.is_empty() {
+                active()
+                    .find(|call| {
+                        call.child
+                            .as_ref()
+                            .is_some_and(|child| child.id.strip_prefix("agent-") == Some(&agent.id))
+                    })
+                    .map_or("Background agent", |call| call.target.as_str())
+            } else {
+                &agent.description
+            };
+            if agent.detail.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name} · {}", agent.detail)
+            }
+        })
+        .collect()
 }
 
 struct Progress {
@@ -147,6 +189,11 @@ fn progress(s: &App, open: &OpenSession, c: &Composer) -> Option<Progress> {
 
 pub fn view(s: &App, open: &OpenSession, c: &Composer, k: &'static Kit) -> Option<El> {
     let state = progress(s, open, c)?;
+    let agents = if state.outcome.is_none() {
+        agent_labels(c, open)
+    } else {
+        Vec::new()
+    };
     let indicator = match state.outcome {
         Some(Outcome::Completed) => icon(&icons::CIRCLE_CHECK, 14.).color(k.c.icon_muted),
         Some(Outcome::Stopped) => icon(&icons::CIRCLE_X, 14.).color(k.c.icon_muted),
@@ -175,11 +222,12 @@ pub fn view(s: &App, open: &OpenSession, c: &Composer, k: &'static Kit) -> Optio
                 .shrink()
                 .min_w(0.),
         );
-    let expandable = if state.local {
-        !c.steps.is_empty()
-    } else {
-        recent_tools(open).next().is_some()
-    };
+    let expandable = !agents.is_empty()
+        || if state.local {
+            !c.steps.is_empty()
+        } else {
+            recent_tools(open).next().is_some()
+        };
     if expandable {
         let key = open.key.clone();
         let chevron = if c.show_steps {
@@ -200,10 +248,25 @@ pub fn view(s: &App, open: &OpenSession, c: &Composer, k: &'static Kit) -> Optio
                 }
             });
     }
-    if let Some(elapsed) = state.elapsed {
-        bar = bar
-            .child(rune::el().grow(1.))
-            .child(text(elapsed).font(k.ty.small_medium).color(k.c.text_muted));
+    if state.elapsed.is_some() || !agents.is_empty() {
+        bar = bar.child(rune::el().grow(1.));
+        if !agents.is_empty() {
+            let count = if agents.len() == 1 {
+                "1 agent".into()
+            } else {
+                format!("{} agents", agents.len())
+            };
+            bar = bar.child(
+                text(count)
+                    .key("running-agents")
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_base)
+                    .help(agents.join("\n")),
+            );
+        }
+        if let Some(elapsed) = state.elapsed {
+            bar = bar.child(text(elapsed).font(k.ty.small_medium).color(k.c.text_muted));
+        }
     }
     let mut body = col().w_full().pb(4.).child(bar);
     if expandable && c.show_steps {
@@ -220,6 +283,25 @@ pub fn view(s: &App, open: &OpenSession, c: &Composer, k: &'static Kit) -> Optio
             .w_full()
             .max_h(205.)
             .scroll(rune::ScrollSpec::default());
+        for label in agents {
+            log = log.child(
+                row()
+                    .w_full()
+                    .px(10.)
+                    .py(3.)
+                    .gap(7.)
+                    .center_y()
+                    .child(icon(&icons::TASK, 14.).color(k.c.icon_muted))
+                    .child(
+                        text(label)
+                            .font(k.ty.small_medium)
+                            .color(k.c.text_base)
+                            .wrap_anywhere()
+                            .shrink()
+                            .min_w(0.),
+                    ),
+            );
+        }
         let steps: Vec<_> = if state.local {
             c.steps
                 .iter()

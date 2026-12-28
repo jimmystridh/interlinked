@@ -8,8 +8,27 @@ use crate::formatting::normalize_role;
 use crate::injected::{self, UserRecord};
 use crate::reader::line_timestamp;
 use crate::transcript::{
-    ChildRef, Part, Role, TokenUsage, ToolCall, Transcript, TranscriptBuilder, TurnMeta,
+    ChildRef, Part, Role, TokenUsage, ToolCall, ToolKind, ToolStatus, Transcript,
+    TranscriptBuilder, TurnMeta,
 };
+
+/// Agent launch or revival acknowledged by a Claude Code tool result.
+pub fn claude_background_agent_id(result: &Value) -> Option<&str> {
+    if result["success"] == false {
+        return None;
+    }
+    let id = result["resumedAgentId"]
+        .as_str()
+        .or_else(|| result["revivedAgentId"].as_str())
+        .or_else(|| {
+            if result["isAsync"] == true || result["status"] == "async_launched" {
+                result["agentId"].as_str()
+            } else {
+                None
+            }
+        })?;
+    (!id.is_empty()).then_some(id)
+}
 
 /// Session-level fields discovered while parsing.
 #[derive(Debug, Clone, Default)]
@@ -58,6 +77,25 @@ impl ClaudeParser {
 
         let line_type = v.get("type").and_then(Value::as_str).unwrap_or("");
         match line_type {
+            "queue-operation" if v["operation"] == "enqueue" => {
+                if let Some(text) = v["content"].as_str() {
+                    self.agent_notice(text, line_timestamp(&v));
+                }
+                return;
+            }
+            "attachment" => {
+                let a = &v["attachment"];
+                if a["type"] == "queued_command" && a["origin"]["kind"] == "task-notification" {
+                    if let Some(text) = a["prompt"].as_str() {
+                        self.agent_notice(text, line_timestamp(&v));
+                    }
+                } else if a["type"] == "task_status" && a["taskType"] == "local_agent" {
+                    if let (Some(id), Some(status)) = (a["taskId"].as_str(), a["status"].as_str()) {
+                        self.end_agent(id, None, status, line_timestamp(&v));
+                    }
+                }
+                return;
+            }
             "message_start" => {
                 self.flush_stream();
                 self.stream = Some((format!("stream-{}", self.line_no), String::new()));
@@ -103,6 +141,18 @@ impl ClaudeParser {
         // `api-request-blob` replays of earlier messages, attachments, etc.
         if !matches!(line_type, "user" | "assistant" | "message" | "") {
             return;
+        }
+        if line_type == "user" {
+            let content = &v["message"]["content"];
+            if let Some(text) = content.as_str() {
+                self.agent_notice(text, line_timestamp(&v));
+            } else if let Some(blocks) = content.as_array() {
+                for block in blocks.iter().filter(|b| b["type"] == "text") {
+                    if let Some(text) = block["text"].as_str() {
+                        self.agent_notice(text, line_timestamp(&v));
+                    }
+                }
+            }
         }
         if v.get("isMeta").and_then(Value::as_bool) == Some(true) {
             return;
@@ -274,7 +324,21 @@ impl ClaudeParser {
                     .and_then(crate::transcript::app_output)
                     .or_else(|| tool_result_text(block.get("content")))
                     .or_else(|| tool_use_result.and_then(stdout_and_stderr));
-                let child = tool_use_result.and_then(|r| self.child_ref(r));
+                let result = tool_use_result.unwrap_or(&Value::Null);
+                let background = claude_background_agent_id(result).filter(|_| !failed);
+                let child = background
+                    .or_else(|| result["agentId"].as_str())
+                    .and_then(|id| self.child_ref(id));
+                let description = background.and_then(|agent| {
+                    self.builder
+                        .tool_call_for_child_mut(&format!("agent-{agent}"))
+                        .map(|previous| previous.target.clone())
+                });
+                if !failed && result["success"] != false && result["task_type"] == "local_agent" {
+                    if let Some(task) = result["task_id"].as_str() {
+                        self.end_agent(task, None, "stopped", meta.timestamp_ms);
+                    }
+                }
                 let duration_ms = tool_use_result
                     .and_then(|r| r.get("totalDurationMs").or_else(|| r.get("durationMs")))
                     .and_then(Value::as_i64);
@@ -282,6 +346,18 @@ impl ClaudeParser {
                     call.exit_code = tool_use_result
                         .and_then(|r| r.get("exitCode").or_else(|| r.get("exit_code")))
                         .and_then(Value::as_i64);
+                    if background.is_some()
+                        && child.is_some()
+                        && (call.kind == ToolKind::SubAgent || call.name == "SendMessage")
+                    {
+                        call.kind = ToolKind::SubAgent;
+                        call.output = output;
+                        if let Some(description) = description {
+                            call.target = description;
+                        }
+                        call.child = child;
+                        return;
+                    }
                     call.finish(output, failed || call.exit_code.is_some_and(|c| c != 0));
                     call.duration_ms = duration_ms.or(call.duration_ms);
                     call.completed_at(meta.timestamp_ms);
@@ -364,8 +440,58 @@ impl ClaudeParser {
         });
     }
 
-    fn child_ref(&self, tool_use_result: &Value) -> Option<ChildRef> {
-        let agent_id = tool_use_result.get("agentId").and_then(Value::as_str)?;
+    fn agent_notice(&mut self, text: &str, at: Option<i64>) {
+        let Some(body) = text.trim_start().strip_prefix("<task-notification>") else {
+            return;
+        };
+        let Some((header, rest)) = body.split_once("<status>") else {
+            return;
+        };
+        let Some((status, _)) = rest.split_once("</status>") else {
+            return;
+        };
+        let tool = header
+            .split_once("<tool-use-id>")
+            .and_then(|(_, s)| s.split_once("</tool-use-id>"))
+            .map(|(id, _)| id.trim());
+        for (id, _) in header
+            .split("<task-id>")
+            .skip(1)
+            .filter_map(|s| s.split_once("</task-id>"))
+        {
+            self.end_agent(id.trim(), tool, status.trim(), at);
+        }
+    }
+
+    fn end_agent(&mut self, id: &str, tool: Option<&str>, status: &str, at: Option<i64>) {
+        let status = match status {
+            "completed" => ToolStatus::Succeeded,
+            "failed" => ToolStatus::Failed,
+            "stopped" | "killed" => ToolStatus::Stopped,
+            _ => return,
+        };
+        let Some(call) = self.builder.tool_call_for_child_mut(&format!("agent-{id}")) else {
+            return;
+        };
+        if call.status != ToolStatus::Running
+            || tool.is_some_and(|key| call.key != key)
+            || at
+                .zip(call.started_ms)
+                .is_some_and(|(end, start)| end < start)
+        {
+            return;
+        }
+        call.status = status;
+        // Stop notices may be delivered hours later, on the next resume.
+        if status != ToolStatus::Stopped {
+            call.completed_at(at);
+        }
+    }
+
+    fn child_ref(&self, agent_id: &str) -> Option<ChildRef> {
+        if agent_id.is_empty() || agent_id.contains(['/', '\\']) {
+            return None;
+        }
         let stem = self.session_file.file_stem()?;
         let file = self
             .session_file
@@ -531,6 +657,52 @@ mod tests {
             transcript.turns[0].parts[0],
             Part::Thinking { .. }
         ));
+    }
+
+    #[test]
+    fn background_agent_runs_follow_grouped_stops_revivals_and_queued_results() {
+        let mut parser = ClaudeParser::new(Path::new("/fixture/session.jsonl"));
+        let launch = |name: &str, id: &str, task: &str, result: &str| {
+            let call = serde_json::json!({"type":"assistant","message":{"content":[{
+                "type":"tool_use","id":id,"name":name,"input":{"description":"Review"}
+            }]}});
+            let response = serde_json::json!({"type":"user","toolUseResult":serde_json::from_str::<Value>(result).unwrap(),
+                "message":{"content":[{"type":"tool_result","tool_use_id":id,"content":task}]}});
+            [call.to_string(), response.to_string()]
+        };
+        for id in ["a1", "a2"] {
+            let result =
+                format!(r#"{{"status":"async_launched","agentId":"{id}","isAsync":true}}"#);
+            for record in launch("Agent", id, id, &result) {
+                parser.feed(&record);
+            }
+        }
+        let states = |parser: &ClaudeParser| {
+            parser
+                .snapshot()
+                .tool_calls()
+                .map(|c| c.status)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(states(&parser), [ToolStatus::Running; 2]);
+        parser.feed(r#"{"type":"user","message":{"content":"<task-notification>\n<task-id>a1</task-id>\n<task-id>a2</task-id>\n<status>stopped</status>\n</task-notification>"}}"#);
+        assert_eq!(states(&parser), [ToolStatus::Stopped; 2]);
+        for record in launch(
+            "SendMessage",
+            "resume",
+            "a1",
+            r#"{"success":true,"resumedAgentId":"a1","revivedAgentId":"a1"}"#,
+        ) {
+            parser.feed(&record);
+        }
+        parser.feed(r#"{"type":"queue-operation","operation":"enqueue","content":"<task-notification><task-id>a1</task-id><tool-use-id>a1</tool-use-id><status>failed</status></task-notification>"}"#);
+        assert_eq!(states(&parser)[2], ToolStatus::Running);
+        parser.feed(r#"{"type":"attachment","attachment":{"type":"queued_command","origin":{"kind":"task-notification"},"prompt":"<task-notification><task-id>a1</task-id><tool-use-id>resume</tool-use-id><status>completed</status></task-notification>"}}"#);
+        let t = parser.finish().1;
+        let last = t.tool_calls().last().unwrap();
+        assert_eq!(last.status, ToolStatus::Succeeded);
+        assert_eq!(last.kind, ToolKind::SubAgent);
+        assert_eq!(last.child.as_ref().unwrap().id, "agent-a1");
     }
 
     #[test]

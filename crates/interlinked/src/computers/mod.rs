@@ -322,6 +322,7 @@ impl Route {
             let request = Request::Start {
                 id,
                 live_permissions: true,
+                live_agents: true,
                 job: Box::new(interlinked_host::protocol::Job {
                     browser: spec.browser,
                     target,

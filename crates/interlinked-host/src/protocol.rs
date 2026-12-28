@@ -467,12 +467,16 @@ pub enum Request {
         id: Uuid,
         #[serde(default)]
         live_permissions: bool,
+        #[serde(default)]
+        live_agents: bool,
         job: Box<Job>,
     },
     Follow {
         id: Uuid,
         #[serde(default)]
         live_permissions: bool,
+        #[serde(default)]
+        live_agents: bool,
     },
     ArchiveGroup {
         key: SessionKey,
@@ -604,6 +608,7 @@ pub enum Event {
     Usage(ContextUsage),
     Steered(Result<(), String>),
     Permissions(PermissionReport),
+    Agents(crate::runner::AgentActivity),
     Compacted,
     Bound(String),
     Status(String),

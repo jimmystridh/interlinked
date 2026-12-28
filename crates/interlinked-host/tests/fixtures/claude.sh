@@ -24,6 +24,38 @@ while IFS= read -r line; do
         esac
         printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$id" ;;
       *'"type":"user"'*)
+        if [ -f background-idle ]; then
+            echo '{"type":"system","subtype":"init","session_id":"session-1"}'
+            echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call","content":"Agent resumed"}]},"tool_use_result":{"success":true,"resumedAgentId":"a1","revivedAgentId":"a1"}}'
+            echo '{"type":"result","subtype":"success","duration_ms":42,"duration_api_ms":40,"is_error":false,"num_turns":1,"session_id":"session-1","result":"Running"}'
+            if [ ! -f wait-for-stop ]; then
+                echo '{"type":"system","subtype":"task_notification","session_id":"session-1","task_id":"a1","status":"failed","summary":"Build failed"}'
+                echo '{"type":"system","subtype":"session_state_changed","session_id":"session-1","state":"idle"}'
+            fi
+            continue
+        fi
+        if [ -f background-agents ]; then
+            case "$line" in
+                *follow-up*)
+                    echo '{"type":"system","subtype":"task_notification","session_id":"session-1","task_id":"a1","run_id":"old","status":"stopped"}'
+                    echo '{"type":"system","subtype":"task_progress","session_id":"session-1","task_id":"a1","run_id":"run-2","last_tool_name":"Read","usage":{"tool_uses":7}}'
+                    echo '{"type":"result","subtype":"success","duration_ms":42,"duration_api_ms":40,"is_error":false,"num_turns":1,"session_id":"session-1","result":"Still working"}'
+                    echo '{"type":"system","subtype":"task_notification","session_id":"session-1","task_id":"a1","run_id":"run-2","status":"completed"}'
+                    echo '{"type":"system","subtype":"background_tasks_changed","session_id":"session-1","tasks":[]}'
+                    echo '{"type":"stream_event","uuid":"event-2","session_id":"session-1","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Finished"}}}'
+                    echo '{"type":"system","subtype":"session_state_changed","session_id":"session-1","state":"idle"}'
+                    echo '{"type":"result","subtype":"success","duration_ms":42,"duration_api_ms":40,"is_error":false,"num_turns":1,"session_id":"session-1","result":"Both finished"}' ;;
+                *)
+                    echo '{"type":"system","subtype":"init","session_id":"session-1"}'
+                    echo '{"type":"system","subtype":"session_state_changed","session_id":"session-1","state":"running"}'
+                    echo '{"type":"system","subtype":"task_started","session_id":"session-1","task_id":"a1","run_id":"run-2","task_type":"local_agent","description":"Review library","is_backgrounded":false}'
+                    echo '{"type":"system","subtype":"task_updated","session_id":"session-1","task_id":"a1","run_id":"run-2","patch":{"is_backgrounded":true}}'
+                    echo '{"type":"system","subtype":"background_tasks_changed","session_id":"session-1","tasks":[{"task_id":"a1","run_id":"run-2","task_type":"local_agent","description":"Review library"},{"task_id":"a2","task_type":"local_agent","description":"Check Mac app"},{"task_id":"watch","task_type":"local_agent","ambient":true}]}'
+                    echo '{"type":"result","subtype":"success","duration_ms":42,"duration_api_ms":40,"is_error":false,"num_turns":1,"session_id":"session-1","result":"Started both"}'
+                    echo '{"type":"system","subtype":"task_notification","session_id":"session-1","task_id":"a2","status":"completed"}' ;;
+            esac
+            continue
+        fi
         if [ -f resumed-plan ]; then
             printf '{"type":"system","subtype":"init","session_id":"%s","permissionMode":"plan"}\n' "$session"
         else

@@ -305,7 +305,9 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         body = body.child(
             TextArea::new(&c.draft)
                 .label("Message")
-                .placeholder(if let Some(dest) = computer {
+                .placeholder(if c.waiting_for_agents() && c.record.queue.is_empty() {
+                    "Message Claude while agents work…".to_owned()
+                } else if let Some(dest) = computer {
                     if c.running() {
                         format!("Queue a follow-up on {dest}…")
                     } else {
@@ -390,7 +392,8 @@ pub fn view(s: &App, k: &'static Kit) -> El {
     let mut actions = row().center_y().gap(6.);
     if c.running() {
         let steer = key.clone();
-        if c.turn_commands.is_some() && c.approvals.is_empty() {
+        if c.turn_commands.is_some() && c.approvals.is_empty() && !c.can_follow_up(&c.record.draft)
+        {
             let issue = c.steering_issue(&c.record.draft);
             actions = actions.child(
                 Button::new("Steer")
@@ -422,7 +425,9 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         let target = key.clone();
         actions = actions.child(
             IconButton::new(&glyphs::SEND)
-                .help(if c.running() || !c.record.queue.is_empty() {
+                .help(if c.can_follow_up(&c.record.draft) {
+                    "Send to Claude while agents work · ↩"
+                } else if c.running() || !c.record.queue.is_empty() {
                     "Queue message · ↩"
                 } else {
                     "Send message · ↩"

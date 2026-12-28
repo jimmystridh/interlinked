@@ -341,14 +341,30 @@ fn serve() -> Result<()> {
             id,
             job,
             live_permissions,
+            live_agents,
         } => {
             jobs::launch(&roots.data_dir, id, &job)?;
-            jobs::follow(live_permissions, &roots.data_dir, id, input, send)
+            jobs::follow(
+                live_permissions,
+                live_agents,
+                &roots.data_dir,
+                id,
+                input,
+                send,
+            )
         }
         Request::Follow {
             id,
             live_permissions,
-        } => jobs::follow(live_permissions, &roots.data_dir, id, input, send),
+            live_agents,
+        } => jobs::follow(
+            live_permissions,
+            live_agents,
+            &roots.data_dir,
+            id,
+            input,
+            send,
+        ),
         Request::ArchiveGroup {
             key,
             cwd,

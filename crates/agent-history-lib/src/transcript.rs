@@ -103,6 +103,7 @@ pub enum ToolStatus {
     Running,
     Succeeded,
     Failed,
+    Stopped,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

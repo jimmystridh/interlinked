@@ -75,6 +75,7 @@ fn tool_call_text(call: &ToolCall) -> String {
     let status = match call.status {
         ToolStatus::Failed => " ✗",
         ToolStatus::Running => " …",
+        ToolStatus::Stopped => " (stopped)",
         ToolStatus::Succeeded => "",
     };
     let mut text = format!("▶ {}: {}{}\n", call.name, call.target, status);

@@ -109,12 +109,20 @@ fn follow() -> Result<()> {
     let Request::Follow {
         id,
         live_permissions,
+        live_agents,
     } = protocol::read(&mut input)?
     else {
         bail!("Expected a turn ID")
     };
     let (roots, _) = profile();
-    let result = jobs::follow(live_permissions, &roots.data_dir, id, input, send);
+    let result = jobs::follow(
+        live_permissions,
+        live_agents,
+        &roots.data_dir,
+        id,
+        input,
+        send,
+    );
     send(Event::Done(result.map_err(|e| format!("{e:#}"))))
 }
 

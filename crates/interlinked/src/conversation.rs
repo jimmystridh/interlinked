@@ -41,6 +41,7 @@ pub struct Composer {
     pub draft: TextEdit,
     pub status: String,
     pub steps: VecDeque<(i64, String)>,
+    pub agents: Option<runner::AgentActivity>,
     pub show_steps: bool,
     pub resume_focus: bool,
     pub folded_approval: bool,
@@ -178,6 +179,18 @@ impl Composer {
 
     pub fn running(&self) -> bool {
         self.cancel.is_some()
+    }
+
+    pub fn waiting_for_agents(&self) -> bool {
+        self.agents
+            .as_ref()
+            .is_some_and(|a| a.waiting && !a.running.is_empty())
+    }
+
+    pub fn can_follow_up(&self, draft: &crate::workspace::Draft) -> bool {
+        self.waiting_for_agents()
+            && self.record.queue.is_empty()
+            && self.steering_issue(draft).is_none()
     }
 
     pub fn restore_buffer(&mut self, manual: bool) -> bool {
@@ -323,6 +336,10 @@ impl App {
             return;
         };
         if c.record.draft.empty() {
+            return;
+        }
+        if c.can_follow_up(&c.record.draft) {
+            self.steer(key);
             return;
         }
         if c.running() || !c.record.queue.is_empty() {
@@ -598,6 +615,7 @@ impl App {
             finish: None,
         });
         c.steps.clear();
+        c.agents = None;
         c.show_steps = false;
         c.record.active = (!compact && !c.goal_turn).then(|| draft.clone());
         c.error = None;
@@ -873,7 +891,11 @@ impl App {
             .as_ref()
             .map_or(key.harness, |choice| choice.id.harness);
         match update {
+            Update::Agents(agents) => {
+                composer.agents = Some(agents);
+            }
             Update::Replaying => {
+                composer.agents = None;
                 if let Some(p) = &mut composer.preview {
                     p.reply.clear();
                     p.possible_marker.clear();
@@ -1046,6 +1068,7 @@ impl App {
                 self.set_snooze(&key, None);
             }
             Update::Finished(result) => {
+                composer.agents = None;
                 if let Some(time) = &mut composer.record.work_time {
                     let outcome = if stopped {
                         Outcome::Stopped
@@ -1430,6 +1453,86 @@ mod tests {
         });
         rt.frame(1. / 60.);
         (rt, key, rx)
+    }
+
+    #[test]
+    fn reopening_a_claude_child_reloads_its_transcript_after_a_revival() {
+        use crate::blocks::BlockKind;
+        use crate::state::ChildState;
+
+        let mut s = session();
+        let open = s.open.as_mut().unwrap();
+        let (block, index) = open
+            .blocks
+            .iter()
+            .find_map(|block| {
+                let BlockKind::SubAgent(i) = block.kind else {
+                    return None;
+                };
+                Some((block.clone(), i))
+            })
+            .unwrap();
+        let call = open.part(&block, index).unwrap().key().to_owned();
+        open.children
+            .insert(call.clone(), ChildState::Loaded(Default::default()));
+        s.toggle_child(&block.key, block.turn, index);
+        assert!(matches!(
+            s.open.as_ref().unwrap().children[&call],
+            ChildState::Loading
+        ));
+        for _ in 0..100 {
+            s.drain();
+            if let ChildState::Loaded(child) = &s.open.as_ref().unwrap().children[&call] {
+                assert!(!child.turns.is_empty());
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("child transcript did not refresh");
+    }
+
+    #[test]
+    fn a_followup_while_claude_waits_for_agents_uses_the_same_worker() {
+        let (mut rt, key, mut rx) = steering_session();
+        rt.update(|s, _| {
+            let running = vec![runner::BackgroundAgent {
+                id: "agent-1".into(),
+                description: "Review library".into(),
+                detail: "Read · 7 tool calls".into(),
+            }];
+            assert!(s.turn_update(
+                key.clone(),
+                17,
+                Update::Agents(runner::AgentActivity {
+                    waiting: true,
+                    running,
+                })
+            ));
+            let c = s.composers.get_mut(&key).unwrap();
+            c.show_steps = true;
+            c.draft = TextEdit::new("follow-up");
+            c.draft.focused = true;
+        });
+        for _ in 0..5 {
+            rt.frame(1. / 60.);
+        }
+        assert!(rt.presented("running-agents").is_some());
+        rt.key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            runner::TurnCommand::Steer("follow-up".into())
+        );
+        assert!(rx.try_recv().is_err());
+        assert!(rt.state.composers[&key].record.queue.is_empty());
+        rt.update(|s, _| {
+            s.turn_update(key.clone(), 17, Update::Steered(Ok(())));
+            s.turn_update(key.clone(), 17, Update::Replaying);
+            assert!(s.composers[&key].agents.is_none());
+        });
     }
 
     #[test]
