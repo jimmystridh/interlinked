@@ -90,9 +90,10 @@ Three apps share `.gemini/`: `antigravity` (the IDE's agent), `antigravity-cli` 
   - A conversation not in the summaries database is described from its own `trajectory_metadata_blob`.
   - Model names are internal codes, so the footer shows no model.
 - **Sub-agents.** `invoke_subagent` starts a separate conversation whose metadata names `parent_conversation_id`; it shows as a Child Session.
+- **Activity.** A Session is busy when Antigravity sets `not_fully_idle` or its database or nonempty write-ahead log (`-wal`) was written in the last 30 seconds. A read-only scan can create an empty log and update the shared-memory index (`-shm`). Both are ignored when checking activity and estimating the last update.
 - **Rename and archive** (`antigravity_write.rs`, ADR 0005) edit only `title`, or `archived` + `archival_status_timestamp`, in the annotation file, which is created when missing. The rest of the file is kept byte for byte.
   - Archiving covers the whole sub-agent family.
-  - Refused while any member is busy: `not_fully_idle`, or its `.db` written in the last 30 s.
+  - Refused while any member is busy.
   - Refused on syntax the editor doesn't know.
   - Backed up to `backups/antigravity/<id>/`.
   - Re-read afterwards, because a running Antigravity can write its cached copy back over the file.

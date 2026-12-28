@@ -836,6 +836,7 @@ fn watch(
     // its session records and transcripts describe sessions.
     let data_dir = roots.data_dir.clone();
     let desktop_dir = roots.claude_desktop.clone();
+    let gemini_home = roots.gemini_home.clone();
     let describes_sessions = move |path: &std::path::Path| {
         if path.starts_with(&data_dir) {
             return path.file_name().is_some_and(|name| {
@@ -846,6 +847,10 @@ fn watch(
             return path
                 .extension()
                 .is_some_and(|ext| ext == "json" || ext == "jsonl");
+        }
+        // Reading Antigravity's WAL index can update it on every catalog scan.
+        if path.starts_with(&gemini_home) {
+            return path.extension().is_none_or(|ext| ext != "db-shm");
         }
         true
     };

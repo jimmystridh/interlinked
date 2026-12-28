@@ -167,28 +167,23 @@ impl AntigravityReader {
     /// Whether Antigravity may still be working on the conversation: it says
     /// so, or wrote to it moments ago.
     pub fn is_running(&self, id: &str, file: &Path) -> bool {
-        let written_recently = content_stamp(file)
-            .1
-            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-            .is_some_and(|age| age < RUNNING_WINDOW);
-        written_recently || self.not_fully_idle(id)
+        written_recently(file) || self.not_fully_idle(id)
     }
 
     pub(crate) fn running_ids(&self) -> std::collections::HashSet<String> {
         let mut ids = std::collections::HashSet::new();
         if let Ok(db) = connect(&self.summaries_db()) {
-            if let Ok(mut query)=db.prepare("SELECT conversation_id FROM conversation_summaries WHERE not_fully_idle IN (1, '1', 'true') OR CAST(not_fully_idle AS REAL) != 0") {
-                if let Ok(rows)=query.query_map([],|row| row.get::<_,String>(0)) {
+            if let Ok(mut query) = db.prepare(
+                "SELECT conversation_id FROM conversation_summaries
+                 WHERE not_fully_idle IN (1, '1', 'true') OR CAST(not_fully_idle AS REAL) != 0",
+            ) {
+                if let Ok(rows) = query.query_map([], |row| row.get::<_, String>(0)) {
                     ids.extend(rows.flatten());
                 }
             }
         }
         for file in self.conversation_files() {
-            if content_stamp(&file)
-                .1
-                .and_then(|m| m.elapsed().ok())
-                .is_some_and(|age| age < RUNNING_WINDOW)
-            {
+            if written_recently(&file) {
                 if let Some(id) = file.file_stem().and_then(|s| s.to_str()) {
                     ids.insert(id.to_string());
                 }
@@ -435,13 +430,23 @@ fn annotated(mut meta: ConversationMeta) -> ConversationMeta {
     meta
 }
 
-/// Both files SQLite may have written, so a change shows before checkpoint.
+fn written_recently(file: &Path) -> bool {
+    content_stamp(file)
+        .1
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age < RUNNING_WINDOW)
+}
+
+/// Include writes before checkpoint. A read-only SQLite connection can create
+/// an empty WAL, whose timestamp says nothing about the conversation.
 pub fn content_stamp(file: &Path) -> (u64, Option<SystemTime>) {
     let mut wal = file.as_os_str().to_owned();
     wal.push("-wal");
-    [file.to_path_buf(), PathBuf::from(wal)]
-        .iter()
-        .filter_map(|path| fs::metadata(path).ok())
+    let database = fs::metadata(file).ok();
+    let pending = fs::metadata(wal).ok().filter(|log| log.len() > 0);
+    database
+        .into_iter()
+        .chain(pending)
         .fold((0, None), |(len, modified), metadata| {
             (len + metadata.len(), modified.max(metadata.modified().ok()))
         })
@@ -932,6 +937,62 @@ mod tests {
             sessions[0].summary.as_deref(),
             Some("The retry test fails one run in five, find out why")
         );
+    }
+
+    #[test]
+    fn listing_an_idle_wal_database_does_not_promote_it_but_writing_does() {
+        let temp = tempfile::tempdir().unwrap();
+        let id = conversation(temp.path(), Conversation::parent().unsummarized()).unwrap();
+        let reader = reader(temp.path());
+        let file = reader.file_for(&id).unwrap();
+        let last_write = fs::metadata(&file).unwrap().modified().unwrap();
+        Connection::open(&file)
+            .unwrap()
+            .pragma_update(None, "journal_mode", "WAL")
+            .unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(last_write)
+            .unwrap();
+        let idle_stamp = content_stamp(&file);
+        let idle_time = modified_ms(&file);
+
+        let sessions = reader.list_sessions().unwrap();
+        let wal = file.with_extension("db-wal");
+        assert_eq!(fs::metadata(&wal).unwrap().len(), 0);
+        assert_eq!(sessions[0].updated_at, idle_time);
+        assert_eq!(content_stamp(&file), idle_stamp);
+        assert!(!reader.is_running(&id, &file));
+        assert!(!reader.running_ids().contains(&id));
+
+        let writer = Connection::open(&file).unwrap();
+        writer
+            .execute("INSERT INTO steps (idx) VALUES (100)", [])
+            .unwrap();
+        assert!(fs::metadata(&wal).unwrap().len() > 0);
+        assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), last_write);
+        assert_ne!(content_stamp(&file), idle_stamp);
+        assert!(reader.is_running(&id, &file));
+        assert!(reader.running_ids().contains(&id));
+    }
+
+    #[test]
+    fn a_busy_summary_keeps_an_old_conversation_active() {
+        let temp = tempfile::tempdir().unwrap();
+        let id = conversation(temp.path(), Conversation::parent()).unwrap();
+        let reader = reader(temp.path());
+        let file = reader.file_for(&id).unwrap();
+        Connection::open(reader.summaries_db())
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE conversation_summaries ADD COLUMN not_fully_idle INTEGER DEFAULT 1",
+            )
+            .unwrap();
+
+        assert!(reader.is_running(&id, &file));
+        assert!(reader.running_ids().contains(&id));
     }
 
     #[test]

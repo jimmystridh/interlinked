@@ -146,6 +146,8 @@ independently, since a handoff only reads the source.
 The sidebar and Activity sample live writer locks and process records.
 Codex activity comes from the latest recognized event in the last 128 KiB
 of its rollout. Claude Code reports activity in its live PID record.
+Antigravity reports busy Sessions in its summaries. Recent database writes
+also count as activity. Reading an idle database leaves its Session in place.
 An idle writer still owns the Session. Notify when free requires two clear
 checks against the watched native Session, including its family. A missing
 remote Session or failed SSH connection cannot trigger a notification.
