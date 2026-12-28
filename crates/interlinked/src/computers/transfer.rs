@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::{project_folder, split, ssh, Host};
 use crate::catalog::SessionKey;
 use crate::state::App;
-use crate::workers::Message;
+use crate::workers::{Message, Selection};
 use crate::workspace::Panel;
 
 #[derive(Clone, Default)]
@@ -566,7 +566,7 @@ impl App {
                 self.computers.filter = Some(plan.to.id());
                 self.rebuild_items();
             }
-            self.pending_select = Some(key.clone());
+            self.pending_select = Some(Selection::Session(key.clone()));
         }
         plan.to.refresh(self);
         if let Err(e) = linked {

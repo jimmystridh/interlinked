@@ -704,9 +704,6 @@ impl App {
     }
 
     pub fn move_remote(&mut self, key: SessionKey, title: String, archive: bool, undoable: bool) {
-        use crate::workers::ActionOutcome;
-        use agent_history_lib::SessionScope;
-
         let Some(c) = self
             .computers
             .hosts
@@ -744,29 +741,16 @@ impl App {
                 );
                 Ok(())
             });
-            let failed = result.is_err();
-            let message = match (archive, failed) {
-                (true, false) => format!("Archived “{title}”"),
-                (false, false) => format!("Restored “{title}”"),
-                (true, true) => "Couldn’t archive session".into(),
-                (false, true) => "Couldn’t restore session".into(),
-            };
-            let outcome = ActionOutcome {
-                message,
-                failed,
-                detail: result.err().map(|e| format!("{e:#}")),
-                refresh: false,
-                select: None,
-                undo: (undoable && !failed).then_some(crate::state::Undo {
-                    key,
-                    title,
-                    from: if archive {
-                        SessionScope::Archive
-                    } else {
-                        SessionScope::Live
-                    },
-                }),
-            };
+            let mut outcome = crate::actions::archive_outcome(
+                key,
+                title,
+                archive,
+                result.map_err(|e| format!("{e:#}")),
+            );
+            outcome.refresh = false;
+            if !undoable {
+                outcome.undo = None;
+            }
             out.send(Message::RemoteMove { name, id, outcome });
         });
     }
@@ -1325,6 +1309,55 @@ mod tests {
         assert_eq!(s.composers[&draft].draft.text, "keep this draft");
         assert!(s.computers.visible(s.catalog.get(&key).unwrap(), true));
         assert_eq!(s.computers.filter, Some(host.id));
+    }
+
+    #[test]
+    fn restore_waits_for_the_remote_live_list_and_leaves_failures_in_archive() {
+        use agent_history_lib::SessionScope;
+
+        let mut s = crate::demo_app(false);
+        demo(&mut s);
+        let host = s.computers.hosts["office-pc"].host.clone();
+        let key = SessionKey {
+            harness: Harness::Codex,
+            id: host.scope("old-id"),
+        };
+        s.set_scope(SessionScope::Archive);
+        s.computer_loaded(host.destination.clone(), host.id, Ok(windows_catalog()));
+        *s.computers.hosts["office-pc"].caches[&key].lock().unwrap() =
+            Some((None, (Arc::new(Transcript::default()), None)));
+        s.reload_catalog_now();
+        s.select(key.clone());
+        let reply = |result| Message::RemoteMove {
+            name: host.destination.clone(),
+            id: host.id,
+            outcome: crate::actions::archive_outcome(key.clone(), "Old".into(), false, result),
+        };
+        s.workers.outbox().send(reply(Err("busy".into())));
+        s.drain();
+        assert_eq!(s.scope, SessionScope::Archive);
+        assert_eq!(s.selected.as_ref(), Some(&key));
+        assert!(s.pending_select.is_none());
+
+        s.workers.outbox().send(reply(Ok(())));
+        s.drain();
+        s.reload_catalog_now();
+        assert_eq!(s.scope, SessionScope::Live);
+        assert!(s.pending_select.is_some());
+        assert!(s.selected.is_none());
+        let mut updated = windows_catalog();
+        if let Event::Catalog {
+            sessions, archived, ..
+        } = &mut updated
+        {
+            sessions.append(archived);
+        }
+        s.computer_loaded(host.destination.clone(), host.id, Ok(updated));
+        s.reload_catalog_now();
+        assert_eq!(s.selected.as_ref(), Some(&key));
+        assert_eq!(s.reveal_row, Some(key.row_key()));
+        assert!(s.composers[&key].draft.focused);
+        assert!(s.pending_select.is_none());
     }
 
     #[test]

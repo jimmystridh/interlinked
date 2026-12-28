@@ -324,35 +324,7 @@ impl App {
         self.label_picker = None;
         self.project_picker = None;
         self.models.picker = None;
-        self.snoozes.showing = self.snoozes.until(&key).is_some();
-        if let Some(entry) = self.catalog.get(&key) {
-            if !self.matches_location(entry) {
-                self.computers.filter = None;
-                self.project_filter = None;
-            }
-            if !self.label_filter.keeps(&self.labels, entry) {
-                self.label_filter.names.clear();
-            }
-            if self.filter.is_some_and(|h| h != self.pairs.active(&key)) {
-                self.filter = None;
-            }
-            if !self.collapsed.is_empty() {
-                let rows = self.catalog.items(
-                    self.mode,
-                    &|e| e.key() == key,
-                    &Default::default(),
-                    self.now_ms(),
-                    Some(&self.stars),
-                    &self.work.records,
-                );
-                if let Some(crate::catalog::SidebarItem::Group { key, .. }) = rows.first() {
-                    self.collapsed.remove(key);
-                }
-            }
-        }
-        self.rebuild_items();
-        self.select_and_reveal_request(&key);
-        self.reveal_row = Some(key.row_key());
+        self.reveal_session(&key);
     }
 
     pub fn notify_session(&self, key: &SessionKey, title: &str) {

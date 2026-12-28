@@ -17,7 +17,7 @@ use crate::blocks::{self, Block, BlockKind};
 use crate::catalog::{self, Catalog, Entry, RecentOrder, SessionKey, SidebarItem, SidebarMode};
 use crate::labeling::{LabelFilter, LabelMatch, LabelPicker, PaletteQuery};
 use crate::semantic::SemanticView;
-use crate::workers::{ActionOutcome, Message, SearchRequest, Workers};
+use crate::workers::{ActionOutcome, Message, SearchRequest, Selection, Workers};
 
 /// The sidebar re-sorts only after this long without pointer or keys on it.
 pub const SIDEBAR_IDLE_SECONDS: f64 = 0.6;
@@ -294,7 +294,7 @@ pub struct App {
     /// Turned on from this window: say so once it's ready.
     pub semantic_announce: bool,
     /// Session to select once a refreshed list contains it.
-    pub(crate) pending_select: Option<SessionKey>,
+    pub(crate) pending_select: Option<Selection>,
     pub(crate) pending_notification: Option<(String, f64)>,
     pub(crate) reveal_row: Option<String>,
 }
@@ -790,23 +790,14 @@ impl App {
                     self.select_in_place_of_gone(selected_at);
                 }
                 self.resolve_notification();
-                if let Some(key) = self.pending_select.take() {
-                    if self.catalog.get(&key).is_some() {
-                        if self.scope == SessionScope::Live && !self.snoozes.visible(&key) {
-                            self.snoozes.showing = self.snoozes.until(&key).is_some();
-                            self.rebuild_items();
-                        }
-                        self.select(key);
-                    } else {
-                        self.pending_select = Some(key);
-                    }
-                } else if self.selected.is_none() {
+                let selected = self.resolve_selection();
+                if self.pending_select.is_none() && self.selected.is_none() {
                     if let Some(first) = self.first_visible() {
                         self.select(first);
                     }
                 }
                 self.drain_queues();
-                changed || first_load
+                changed || first_load || selected
             }
             Message::Transcript {
                 generation,
@@ -930,11 +921,17 @@ impl App {
                     toast.undo = Some(undo.clone());
                     toast.until = self.clock + LONG_TOAST_SECONDS;
                 }
-                if outcome.refresh {
+                let restored = matches!(outcome.select, Some(Selection::Restored(_)));
+                if restored {
+                    self.pending_notification = None;
+                }
+                if restored && self.scope != SessionScope::Live {
+                    self.set_scope(SessionScope::Live);
+                } else if outcome.refresh {
                     self.workers.refresh_catalog(self.scope);
                 }
-                if let Some(key) = outcome.select {
-                    self.pending_select = Some(key);
+                if outcome.select.is_some() {
+                    self.pending_select = outcome.select;
                 }
                 true
             }
@@ -1351,6 +1348,9 @@ impl App {
         }
         self.models.picker = None;
         self.snoozes.showing = false;
+        if matches!(self.pending_select, Some(Selection::Restored(_))) {
+            self.pending_select = None;
+        }
         self.scope = scope;
         self.catalog.switch(scope);
         self.items.clear();
@@ -1391,6 +1391,72 @@ impl App {
         }
     }
 
+    pub(crate) fn reveal_session(&mut self, key: &SessionKey) {
+        self.snoozes.showing = self.snoozes.until(key).is_some();
+        if let Some(entry) = self.catalog.get(key) {
+            if !self.computers.matches_filter(key) {
+                self.computers.filter = None;
+            }
+            if self
+                .project_filter
+                .as_deref()
+                .is_some_and(|p| entry.project_key() != p)
+            {
+                self.project_filter = None;
+            }
+            if !self.label_filter.keeps(&self.labels, entry) {
+                self.label_filter.names.clear();
+            }
+            if self.filter.is_some_and(|h| h != self.pairs.active(key)) {
+                self.filter = None;
+            }
+            if !self.collapsed.is_empty() {
+                let rows = self.catalog.items(
+                    self.mode,
+                    &|e| e.key() == *key,
+                    &Default::default(),
+                    self.now_ms(),
+                    Some(&self.stars),
+                    &self.work.records,
+                );
+                if let Some(SidebarItem::Group { key, .. }) = rows.first() {
+                    self.collapsed.remove(key);
+                }
+            }
+        }
+        self.rebuild_items();
+        self.select_and_reveal_request(key);
+        self.reveal_row = Some(key.row_key());
+    }
+
+    fn resolve_selection(&mut self) -> bool {
+        let Some(selection) = self
+            .pending_select
+            .take_if(|target| self.catalog.get(target.key()).is_some())
+        else {
+            return false;
+        };
+        match selection {
+            Selection::Restored(key) => {
+                let key = self.row_for(&key).clone();
+                self.reveal_session(&key);
+                if self.selected.as_ref() == Some(&key) && self.can_send(&key) {
+                    if let Some(composer) = self.composers.get_mut(&key) {
+                        composer.draft.focused = true;
+                    }
+                }
+            }
+            Selection::Session(key) => {
+                if self.scope == SessionScope::Live && !self.snoozes.visible(&key) {
+                    self.snoozes.showing = self.snoozes.until(&key).is_some();
+                    self.rebuild_items();
+                }
+                self.select(key);
+            }
+        }
+        true
+    }
+
     pub fn select(&mut self, key: SessionKey) {
         if self.split.other.as_ref().is_some_and(|o| o.key == key) {
             self.focus_other();
@@ -1407,6 +1473,9 @@ impl App {
             return;
         };
         let meta = entry.meta.clone();
+        if matches!(self.pending_select, Some(Selection::Restored(_))) {
+            self.pending_select = None;
+        }
         self.blur_composer();
         self.pictures.clear();
         self.ensure_composer(&key);

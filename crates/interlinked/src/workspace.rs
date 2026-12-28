@@ -4,7 +4,7 @@ use crate::catalog::{Entry, SessionKey};
 use crate::conversation::Composer;
 use crate::models::Choice;
 use crate::state::App;
-use crate::workers::{Message, Outbox};
+use crate::workers::{Message, Outbox, Selection};
 use agent_history_lib::{
     ConversationMeta, Harness, Project, Role, SessionKind, SessionScope, Settings,
 };
@@ -763,7 +763,7 @@ impl App {
             if self.selected.as_ref() == Some(&key) {
                 self.selected = None;
                 self.open = None;
-                self.pending_select = Some(native);
+                self.pending_select = Some(Selection::Session(native));
             }
         }
     }
@@ -1027,7 +1027,7 @@ mod tests {
         s.insert_text(&local, "next draft");
         s.turn_update(local.clone(), 1, Update::Finished(Ok(())));
         s.promote(std::slice::from_ref(&row));
-        assert_eq!(s.pending_select.as_ref(), Some(&row.key()));
+        assert_eq!(s.pending_select, Some(Selection::Session(row.key())));
         assert_eq!(s.composers[&row.key()].draft.text, "next draft");
         assert!(s.pairs.pair(&local).is_none());
         assert!(!s.work.local(&local));

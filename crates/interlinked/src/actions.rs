@@ -10,7 +10,7 @@ use rune::{PopupAnchor, PopupItem, PopupMenu, TextEdit, Tx};
 use crate::catalog::SessionKey;
 use crate::shortcuts::{menu_hint, Command};
 use crate::state::{App, Dialog, Undo};
-use crate::workers::ActionOutcome;
+use crate::workers::{ActionOutcome, Selection};
 use agent_history_lib::Terminal;
 
 pub fn open_session_menu(s: &mut App, key: &SessionKey, anchor: PopupAnchor, tx: &mut Tx) {
@@ -343,48 +343,21 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
         "similar" => s.find_similar(key),
         "labels" => s.open_label_picker(key),
         _ if action.starts_with("label:") => s.toggle_label(key, &action["label:".len()..]),
-        "archive" => {
-            let undo = Undo {
-                key: key.clone(),
-                title: title.clone(),
-                from: SessionScope::Archive,
-            };
+        "archive" | "unarchive" => {
+            let archive = action == "archive";
+            let key = key.clone();
             run(s, move |history| {
-                let outcome = move_group(history, &meta, pair.as_ref(), true);
-                with_undo(
-                    outcome_of(
-                        outcome.map(|_| None),
-                        &format!("Archived “{title}”"),
-                        "Couldn't archive",
-                    ),
-                    undo,
-                )
-            })
-        }
-        "unarchive" => {
-            let undo = Undo {
-                key: key.clone(),
-                title: title.clone(),
-                from: SessionScope::Live,
-            };
-            run(s, move |history| {
-                let outcome = move_group(history, &meta, pair.as_ref(), false);
-                with_undo(
-                    outcome_of(
-                        outcome.map(|_| None),
-                        &format!("Restored “{title}”"),
-                        "Couldn't restore",
-                    ),
-                    undo,
-                )
+                let result = move_group(history, &meta, pair.as_ref(), archive)
+                    .map_err(|error| error.to_string());
+                archive_outcome(key, title, archive, result)
             })
         }
         "duplicate" => run(s, move |history| {
             let outcome = history.duplicate(&meta).map(|done| {
-                Some(SessionKey {
+                Some(Selection::Session(SessionKey {
                     harness: meta.harness,
                     id: done.id,
-                })
+                }))
             });
             outcome_of(
                 outcome,
@@ -579,7 +552,8 @@ pub fn undo(s: &mut App, toast: Option<u64>) {
         };
         match undo.from {
             SessionScope::Archive => outcome_of(
-                move_group(history, &meta, pair.as_ref(), false).map(|_| Some(undo.key.clone())),
+                move_group(history, &meta, pair.as_ref(), false)
+                    .map(|_| Some(Selection::Restored(undo.key.clone()))),
                 &format!("Restored “{}”", undo.title),
                 "Couldn't undo",
             ),
@@ -613,7 +587,7 @@ pub fn press_archive_button(
         );
         return;
     }
-    if s.selected.as_ref() == Some(key) {
+    if operation == SessionOperation::Archive && s.selected.as_ref() == Some(key) {
         s.select_neighbour(true);
     }
     perform(s, key, action, tx);
@@ -670,10 +644,10 @@ pub fn submit_dialog(s: &mut App) {
             }
             run(s, move |history| {
                 let outcome = history.repath(&meta, &directory).map(|done| {
-                    Some(SessionKey {
+                    Some(Selection::Session(SessionKey {
                         harness: meta.harness,
                         id: done.id,
-                    })
+                    }))
                 });
                 outcome_of(outcome, &format!("Moved to {directory}"), "Couldn't move")
             });
@@ -712,7 +686,7 @@ fn run(
 }
 
 fn outcome_of(
-    result: agent_history_lib::Result<Option<SessionKey>>,
+    result: agent_history_lib::Result<Option<Selection>>,
     success: &str,
     failure_title: &str,
 ) -> ActionOutcome {
@@ -729,13 +703,35 @@ fn outcome_of(
     }
 }
 
-fn with_undo(outcome: ActionOutcome, undo: Undo) -> ActionOutcome {
-    if outcome.failed {
-        return outcome;
+pub(crate) fn archive_outcome(
+    key: SessionKey,
+    title: String,
+    archive: bool,
+    result: Result<(), String>,
+) -> ActionOutcome {
+    if let Err(detail) = result {
+        return failure(
+            if archive {
+                "Couldn't archive"
+            } else {
+                "Couldn't restore"
+            },
+            detail,
+        );
     }
+    let from = if archive {
+        SessionScope::Archive
+    } else {
+        SessionScope::Live
+    };
+    let verb = if archive { "Archived" } else { "Restored" };
     ActionOutcome {
-        undo: Some(undo),
-        ..outcome
+        message: format!("{verb} “{title}”"),
+        detail: None,
+        failed: false,
+        select: (!archive).then(|| Selection::Restored(key.clone())),
+        refresh: true,
+        undo: Some(Undo { key, title, from }),
     }
 }
 
@@ -1284,20 +1280,66 @@ mod tests {
     }
 
     #[test]
-    fn cmd_backspace_restores_while_the_archive_is_showing() {
+    fn cmd_backspace_follows_the_restored_session_and_focuses_its_draft() {
         let mut rt = demo();
         let key = key_titled(&rt, "Fix flaky webhook signature test");
         select(&mut rt, &key);
         cmd_backspace(&mut rt);
         outcome(&mut rt);
 
+        rt.update(|s, _| s.reload_catalog_now());
         rt.update(|s, _| s.set_scope(SessionScope::Archive));
         rt.update(|s, _| s.reload_catalog_now());
         select(&mut rt, &key);
         cmd_backspace(&mut rt);
+        assert_eq!(rt.state.selected.as_ref(), Some(&key));
         let restored = outcome(&mut rt);
         assert!(restored.title.starts_with("Restored"), "{}", restored.title);
         assert!(live(&rt, Harness::Codex).iter().any(|m| m.id == key.id));
+        assert_eq!(rt.state.scope, SessionScope::Live);
+        rt.update(|s, _| s.reload_catalog_now());
+        assert_eq!(rt.state.selected.as_ref(), Some(&key));
+        assert!(rt.state.selected_position().is_some());
+        let open = rt.state.open.as_ref().unwrap();
+        assert_eq!(open.key, key);
+        assert!(!open.meta.archived);
+        assert_eq!(rt.state.reveal_row, Some(key.row_key()));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.presented(&key.row_key()).is_some());
+        typed(&mut rt, "next");
+        assert_eq!(rt.state.composers[&key].draft.text, "next");
+    }
+
+    #[test]
+    fn restoring_a_different_row_reveals_it_in_a_collapsed_starred_group() {
+        let mut rt = demo();
+        let key = key_titled(&rt, "Retry billing client on 503");
+        act(&mut rt, &key, "star");
+        act(&mut rt, &key, "archive");
+        outcome(&mut rt);
+        let other = key_titled(&rt, "Fix flaky webhook signature test");
+        act(&mut rt, &other, "archive");
+        outcome(&mut rt);
+        rt.update(|s, _| {
+            s.collapsed.insert("starred".into());
+            s.set_scope(SessionScope::Archive);
+            s.reload_catalog_now();
+        });
+        select(&mut rt, &other);
+        act(&mut rt, &key, "unarchive");
+        let toast = outcome(&mut rt);
+        assert_eq!(rt.state.scope, SessionScope::Live);
+        rt.update(|s, _| s.reload_catalog_now());
+        assert_eq!(rt.state.selected.as_ref(), Some(&key));
+        assert_eq!(starred_keys(&rt), std::slice::from_ref(&key));
+        assert_eq!(rt.state.reveal_row, Some(key.row_key()));
+
+        rt.update(move |s, _| undo(s, Some(toast.id)));
+        outcome(&mut rt);
+        rt.update(|s, _| s.reload_catalog_now());
+        assert_eq!(rt.state.scope, SessionScope::Live);
+        assert!(rt.state.catalog.get(&key).is_none());
+        assert_ne!(rt.state.selected.as_ref(), Some(&key));
     }
 
     #[test]

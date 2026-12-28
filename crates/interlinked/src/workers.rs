@@ -227,13 +227,27 @@ fn scan_tool_output(
     None
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Selection {
+    Session(SessionKey),
+    Restored(SessionKey),
+}
+
+impl Selection {
+    pub fn key(&self) -> &SessionKey {
+        match self {
+            Self::Session(key) | Self::Restored(key) => key,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ActionOutcome {
     pub message: String,
     pub detail: Option<String>,
     pub failed: bool,
     /// Session to select once the list has the result.
-    pub select: Option<crate::catalog::SessionKey>,
+    pub select: Option<Selection>,
     /// Whether the session list should be re-read now.
     pub refresh: bool,
     /// What the toast's Undo button reverses, if it has one.
