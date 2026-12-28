@@ -118,6 +118,7 @@ pub const SCENES: &[Scene] = &[
         s.models.picker.as_mut().unwrap().effort = Some("high".into());
     }),
     ("visual-reply", visual_reply),
+    ("claude-widget", claude_widget),
     ("goal", |s| {
         open(s, "Fix flaky webhook");
         s.edit_goal("Stabilize webhook delivery and verify the retry tests");
@@ -811,6 +812,51 @@ fn similar(s: &mut App) {
         s.apply_similar_results(key, semantic::hybrid::meaning_hits(hits));
     }
 }
+fn claude_widget(s: &mut App) {
+    use agent_history_lib::{Part, Role, ToolCall, Transcript, Turn};
+    open(s, "Retry billing client");
+    let Some(open) = s.open.as_mut() else { return };
+    let mut chart = ToolCall::new(
+        "chart",
+        "mcp__visualize__show_widget",
+        serde_json::json!({
+            "title":"retries_by_cause",
+            "widget_code":r#"<svg width="100%" viewBox="0 0 680 168" role="img" xmlns="http://www.w3.org/2000/svg">
+<title>Retries by cause</title><desc>Service unavailable 48, timeout 24, rate limit 12</desc>
+<g class="c-blue"><rect x="176" y="18" width="432" height="28" rx="4" stroke-width="0.5"/>
+<rect x="176" y="70" width="216" height="28" rx="4" stroke-width="0.5"/>
+<rect x="176" y="122" width="108" height="28" rx="4" stroke-width="0.5"/></g>
+<text class="th" x="160" y="32" text-anchor="end" dominant-baseline="central">Service unavailable</text>
+<text class="th" x="160" y="84" text-anchor="end" dominant-baseline="central">Timeout</text>
+<text class="th" x="160" y="136" text-anchor="end" dominant-baseline="central">Rate limit</text>
+<text class="ts" x="618" y="32" dominant-baseline="central">48</text>
+<text class="ts" x="402" y="84" dominant-baseline="central">24</text>
+<text class="ts" x="294" y="136" dominant-baseline="central">12</text></svg>"#
+        }),
+    );
+    chart.finish(Some("Added to the conversation.".into()), false);
+    let mut transcript = Transcript::default();
+    transcript.turns.push(Turn {
+        key: "retry-breakdown".into(),
+        role: Role::Assistant,
+        model: Some("Claude".into()),
+        timestamp_ms: Some(crate::DEMO_NOW_MS),
+        parts: vec![
+            Part::Text {
+                key: "intro".into(),
+                text: "I found 84 retries in the billing logs.".into(),
+            },
+            Part::ToolCall(chart),
+            Part::Text {
+                key: "summary".into(),
+                text: "More than half came from HTTP 503 responses.".into(),
+            },
+        ],
+    });
+    open.generation = 0;
+    open.set_transcript(transcript.into());
+}
+
 fn visual_reply(s: &mut App) {
     use agent_history_lib::{Part, Role, Transcript, Turn};
     open(s, "Fix flaky webhook");

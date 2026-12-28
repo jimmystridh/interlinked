@@ -1,6 +1,7 @@
 //! Native charts and images, with opt-in WebKit previews for interactive replies.
 mod interactive;
 pub mod resource;
+pub mod widget;
 pub use interactive::tool_preview;
 
 pub fn preview_file(s: &mut App, html: String) {
@@ -36,6 +37,7 @@ type Picture = (Pixels, f32);
 #[derive(Default)]
 pub struct Pictures {
     pub revision: u64,
+    pub widgets: RefCell<widget::Cache>,
     cache: RefCell<HashMap<PathBuf, Option<Picture>>>,
 }
 
@@ -79,6 +81,7 @@ fn read(root: &Path, path: &Path) -> Option<Bitmap> {
 
 impl Pictures {
     pub fn clear(&mut self) {
+        self.widgets.get_mut().clear();
         self.cache.get_mut().clear();
         self.revision += 1;
     }

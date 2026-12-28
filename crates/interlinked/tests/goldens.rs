@@ -146,6 +146,7 @@ mod scenes_match_their_goldens {
     scene!(commands, "commands");
     scene!(models, "models");
     scene!(visual_reply, "visual-reply");
+    scene!(claude_widget, "claude-widget");
     scene!(goal, "goal");
     scene!(computers, "computers");
     scene!(move_computer, "move-computer");

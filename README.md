@@ -618,6 +618,11 @@ Markdown images can reference files inside the session folder. External
 images are never fetched automatically. Unsupported diagrams stay readable
 as source.
 
+Claude Code charts saved by `mcp__visualize__show_widget` appear between
+the messages in the transcript, even when tool calls are collapsed.
+Interlinked draws static SVGs in the current theme. **Source** shows the
+original markup. For interactive HTML, choose **Open preview**.
+
 Codex visualization references on their own line show an **Open preview**
 button. HTML files can live in the session’s Codex visualization directory
 or its working folder, including on a connected computer. The maximum size

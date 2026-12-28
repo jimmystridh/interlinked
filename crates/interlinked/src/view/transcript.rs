@@ -309,6 +309,19 @@ impl Ctx<'_> {
         let k = self.k;
         match &block.kind {
             BlockKind::User => self.user(block),
+            BlockKind::Widget(index) => col().w_full().pb(14.).children(
+                self.part(block, *index)
+                    .and_then(Part::as_tool_call)
+                    .and_then(|call| {
+                        crate::visual::widget::view(
+                            self.app,
+                            self.open,
+                            call,
+                            self.toggle_key(&block.key),
+                            k,
+                        )
+                    }),
+            ),
             BlockKind::Prose(index) => match self.part(block, *index) {
                 Some(Part::Text { text, .. }) => crate::visual::reply(self.app, self.open, text, k)
                     .key(format!("md/{}", block.key))

@@ -26,6 +26,7 @@ pub enum BlockKind {
     /// A user Turn, its text joined.
     User,
     Prose(usize),
+    Widget(usize),
     Thinking(usize),
     Notice(usize),
     /// Part indices of the folded Tool calls.
@@ -81,6 +82,9 @@ pub fn blocks(transcript: &Transcript) -> Vec<Block> {
         };
         for (index, part) in turn.parts.iter().enumerate() {
             let kind = match part {
+                Part::ToolCall(call) if crate::visual::widget::source(call).is_some() => {
+                    BlockKind::Widget(index)
+                }
                 Part::ToolCall(call) if call.kind == ToolKind::SubAgent => {
                     BlockKind::SubAgent(index)
                 }
@@ -119,6 +123,10 @@ fn part_revision(part: &Part, hasher: &mut DefaultHasher) {
         }
         Part::ToolCall(call) => {
             call.key.hash(hasher);
+            if let Some(source) = crate::visual::widget::source(call) {
+                source.hash(hasher);
+                call.input["title"].as_str().hash(hasher);
+            }
             call.target.hash(hasher);
             call.status.hash(hasher);
             call.duration_ms.hash(hasher);

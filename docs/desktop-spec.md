@@ -482,6 +482,11 @@ Sessions and propose new work. Each send requires review in Activity.
 The transcript and live preview render local Markdown images, simple
 Mermaid paths and bar charts in fenced visual JSON. Self-contained HTML
 and MCP Apps open on request in a separate sandboxed WebKit window.
+The Mac gives Claude Code's `mcp__visualize__show_widget` its own block
+in transcript order. It reads `widget_code` from the saved Tool call input
+and keeps surrounding Step groups folded. A worker renders static SVGs
+with theme-aware colors and labels. HTML and unsupported SVGs offer
+**Source** and **Open preview**. Failed calls stay in the Step group.
 Standalone Codex visualization references outside code blocks offer an
 offline preview of HTML up to 2 MiB in the Session’s visualization folder
 or working directory. Remote reads run on the owning computer.

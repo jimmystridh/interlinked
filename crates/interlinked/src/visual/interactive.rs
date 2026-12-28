@@ -59,13 +59,34 @@ impl Preview {
         }
     }
 
-    fn card(self, open: &OpenSession, source: &str, key: String, k: &'static Kit) -> El {
+    pub(super) fn card(
+        self,
+        open: &OpenSession,
+        source: &str,
+        key: String,
+        k: &'static Kit,
+        widget: Option<(String, Option<El>)>,
+    ) -> El {
         let is_app = self.app.is_some();
         let kind = if is_app {
             "MCP app"
         } else {
             "Interactive HTML"
         };
+        let (heading, graphic) = widget.unwrap_or_else(|| (kind.into(), None));
+        let mut header = col().grow(1.).min_w(0.).gap(3.).child(
+            text(heading)
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base)
+                .wrap_anywhere(),
+        );
+        if graphic.is_none() {
+            header = header.child(
+                text("Isolated preview · Offline")
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
+            );
+        }
         let expanded = open.toggled.contains(&key);
         let session = open.key.clone();
         let mut card = col()
@@ -79,17 +100,7 @@ impl Preview {
                     .w_full()
                     .gap(8.)
                     .center_y()
-                    .child(
-                        col()
-                            .grow(1.)
-                            .gap(3.)
-                            .child(text(kind).font(k.ty.ui_medium).color(k.c.text_base))
-                            .child(
-                                text("Isolated preview · Offline")
-                                    .font(k.ty.small)
-                                    .color(k.c.text_muted),
-                            ),
-                    )
+                    .child(header)
                     .child(
                         Button::new(if expanded { "Hide source" } else { "Source" })
                             .variant(ButtonVariant::Outline)
@@ -111,6 +122,9 @@ impl Preview {
                             }),
                     ),
             );
+        if let Some(graphic) = graphic {
+            card = card.child(graphic);
+        }
         if expanded {
             card = card.child(
                 text(source.to_owned())
@@ -141,7 +155,7 @@ pub(super) fn html_preview(
             html: html.into(),
             app: None,
         }
-        .card(open, source, key, k),
+        .card(open, source, key, k, None),
     )
 }
 
@@ -204,6 +218,7 @@ pub fn tool_preview(open: &OpenSession, call: &ToolCall, k: &'static Kit) -> Opt
         call.output.as_deref()?,
         format!("mcp-app/{}", call.key),
         k,
+        None,
     ))
 }
 

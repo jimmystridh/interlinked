@@ -77,6 +77,10 @@ pub enum Message {
     McpApp(Box<crate::visual::resource::Event>),
     Usage(crate::dashboard::Update),
     Picture(std::path::PathBuf, Option<crate::visual::Bitmap>),
+    Widget(
+        crate::visual::widget::Key,
+        Option<crate::visual::widget::Rendered>,
+    ),
     Remote(crate::remote::Event),
     External(crate::remote::external::Event),
     DirectPair(String, Result<String, String>),

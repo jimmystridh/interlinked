@@ -6,6 +6,17 @@ On the Mac, type **/visual** followed by a request such as “Make a filterable 
 
 Opening a Session does not execute its HTML. The preview uses a nonpersistent data store and a sandboxed frame with inline JavaScript and CSS. External requests, navigation, file selection, pop-ups, and form submission are blocked. Embed images as data URLs. Keep the HTML and the surrounding reply within 512 KiB. Only use previews you trust. Avoid entering passwords or other sensitive information into them.
 
+## Read a Claude Code chart
+
+When a transcript includes the saved `widget_code` from Claude Code’s
+`mcp__visualize__show_widget` call, Interlinked displays it at the point
+where Claude created it. This works in the archive too. Charts use the
+current light or dark theme. The inline renderer draws static SVG shapes
+and labels without running scripts, loading external images or contacting
+the MCP server. For HTML and more complex SVGs, use **Open preview** to
+open the offline viewer. **Source** shows the original code. The same
+512 KiB limit applies to widgets.
+
 ## Open an MCP app
 
 Expand a tool call. A saved MCP Apps resource with a `ui://` URI and the `text/html;profile=mcp-app` media type offers **Open preview**. The app receives the tool’s saved arguments and result, including structured content when available.

@@ -666,6 +666,13 @@ impl App {
                 self.pictures.finish(path, result);
                 true
             }
+            Message::Widget(key, result) => {
+                let changed = self.pictures.widgets.get_mut().finish(key, result);
+                if changed {
+                    self.pictures.revision += 1;
+                }
+                changed
+            }
             Message::Remote(event) => event.handle(self),
             Message::External(event) => event.handle(self),
             Message::DirectPair(name, result) => {
@@ -2110,6 +2117,9 @@ pub(crate) fn transcript_text(transcript: &Transcript, block: &Block) -> String 
             Part::Answer {
                 question, answer, ..
             } => format!("{question}\n{answer}"),
+            Part::ToolCall(call) if crate::visual::widget::source(call).is_some() => {
+                crate::visual::widget::title(call)
+            }
             Part::ToolCall(call) => format!("{} {}", call.name, call.target),
         }
     };
@@ -2127,6 +2137,7 @@ pub(crate) fn transcript_text(transcript: &Transcript, block: &Block) -> String 
             .collect::<Vec<_>>()
             .join("\n"),
         BlockKind::Prose(i)
+        | BlockKind::Widget(i)
         | BlockKind::Thinking(i)
         | BlockKind::Notice(i)
         | BlockKind::SubAgent(i) => turn.parts.get(*i).map(part_text).unwrap_or_default(),
