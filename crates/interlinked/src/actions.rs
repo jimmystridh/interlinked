@@ -86,7 +86,7 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
     }
     label_menu = label_menu.item(PopupItem::new("labels", "New label…"));
     menu = menu
-        .item(hinted(PopupItem::new("star", star), Command::Star))
+        .item(hinted(s, PopupItem::new("star", star), Command::Star))
         .submenu("Labels", label_menu)
         .separator();
     if !meta.archived && supports(SessionOperation::Continue) {
@@ -117,12 +117,13 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
                 )
                 .enabled(!s.running(key) && s.resume_blocker(key, s.pairs.active(key)).is_none());
                 if terminal == preferred {
-                    hinted(item, Command::Resume)
+                    hinted(s, item, Command::Resume)
                 } else {
                     item
                 }
             });
         let resume = PopupMenu::new().items(terminals).separator().item(hinted(
+            s,
             PopupItem::new("copy-resume", "Copy resume command"),
             Command::CopyResume,
         ));
@@ -130,13 +131,14 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
         menu = menu.separator();
     }
     if supports(SessionOperation::Rename) {
-        menu = menu.item(hinted(change("rename", "Rename…"), Command::Rename));
+        menu = menu.item(hinted(s, change("rename", "Rename…"), Command::Rename));
     }
     if supports(SessionOperation::Duplicate) {
         menu = menu.item(change("duplicate", "Duplicate"));
     }
     if supports(SessionOperation::Repath) {
         menu = menu.item(hinted(
+            s,
             change("repath", "Move to directory…"),
             Command::Repath,
         ));
@@ -152,7 +154,11 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
     }
     if s.scope == SessionScope::Live {
         menu = if s.snoozes.until(key).is_some() {
-            menu.item(hinted(PopupItem::new("wake", "Wake now"), Command::Snooze))
+            menu.item(hinted(
+                s,
+                PopupItem::new("wake", "Wake now"),
+                Command::Snooze,
+            ))
         } else {
             menu.submenu("Snooze", crate::snooze::menu(s.now_ms()))
         };
@@ -160,10 +166,11 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
     if supports(SessionOperation::Archive) {
         menu = menu
             .separator()
-            .item(hinted(change("archive", "Archive"), Command::Archive));
+            .item(hinted(s, change("archive", "Archive"), Command::Archive));
     }
     if supports(SessionOperation::Unarchive) {
         menu = menu.separator().item(hinted(
+            s,
             change("unarchive", "Restore from archive"),
             Command::Archive,
         ));
@@ -176,10 +183,12 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
     menu = menu
         .separator()
         .item(hinted(
+            s,
             PopupItem::new("export", "Export as HTML"),
             Command::Export,
         ))
         .item(hinted(
+            s,
             PopupItem::new("reveal", "Show in Finder"),
             Command::Reveal,
         ))
@@ -187,8 +196,8 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
     Some(menu)
 }
 
-fn hinted(item: PopupItem, command: Command) -> PopupItem {
-    match menu_hint(command) {
+fn hinted(s: &App, item: PopupItem, command: Command) -> PopupItem {
+    match menu_hint(s, command) {
         Some(shortcut) => item.key_equivalent(shortcut),
         None => item,
     }
@@ -1330,9 +1339,9 @@ mod tests {
                 .and_then(|item| item.key_equivalent_shortcut())
                 .map(|shortcut| shortcut.to_string())
         };
-        assert_eq!(hint("archive").as_deref(), Some("super+backspace"));
-        assert_eq!(hint("star").as_deref(), Some("super+d"));
-        assert_eq!(hint("rename").as_deref(), Some("n"));
+        assert_eq!(hint("archive").as_deref(), Some("shift+super+a"));
+        assert_eq!(hint("star").as_deref(), Some("alt+super+p"));
+        assert_eq!(hint("rename").as_deref(), Some("alt+super+r"));
         assert_eq!(hint("copy-resume").as_deref(), Some("shift+super+c"));
     }
 

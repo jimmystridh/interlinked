@@ -1,8 +1,8 @@
 //! How a Transcript reads on screen: a list of blocks, each one row of the
 //! transcript view.
 //!
-//! Runs of reads, searches, commands and other calls between two pieces of
-//! prose fold into one Step group; edits and sub-agents always stand alone.
+//! Tools and reasoning between two pieces of prose fold into one Step group.
+//! Child Sessions keep their own disclosures.
 //! Block keys come from the Parts' own keys, and a Step group is keyed by its
 //! first call, so a live Session growing by one call updates the group in
 //! place instead of rebuilding the rows around it.
@@ -30,7 +30,6 @@ pub enum BlockKind {
     Notice(usize),
     /// Part indices of the folded Tool calls.
     Steps(Vec<usize>),
-    Edit(usize),
     SubAgent(usize),
 }
 
@@ -59,6 +58,20 @@ pub fn blocks(transcript: &Transcript) -> Vec<Block> {
             for index in steps.iter() {
                 part_revision(&turn.parts[*index], &mut hasher);
             }
+            if steps
+                .iter()
+                .all(|i| matches!(turn.parts[*i], Part::Thinking { .. }))
+            {
+                for i in steps.drain(..) {
+                    out.push(Block {
+                        key: format!("steps/{}", turn.parts[i].key()),
+                        turn: turn_index,
+                        kind: BlockKind::Thinking(i),
+                        revision: hasher.finish(),
+                    });
+                }
+                return;
+            }
             out.push(Block {
                 key: format!("steps/{}", turn.parts[steps[0]].key()),
                 turn: turn_index,
@@ -68,16 +81,14 @@ pub fn blocks(transcript: &Transcript) -> Vec<Block> {
         };
         for (index, part) in turn.parts.iter().enumerate() {
             let kind = match part {
-                Part::ToolCall(call) if folds(call) => {
-                    steps.push(index);
-                    continue;
-                }
                 Part::ToolCall(call) if call.kind == ToolKind::SubAgent => {
                     BlockKind::SubAgent(index)
                 }
-                Part::ToolCall(_) => BlockKind::Edit(index),
+                Part::ToolCall(_) | Part::Thinking { .. } => {
+                    steps.push(index);
+                    continue;
+                }
                 Part::Text { .. } | Part::Answer { .. } => BlockKind::Prose(index),
-                Part::Thinking { .. } => BlockKind::Thinking(index),
                 Part::Notice { .. } => BlockKind::Notice(index),
             };
             flush(&mut steps, &mut out);
@@ -93,11 +104,6 @@ pub fn blocks(transcript: &Transcript) -> Vec<Block> {
         flush(&mut steps, &mut out);
     }
     out
-}
-
-/// Edits are what people look for in an old Session, so they never fold.
-fn folds(call: &ToolCall) -> bool {
-    !matches!(call.kind, ToolKind::Edit | ToolKind::SubAgent)
 }
 
 fn part_revision(part: &Part, hasher: &mut DefaultHasher) {
@@ -124,7 +130,7 @@ fn part_revision(part: &Part, hasher: &mut DefaultHasher) {
     }
 }
 
-/// "Read 6 files · searched 3 times · ran 2 commands".
+/// "Edited 7 files, ran 8 commands".
 pub fn steps_summary(calls: &[&ToolCall]) -> String {
     let count = |kind: ToolKind| calls.iter().filter(|call| call.kind == kind).count();
     let plural = |n: usize, one: &str, many: &str| {
@@ -135,6 +141,24 @@ pub fn steps_summary(calls: &[&ToolCall]) -> String {
         }
     };
     let mut pieces = Vec::new();
+    let edits = count(ToolKind::Edit);
+    if edits > 0 {
+        let mut files = std::collections::HashSet::new();
+        let mut unknown = 0;
+        for call in calls.iter().filter(|c| c.kind == ToolKind::Edit) {
+            if call.edits.is_empty() {
+                if call.target.is_empty() {
+                    unknown += 1;
+                } else {
+                    files.insert(call.target.as_str());
+                }
+            } else {
+                files.extend(call.edits.iter().map(|e| e.path.as_str()));
+            }
+        }
+        let n = files.len() + unknown;
+        pieces.push(format!("edited {n} {}", plural(n, "file", "files")));
+    }
     let reads = count(ToolKind::Read);
     if reads > 0 {
         pieces.push(format!("read {reads} {}", plural(reads, "file", "files")));
@@ -153,22 +177,26 @@ pub fn steps_summary(calls: &[&ToolCall]) -> String {
             plural(commands, "command", "commands")
         ));
     }
-    let others = calls.len() - reads - searches - commands;
+    let others = calls.len() - edits - reads - searches - commands;
     if others > 0 {
         pieces.push(format!("used {others} {}", plural(others, "tool", "tools")));
     }
-    let mut summary = pieces.join(" · ");
+    let mut summary = pieces.join(", ");
     if let Some(first) = summary.get_mut(0..1) {
         first.make_ascii_uppercase();
     }
     summary
 }
 
-/// The status a Step group shows: running if any call runs, failed if any failed.
+/// Commands can legitimately return nonzero, for example when a search has no hits.
 pub fn steps_status(calls: &[&ToolCall]) -> ToolStatus {
     if calls.iter().any(|call| call.status == ToolStatus::Running) {
         ToolStatus::Running
-    } else if calls.iter().any(|call| call.status == ToolStatus::Failed) {
+    } else if calls.iter().any(|call| {
+        call.status == ToolStatus::Failed
+            && call.exit_code.is_none()
+            && call.kind != ToolKind::Command
+    }) {
         ToolStatus::Failed
     } else {
         ToolStatus::Succeeded
@@ -243,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    fn runs_of_calls_fold_and_edits_stand_alone() {
+    fn runs_of_calls_fold_with_edits() {
         let t = transcript(vec![
             text("t1"),
             call("c1", ToolKind::Read),
@@ -258,9 +286,7 @@ mod tests {
             vec![
                 BlockKind::User,
                 BlockKind::Prose(0),
-                BlockKind::Steps(vec![1, 2]),
-                BlockKind::Edit(3),
-                BlockKind::Steps(vec![4]),
+                BlockKind::Steps(vec![1, 2, 3, 4]),
                 BlockKind::Prose(5),
             ]
         );
@@ -276,6 +302,24 @@ mod tests {
         assert_eq!(before[1].key, after[1].key);
         assert_ne!(before[1].revision, after[1].revision);
         assert_eq!(before[0], after[0], "the user turn is untouched");
+    }
+
+    #[test]
+    fn summaries_count_unique_files_and_keep_command_exits_quiet() {
+        let mut parts = [
+            call("a", ToolKind::Edit),
+            call("b", ToolKind::Edit),
+            call("c", ToolKind::Command),
+            call("d", ToolKind::Command),
+        ];
+        let Part::ToolCall(cmd) = &mut parts[2] else {
+            unreachable!()
+        };
+        cmd.status = ToolStatus::Failed;
+        cmd.exit_code = Some(1);
+        let calls: Vec<_> = parts.iter().filter_map(Part::as_tool_call).collect();
+        assert_eq!(steps_summary(&calls), "Edited 1 file, ran 2 commands");
+        assert_eq!(steps_status(&[calls[2]]), ToolStatus::Succeeded);
     }
 
     #[test]
@@ -296,7 +340,7 @@ mod tests {
             .collect();
         assert_eq!(
             steps_summary(&calls),
-            "Read 2 files · searched 1 time · ran 1 command · used 1 tool"
+            "Read 2 files, searched 1 time, ran 1 command, used 1 tool"
         );
         let Part::ToolCall(edit) = call("e", ToolKind::Edit) else {
             unreachable!()

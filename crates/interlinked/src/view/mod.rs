@@ -80,7 +80,7 @@ fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
         let toolbar = Toolbar::new().title("Interlinked");
         #[cfg(target_os = "macos")]
         if !s.terminals.tabs.is_empty() {
-            return toolbar.trailing(terminal::toggle(k));
+            return toolbar.trailing(terminal::toggle(s, k));
         }
         return toolbar;
     };
@@ -126,6 +126,7 @@ fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
             .variant(IconButtonVariant::GhostMuted)
             .label("Remove star")
             .help(crate::shortcuts::with_hint(
+                s,
                 "Remove star",
                 crate::shortcuts::Command::Star,
             ))
@@ -148,6 +149,7 @@ fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
             .variant(IconButtonVariant::GhostMuted)
             .label(label)
             .help(crate::shortcuts::with_hint(
+                s,
                 label,
                 crate::shortcuts::Command::Snooze,
             ))
@@ -161,6 +163,7 @@ fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
         .variant(IconButtonVariant::GhostMuted)
         .label("Session actions")
         .help(crate::shortcuts::with_hint(
+            s,
             "Session actions",
             crate::shortcuts::Command::SessionMenu,
         ))
@@ -185,7 +188,7 @@ fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
         .child(badge)
         .child(split::toggle(s, k));
     #[cfg(target_os = "macos")]
-    let tools = tools.child(terminal::toggle(k));
+    let tools = tools.child(terminal::toggle(s, k));
     Toolbar::new()
         .leading(title)
         .trailing(tools.children(snooze).child(menu))

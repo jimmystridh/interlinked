@@ -219,9 +219,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 .child(action(k, "Enable retry", move |s| s.recover_delivery(&id))),
         );
     }
-    if let Some(request) = c.approvals.front() {
-        body = body.child(approval(key, request, c, k));
-    } else {
+    {
         if let Some(relation) = &c.record.relation {
             let parent = relation.parent.clone();
             body = body.child(
@@ -319,6 +317,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 .plain()
                 .width(None)
                 .auto_grow(2, 6)
+                .reveal_caret_on_focus(true)
                 .wrap_anywhere()
                 .on_edit_opt(move |s: &mut App| s.composers.get_mut(&edit).map(|c| &mut c.draft))
                 .on_change(move |s: &mut App, _| s.draft_changed(&change))
@@ -364,7 +363,11 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 })
                 .build(k)
                 .key(format!("input/{}", key.row_key()))
-                .help("@ files · $ skills · / commands · ⇧↩ for a new line"),
+                .help(crate::shortcuts::with_hint(
+                    s,
+                    "@ files · $ skills · / commands · ⇧↩ for a new line · Save until next reply",
+                    crate::shortcuts::Command::Buffer,
+                )),
         );
     }
     let target = key.clone();
@@ -397,7 +400,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 .key("stop-turn"),
         );
     }
-    if c.approvals.is_empty() {
+    {
         let target = key.clone();
         actions = actions.child(
             IconButton::new(&glyphs::SEND)
@@ -469,6 +472,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
             .role("button")
             .label("Choose model and harness")
             .help(crate::shortcuts::with_hint(
+                s,
                 "Choose model and harness",
                 crate::shortcuts::Command::Models,
             ))
@@ -480,7 +484,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
             .child(rune::icon(&icons::CHEVRON_DOWN, 12.).color(k.c.icon_muted));
     }
     let mut controls = row().w_full().center_y().gap(4.).flex_wrap();
-    if c.approvals.is_empty() && s.demo.is_none() {
+    if s.demo.is_none() {
         let id = key.clone();
         controls = controls.child(
             IconButton::new(&icons::PLUS)
@@ -496,7 +500,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         );
     }
     controls = controls.child(model.shrink());
-    if c.approvals.is_empty() {
+    {
         let mode = c.record.mode;
         let mode_icon = match mode {
             Mode::ReadOnly => &icons::EYE,
@@ -504,6 +508,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
             _ => &icons::SHIELD,
         };
         let permissions = crate::shortcuts::with_hint(
+            s,
             &format!("Permissions · {}", mode.label()),
             crate::shortcuts::Command::Permissions,
         );
@@ -535,7 +540,11 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 tool(
                     k,
                     &icons::BULLET_LIST,
-                    "Queue and saved drafts",
+                    &crate::shortcuts::with_hint(
+                        s,
+                        "Queue and saved drafts · Stash draft",
+                        crate::shortcuts::Command::Stash,
+                    ),
                     (count > 0).then(|| count.to_string()),
                     false,
                 )
@@ -567,6 +576,93 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         col()
             .w_full()
             .children(super::progress::view(s, open, c, k))
+            .children(c.approvals.front().map(|request| {
+                let toggle = key.clone();
+                let mut area = col()
+                    .key(format!("approval/{}", request.id))
+                    .w_full()
+                    .mb(6.)
+                    .padding(10.)
+                    .gap(6.)
+                    .radius(k.radius.lg)
+                    .fill(k.c.surface_raised_base)
+                    .border(1., k.c.border_weak);
+                let mut header = row().w_full().center_y().gap(8.);
+                header = header
+                    .child(
+                        text(request.title.clone())
+                            .truncate()
+                            .grow(1.)
+                            .min_w(0.)
+                            .font(k.ty.small_medium)
+                            .color(k.c.text_base),
+                    )
+                    .child(action(
+                        k,
+                        if c.folded_approval {
+                            "Review…"
+                        } else {
+                            "Collapse"
+                        },
+                        move |s| {
+                            if let Some(c) = s.composers.get_mut(&toggle) {
+                                c.folded_approval = !c.folded_approval;
+                                if c.folded_approval {
+                                    c.answer_input.focused = false;
+                                }
+                            }
+                        },
+                    ));
+                area = area.child(header);
+                if !c.folded_approval {
+                    area = area.child(
+                        col()
+                            .w_full()
+                            .max_h(280.)
+                            .scroll(ScrollSpec::default())
+                            .child(approval(key, request, c, k)),
+                    );
+                }
+                area
+            }))
+            .children(c.record.buffers.last().map(|buffer| {
+                let restore = key.clone();
+                row()
+                    .w_full()
+                    .px(7.)
+                    .center_y()
+                    .gap(8.)
+                    .key("saved-buffer")
+                    .child(
+                        text(format!(
+                            "Saved · {}",
+                            buffer
+                                .draft
+                                .text
+                                .lines()
+                                .next()
+                                .filter(|t| !t.is_empty())
+                                .unwrap_or("Attachments")
+                        ))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                    )
+                    .child(
+                        action(
+                            k,
+                            if c.record.buffers.len() == 1 {
+                                "Restore".into()
+                            } else {
+                                format!("Restore ({})", c.record.buffers.len())
+                            },
+                            move |s| s.restore_buffer_now(&restore),
+                        )
+                        .help("Restore now. Any current message moves to saved drafts."),
+                    )
+            }))
             .child(body.child(controls).key("composer")),
     )
     .pb(8.0)
@@ -610,29 +706,40 @@ fn approval(
             .build(k)
             .key(label.to_owned())
     };
-    let mut body = col()
-        .w_full()
-        .gap(8.0)
-        .key(format!("request/{id}"))
-        .child(
-            text(request.title.clone())
-                .truncate()
-                .font(k.ty.ui_medium)
-                .color(k.c.text_base),
-        )
-        .child(
+    let mut body = col().w_full().gap(8.0).key(format!("request/{id}"));
+    if matches!(request.prompt, Prompt::FileChange(_)) {
+        let target = key.clone();
+        let show = composer.visible_diff == Some(id);
+        body = body.child(action(
+            k,
+            if show { "Hide diff" } else { "Show diff" },
+            move |s| {
+                if let Some(c) = s
+                    .composers
+                    .get_mut(&target)
+                    .filter(|c| c.approvals.front().is_some_and(|p| p.id == id))
+                {
+                    c.visible_diff = (!show).then_some(id);
+                }
+            },
+        ));
+    }
+    let detail = composer.detail(request);
+    if !detail.is_empty() {
+        body = body.child(
             col()
                 .w_full()
                 .max_h(125.0)
                 .scroll(ScrollSpec::default())
                 .child(
-                    text(composer.detail(request))
+                    text(detail)
                         .font(k.ty.ui)
                         .color(k.c.text_muted)
                         .selectable(true)
                         .wrap_anywhere(),
                 ),
         );
+    }
     let mut buttons =
         row()
             .gap(6.0)

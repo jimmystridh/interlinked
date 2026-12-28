@@ -83,7 +83,7 @@ fn project_options(s: &App, query: &str) -> Vec<ProjectOption> {
     projects
 }
 
-fn open_project_menu(s: &mut App, _: &mut Tx) {
+pub(crate) fn open_project_menu(s: &mut App, _: &mut Tx) {
     s.blur_composer();
     let mut edit = rune::TextEdit::new("");
     edit.focused = true;
@@ -444,7 +444,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
     };
     let search = SidebarRow::new(search_label).icon(&icons::MAGNIFYING_GLASS);
     let search = if s.computers.hosts.is_empty() {
-        search.detail("⌘K")
+        search.detail(s.shortcuts.hint(crate::shortcuts::Command::Search))
     } else {
         search
     };
@@ -452,7 +452,12 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         .height(32.0)
         .on_select(|s: &mut App, _| s.open_palette())
         .build(k)
-        .key("sidebar-search");
+        .key("sidebar-search")
+        .help(crate::shortcuts::with_hint(
+            s,
+            "Search sessions",
+            crate::shortcuts::Command::Search,
+        ));
     let mode = mode_toggle(s.mode, k);
     let filter_label = s.filter.map(Harness::label).unwrap_or("All");
     let filter = menu_button(filter_label, "Filter by harness", k)
@@ -490,14 +495,24 @@ pub fn view(s: &App, k: &'static Kit) -> El {
             })
         })
         .build(k)
-        .key("sidebar-scope");
+        .key("sidebar-scope")
+        .help(crate::shortcuts::with_hint(
+            s,
+            "Show or hide archived sessions",
+            crate::shortcuts::Command::ToggleArchived,
+        ));
     let settings = SidebarRow::new("Settings")
         .icon(&icons::SETTINGS_GEAR)
-        .detail("⌘,")
+        .detail(s.shortcuts.hint(crate::shortcuts::Command::Settings))
         .height(32.0)
         .on_select(|s: &mut App, _| s.open_settings())
         .build(k)
-        .key("sidebar-settings");
+        .key("sidebar-settings")
+        .help(crate::shortcuts::with_hint(
+            s,
+            "Settings",
+            crate::shortcuts::Command::Settings,
+        ));
 
     let mut sidebar = Sidebar::new()
         .label(if archive {
@@ -519,7 +534,11 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                     IconButton::new(&icons::FOLDER)
                         .variant(IconButtonVariant::GhostMuted)
                         .label("Filter by project")
-                        .help("Filter by project")
+                        .help(crate::shortcuts::with_hint(
+                            s,
+                            "Filter by project",
+                            crate::shortcuts::Command::Projects,
+                        ))
                         .pressed(s.project_filter.is_some())
                         .on_press(open_project_menu)
                         .build(k)
@@ -542,6 +561,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                     IconButton::new(&glyphs::COMMAND)
                         .label("Commands")
                         .help(crate::shortcuts::with_hint(
+                            s,
                             "Commands",
                             crate::shortcuts::Command::Commands,
                         ))
@@ -553,6 +573,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                     IconButton::new(&icons::PLUS)
                         .label("New session")
                         .help(crate::shortcuts::with_hint(
+                            s,
                             "New session",
                             crate::shortcuts::Command::New,
                         ))
@@ -621,7 +642,12 @@ pub fn view(s: &App, k: &'static Kit) -> El {
     .height(32.)
     .on_select(|s: &mut App, _| s.panel = Some(crate::workspace::Panel::Activity))
     .build(k)
-    .key("sidebar-activity");
+    .key("sidebar-activity")
+    .help(crate::shortcuts::with_hint(
+        s,
+        "Activity",
+        crate::shortcuts::Command::Activity,
+    ));
     sidebar = sidebar.footer(scope_row).footer(activity).footer(settings);
     if s.snoozes.showing {
         sidebar = sidebar.header(
@@ -789,7 +815,16 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
                 row = row.subtitle(subtitle);
             }
             if s.running(key) {
-                row = row.status(RowStatus::Busy);
+                row = row.status(
+                    if s.composers
+                        .get(key)
+                        .is_some_and(|c| !c.approvals.is_empty())
+                    {
+                        RowStatus::Attention
+                    } else {
+                        RowStatus::Busy
+                    },
+                );
             } else if let Some((_, owner)) = owner {
                 use agent_history_lib::Activity;
                 row = row.status(match owner.activity {
@@ -801,13 +836,39 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
                 });
             }
             let hover_key = key.clone();
-            row.build(k)
-                .on_secondary_press(move |s: &mut App, press, tx: &mut Tx| {
-                    crate::actions::open_session_menu(s, &menu_key, press.into(), tx);
-                })
-                .on_hover_change(move |s: &mut App, inside, _: &mut Tx| {
-                    s.hover_row(&hover_key, inside)
-                })
+            let active = s.running(key)
+                || owner.is_some_and(|(_, o)| {
+                    matches!(
+                        o.activity,
+                        agent_history_lib::Activity::Working
+                            | agent_history_lib::Activity::Waiting
+                            | agent_history_lib::Activity::Interlinked
+                    )
+                });
+            let heat = if active {
+                1.
+            } else if s.scope == SessionScope::Live {
+                s.catalog.heat(key, s.now_ms()) * 0.68
+            } else {
+                0.
+            };
+            let mut item = row.build(k);
+            if heat > 0. {
+                let warm = rune::oklch_mapped(if k.dark { 0.76 } else { 0.64 }, 0.16, 57.);
+                item = item
+                    .fill(warm.alpha(
+                        heat * if s.selected.as_ref() == Some(key) {
+                            0.25
+                        } else {
+                            0.145
+                        },
+                    ))
+                    .border_sides([0., 0., 0., 2.], warm.alpha(heat * 0.92));
+            }
+            item.on_secondary_press(move |s: &mut App, press, tx: &mut Tx| {
+                crate::actions::open_session_menu(s, &menu_key, press.into(), tx);
+            })
+            .on_hover_change(move |s: &mut App, inside, _: &mut Tx| s.hover_row(&hover_key, inside))
         }
         None => rune::el(),
     }
@@ -879,6 +940,7 @@ fn row_actions(s: &App, key: &SessionKey, entry: &Entry, k: &'static Kit) -> El 
     .variant(IconButtonVariant::GhostMuted)
     .label(if starred { "Remove star" } else { "Star" })
     .help(crate::shortcuts::with_hint(
+        s,
         if starred { "Remove star" } else { "Star" },
         crate::shortcuts::Command::Star,
     ))
@@ -943,7 +1005,7 @@ fn archive_button(s: &App, key: &SessionKey, k: &'static Kit) -> Option<El> {
     let blocker = s.blocker(key);
     let help = match (blocker, operation) {
         (Some(blocker), _) => blocker.reason(&label.to_lowercase()),
-        (None, _) => crate::shortcuts::with_hint(label, crate::shortcuts::Command::Archive),
+        (None, _) => crate::shortcuts::with_hint(s, label, crate::shortcuts::Command::Archive),
     };
     let action_key = key.clone();
     let built = k.disabled_dim_alpha(

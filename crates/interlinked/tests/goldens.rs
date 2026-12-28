@@ -156,6 +156,7 @@ mod scenes_match_their_goldens {
     scene!(usage, "usage");
     scene!(handoff, "handoff");
     scene!(approval, "approval");
+    scene!(saved_prompt, "saved-prompt");
     scene!(question, "question");
     scene!(project_filter, "project-filter");
     scene!(snoozed, "snoozed");

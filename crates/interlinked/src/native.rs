@@ -274,6 +274,90 @@ impl App {
         }
     }
 
+    fn notification_profile(&self) -> u64 {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(self.settings.file().as_os_str().as_encoded_bytes());
+        u64::from_be_bytes(digest[..8].try_into().unwrap())
+    }
+
+    pub fn open_notification(&mut self, row: String) {
+        if self.source_pinned() {
+            self.toast(
+                "Finish in Source control before switching sessions",
+                None,
+                false,
+            );
+            return;
+        }
+        self.set_scope(agent_history_lib::SessionScope::Live);
+        self.pending_select = None;
+        self.pending_notification = Some((row, self.clock + 60.));
+        self.resolve_notification();
+        if self.pending_notification.is_some() {
+            self.workers.refresh_catalog(self.scope);
+        }
+    }
+
+    pub fn resolve_notification(&mut self) {
+        let Some((row, until)) = &self.pending_notification else {
+            return;
+        };
+        if *until < self.clock {
+            self.pending_notification = None;
+            self.toast("Session unavailable", None, true);
+            return;
+        }
+        let key = self
+            .catalog
+            .entries()
+            .map(|e| e.key())
+            .find(|k| k.row_key() == *row);
+        let Some(key) = key else {
+            return;
+        };
+        self.pending_notification = None;
+        let key = self.row_for(&key).clone();
+        self.panel = None;
+        self.commands = None;
+        self.dialog = None;
+        self.palette = None;
+        self.label_picker = None;
+        self.project_picker = None;
+        self.models.picker = None;
+        self.snoozes.showing = self.snoozes.until(&key).is_some();
+        if let Some(entry) = self.catalog.get(&key) {
+            if !self.matches_location(entry) {
+                self.computers.filter = None;
+                self.project_filter = None;
+            }
+            if !self.label_filter.keeps(&self.labels, entry) {
+                self.label_filter.names.clear();
+            }
+            if self.filter.is_some_and(|h| h != self.pairs.active(&key)) {
+                self.filter = None;
+            }
+            if !self.collapsed.is_empty() {
+                let rows = self.catalog.items(
+                    self.mode,
+                    &|e| e.key() == key,
+                    &Default::default(),
+                    self.now_ms(),
+                    Some(&self.stars),
+                    &self.work.records,
+                );
+                if let Some(crate::catalog::SidebarItem::Group { key, .. }) = rows.first() {
+                    self.collapsed.remove(key);
+                }
+            }
+        }
+        self.rebuild_items();
+        self.select(key.clone());
+        if let Some(c) = self.composers.get_mut(&key) {
+            c.folded_approval = false;
+        }
+        self.reveal_row = Some(key.row_key());
+    }
+
     pub fn notify_session(&self, key: &SessionKey, title: &str) {
         if self.service.alerts && self.demo.is_none() {
             let body = self
@@ -281,7 +365,7 @@ impl App {
                 .get(key)
                 .map(|e| e.title.as_str())
                 .unwrap_or("Open Interlinked");
-            mac::notify(self.service.profile, &key.row_key(), title, body);
+            mac::notify(self.notification_profile(), &key.row_key(), title, body);
         }
     }
 
@@ -453,30 +537,16 @@ impl App {
             self.browser_native(token, &kind, &value);
             return;
         }
+        if kind == "open" && (token == self.notification_profile() || token == self.service.profile)
+        {
+            if self.demo.is_none() {
+                mac::show();
+            }
+            self.open_notification(value);
+            return;
+        }
         if token == self.service.profile {
             match kind.as_str() {
-                "open" => {
-                    mac::show();
-                    if self.source_pinned() {
-                        self.toast(
-                            "Finish in Source control before switching sessions",
-                            None,
-                            false,
-                        );
-                        return;
-                    }
-                    let key = self
-                        .catalog
-                        .entries()
-                        .map(|e| e.key())
-                        .find(|k| k.row_key() == value);
-                    if let Some(key) = key {
-                        self.panel = None;
-                        self.select(key);
-                    } else {
-                        self.panel = Some(Panel::Activity);
-                    }
-                }
                 "jiraSaved" => self.jira_token_saved(None),
                 "jiraError" => self.jira_token_saved(Some(value)),
                 "authorized" | "denied" => {
@@ -577,6 +647,28 @@ mod tests {
             kind: kind.into(),
             value: "Run the tests".into(),
         }
+    }
+
+    #[test]
+    fn notification_reveals_its_session_across_filters_and_collapsed_groups() {
+        let mut s = crate::demo_app(false);
+        crate::scenes::open(&mut s, "Retry billing client");
+        let target = s.selected.clone().unwrap();
+        crate::scenes::open(&mut s, "Fix flaky webhook");
+        s.filter = Some(agent_history_lib::Harness::Codex);
+        s.mode = crate::catalog::SidebarMode::ByProject;
+        s.collapsed
+            .insert(s.catalog.get(&target).unwrap().project_key().into_owned());
+        s.rebuild_items();
+        assert!(!s.items().iter().any(|i| i.is_session(&target)));
+        s.native_event(Event {
+            kind: "open".into(),
+            token: s.notification_profile(),
+            value: target.row_key(),
+        });
+        assert_eq!(s.selected.as_ref(), Some(&target));
+        assert!(s.items().iter().any(|i| i.is_session(&target)));
+        assert_eq!(s.reveal_row, Some(target.row_key()));
     }
 
     #[test]

@@ -30,6 +30,9 @@ pub struct Composer {
     pub status: String,
     pub steps: VecDeque<(i64, String)>,
     pub show_steps: bool,
+    pub resume_focus: bool,
+    pub folded_approval: bool,
+    pub visible_diff: Option<u64>,
     pub approvals: VecDeque<Approval>,
     pub(crate) changes: HashMap<String, String>,
     pub answer_input: TextEdit,
@@ -92,6 +95,9 @@ impl Composer {
         let runner::Prompt::FileChange(id) = &approval.prompt else {
             return approval.detail.clone();
         };
+        if self.visible_diff != Some(approval.id) {
+            return approval.detail.clone();
+        }
         let changes = self
             .changes
             .get(id)
@@ -106,6 +112,30 @@ impl Composer {
 
     pub fn running(&self) -> bool {
         self.cancel.is_some()
+    }
+
+    pub fn restore_buffer(&mut self, manual: bool) -> bool {
+        if self.record.buffers.is_empty()
+            || (!manual
+                && (!self.record.draft.empty()
+                    || !self.draft.text.is_empty()
+                    || !self.record.buffers.last().unwrap().waiting))
+        {
+            return false;
+        }
+        let buffer = self.record.buffers.pop().unwrap();
+        if !self.record.draft.empty() {
+            self.record
+                .stashes
+                .push(std::mem::take(&mut self.record.draft));
+        }
+        self.record.draft = buffer.draft;
+        let focus = manual || self.draft.focused;
+        self.reset_edit();
+        self.draft.set_selection(buffer.anchor, buffer.focus);
+        self.draft.focused = focus;
+        self.resume_focus = !focus;
+        true
     }
 
     pub fn reset_edit(&mut self) {
@@ -451,6 +481,11 @@ impl App {
                 goal.finish("", true);
             }
         }
+        if !compact && !c.goal_turn && draft.phone.is_none() {
+            if let Some(buffer) = c.record.buffers.last_mut() {
+                buffer.waiting = true;
+            }
+        }
         c.record.job_goal = c.goal_turn;
         c.record.work_time = Some(WorkTime {
             started_ms,
@@ -570,6 +605,7 @@ impl App {
             };
             emit(Update::Finished(result));
         });
+        self.mark_active(key);
     }
 
     pub fn rejoin_turns(&mut self) {
@@ -804,6 +840,9 @@ impl App {
                             "Review the queued instruction. Steering failed. {e}"
                         ));
                     } else {
+                        if let Some(buffer) = composer.record.buffers.last_mut() {
+                            buffer.waiting = true;
+                        }
                         composer.status = "Instruction sent".into();
                     }
                 }
@@ -861,19 +900,18 @@ impl App {
                     return false;
                 }
                 let notice = approval.prompt.notice();
+                if composer.approvals.is_empty() {
+                    composer.visible_diff = None;
+                    composer.folded_approval =
+                        composer.draft.focused && !composer.draft.text.is_empty();
+                }
                 composer.approvals.push_back(approval);
                 self.notify_session(&key, notice);
-                self.set_snooze(&key, None);
                 if self.selected.as_ref() != Some(&key) {
-                    self.toast(
-                        notice,
-                        self.catalog
-                            .live()
-                            .get(&key)
-                            .map(|entry| entry.title.clone()),
-                        false,
-                    );
+                    let title = self.catalog.any(&key).map(|e| e.title.clone());
+                    self.session_toast(&key, notice, title, false);
                 }
+                self.set_snooze(&key, None);
             }
             Update::Finished(result) => {
                 if let Some(time) = &mut composer.record.work_time {
@@ -961,15 +999,17 @@ impl App {
                     composer.record.queue.is_empty().then_some("Turn complete")
                 };
                 if result.is_ok() && !stopped {
+                    composer.restore_buffer(false);
                     self.accept_session(&key);
                 } else if let Some(error) = result.err().filter(|_| !stopped) {
                     composer.error = Some(error.clone());
                     self.set_snooze(&key, None);
-                    self.toast("Couldn't continue session", Some(error), true);
+                    self.session_toast(&key, "Couldn't continue session", Some(error), true);
                 }
                 if let Some(title) = alert {
                     self.notify_session(&key, title);
                 }
+                self.mark_active(&key);
                 self.live.finished(self.pairs.active_key(&key));
                 self.save_draft(&key);
                 self.check_blocker(&key);
@@ -1081,6 +1121,158 @@ mod tests {
             .insert(key.clone(), Some(Blocker::OpenIn("Claude Code")));
         assert_eq!(s.resume_blocker(&key, Harness::Codex), None);
         assert!(s.blocker(&key).is_some());
+    }
+
+    #[test]
+    fn clicking_an_approval_toast_opens_the_request_and_preserves_the_other_draft() {
+        let mut rt =
+            rune::App::new(spec(session)).headless_runtime((1120., 800.), rune::Env::new(true, 1.));
+        let target = rt.state.selected.clone().unwrap();
+        let (answer, _rx) = tokio::sync::oneshot::channel();
+        rt.update(|s, _| {
+            let c = s.composers.get_mut(&target).unwrap();
+            c.generation = 1;
+            c.cancel = Some(tokio::sync::watch::channel(false).0);
+            c.folded_approval = true;
+            scenes::open(s, "Fix flaky webhook");
+            s.insert_text(&s.selected.clone().unwrap(), "do this later");
+            s.turn_update(
+                target.clone(),
+                1,
+                Update::Approval(Approval {
+                    id: 41,
+                    prompt: runner::Prompt::Once,
+                    title: "Run?".into(),
+                    detail: "test".into(),
+                    answer,
+                }),
+            );
+        });
+        let other = rt.state.selected.clone().unwrap();
+        assert_ne!(other, target);
+        for _ in 0..10 {
+            rt.frame(1. / 60.);
+        }
+        let notices: Vec<_> = rt
+            .state
+            .toasts
+            .iter()
+            .filter(|t| t.session.as_ref() == Some(&target))
+            .collect();
+        assert_eq!(notices.len(), 1);
+        let tag = format!("toast/{}", notices[0].id);
+        let [x, y, w, h] = rt
+            .elements()
+            .iter()
+            .find(|e| e.key.as_ref() == Some(&tag))
+            .unwrap()
+            .target;
+        rt.pointer_move(x + w / 2., y + h / 2.);
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.pointer_up(x + w / 2., y + h / 2.);
+        for _ in 0..5 {
+            rt.frame(1. / 60.);
+        }
+        assert_eq!(rt.state.selected.as_ref(), Some(&target));
+        assert!(rt.presented("request/41").is_some());
+        assert_eq!(rt.state.composers[&other].draft.text, "do this later");
+    }
+
+    #[test]
+    fn rename_chord_works_while_typing_but_plain_n_is_text() {
+        let mut rt =
+            rune::App::new(spec(session)).headless_runtime((1024., 740.), rune::Env::new(true, 1.));
+        let key = rt.state.selected.clone().unwrap();
+        rt.frame(0.);
+        for key in [Key::Enter, Key::Text("n".into())] {
+            rt.key(KeyEvent {
+                key,
+                mods: Mods::default(),
+            });
+            rt.frame(1. / 60.);
+        }
+        assert_eq!(rt.state.composers[&key].draft.text, "n");
+        rt.key(KeyEvent {
+            key: Key::Command('r'),
+            mods: Mods {
+                cmd: true,
+                alt: true,
+                ..Default::default()
+            },
+        });
+        rt.frame(1. / 60.);
+        assert!(matches!(
+            rt.state.dialog,
+            Some(crate::state::Dialog::Rename { .. })
+        ));
+    }
+
+    #[test]
+    fn control_s_parks_the_draft_until_an_intervening_turn_completes() {
+        let mut rt =
+            rune::App::new(spec(session)).headless_runtime((1024., 740.), rune::Env::new(true, 1.));
+        let key = rt.state.selected.clone().unwrap();
+        rt.frame(0.);
+        let press = |rt: &mut rune::Runtime<App>, key, ctrl| {
+            rt.key(KeyEvent {
+                key,
+                mods: Mods {
+                    ctrl,
+                    ..Default::default()
+                },
+            });
+            rt.frame(1. / 60.);
+        };
+        press(&mut rt, Key::Enter, false);
+        press(&mut rt, Key::Text("save this".into()), false);
+        rt.update(|s, _| s.composers.get_mut(&key).unwrap().draft.set_selection(2, 4));
+        press(&mut rt, Key::Text("s".into()), true);
+        assert!(rt.state.composers[&key].draft.text.is_empty());
+        assert!(rt.presented("saved-buffer").is_some());
+        press(&mut rt, Key::Text("first".into()), false);
+        press(&mut rt, Key::Enter, false);
+        assert_eq!(
+            rt.state.composers[&key].preview.as_ref().unwrap().prompt,
+            "first"
+        );
+        rt.update(|s, _| {
+            s.turn_update(key.clone(), 1, Update::Finished(Ok(())));
+        });
+        let c = &rt.state.composers[&key];
+        assert_eq!(c.draft.text, "save this");
+        assert_eq!((c.draft.anchor, c.draft.focus), (2, 4));
+        assert!(c.record.buffers.is_empty());
+    }
+
+    #[test]
+    fn approval_keeps_typing_and_returned_buffer_never_overwrites_a_new_draft() {
+        let mut s = session();
+        let key = s.selected.clone().unwrap();
+        s.composers.get_mut(&key).unwrap().draft = TextEdit::new("held");
+        s.buffer_draft(&key);
+        s.composers.get_mut(&key).unwrap().draft = TextEdit::new("run");
+        s.send_prompt(&key);
+        let c = s.composers.get_mut(&key).unwrap();
+        c.draft = TextEdit::new("still typing");
+        c.draft.focused = true;
+        let (answer, _rx) = tokio::sync::oneshot::channel();
+        s.turn_update(
+            key.clone(),
+            1,
+            Update::Approval(Approval {
+                id: 41,
+                prompt: runner::Prompt::Once,
+                title: "Run?".into(),
+                detail: "test".into(),
+                answer,
+            }),
+        );
+        let c = &s.composers[&key];
+        assert!(c.folded_approval && c.draft.focused);
+        s.turn_update(key.clone(), 1, Update::Finished(Ok(())));
+        let c = &s.composers[&key];
+        assert_eq!(c.draft.text, "still typing");
+        assert_eq!(c.record.buffers[0].draft.text, "held");
     }
 
     #[test]

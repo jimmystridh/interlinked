@@ -62,7 +62,7 @@ then open the picker again and choose **Manage**. This saves the model,
 agent, effort and service tier together. **Reset** returns to the last used
 model. **Manage** also lets you reorder, rename, hide and restore models.
 
-Open **Settings → Accounts and usage** or press **⇧⌘P** to check each CLI,
+Open **Settings → Accounts and usage** or press **⌃⌘P** to check each CLI,
 its current account and any usage limits and reset times it reports.
 **Sign in** and **Update CLI** open your terminal. Finish there and click
 **Refresh**. A profile can select a different Codex home, Claude configuration
@@ -562,8 +562,7 @@ Review each proposed send on the Mac. See [client setup and tools](docs/usage-ap
 
 Use **Activity → Enable alerts** in the bundled Mac app to request permission
 for notifications about approvals, completed queues, failures, goal status
-and snooze reminders. Banners include the session title. Click to return to
-the app. Disable alerts in Activity.
+and snooze reminders. Banners include the session title. Click one to open its session and review any pending approval. **⌥⌘A** jumps to the next session waiting for input. Disable alerts in Activity.
 
 Open **Activity → Voice** or type **/voice**. Choose **Dictate** to request
 microphone and speech recognition access. Speech recognition uses the
@@ -607,6 +606,7 @@ and choose **Load MCP app** to request a visual from a managed server.
 | --- | --- |
 | Queue a follow-up | Press **Return** during a turn. Queued messages run in order after success using the model and permissions selected when they run. Open **Queue** to pause, resume, edit or remove messages. Restarting, stopping or encountering an error pauses delivery. |
 | Steer a turn | **Steer** or **⌘Return** sends text to the running CLI. Codex targets the active turn ID. Claude receives another message on the live stream and controls when to process it. Queue attachments for a later turn. |
+| Set a prompt aside | **⌃S** saves the text, attachments and cursor position above the composer. Send another message and the saved prompt returns after a successful reply. If you have started typing again, it stays saved. Click **Restore** to bring it back sooner. |
 | Save a draft | **⌘S** stashes the draft, including attachments. Restore it from **Queue**. Restoring over another draft stashes that draft first. |
 | Attach files | Use the composer **+**, paste files or an image, or type **@** to search the project. Files and folders are referenced by local path. Codex also receives supported images as image inputs. Claude reads them via its tools. Access depends on provider permissions. |
 | Mention context | **@** also suggests the project, local session transcripts and models. **$** finds skills in project and account skill folders. Codex receives native skill inputs. Claude receives the skill name and file path. |
@@ -614,7 +614,9 @@ and choose **Load MCP app** to request a visual from a managed server.
 | Manage context | Open **Context** for the selected agent's last reported usage or an estimate based on visible text. **Compact context** or `/compact` asks the selected CLI to summarize the session, which can consume usage. |
 
 Above the composer, the current action and elapsed time follow the selected
-session. Click the row to review recent steps. When the turn ends, the row
+session. Click the row to review commands and any reasoning summaries
+the agent shares. Approvals appear above your draft. If you’re typing,
+click **Review…** to expand the request. When the turn ends, the row
 shows how long it ran and whether it finished, stopped or failed.
 
 The model button and footer show the model and reasoning effort when known.
@@ -624,7 +626,7 @@ the current token count and, when available, the percentage of the context
 window in use. A `~` marks an estimate from visible text. Click the chart
 for **Context**, the list for **Queue** or the branching arrows for **Related**.
 
-The shield or **⇧⌘A** opens permissions. Changes apply on the next turn.
+The shield or **⌃⌘A** opens permissions. Changes apply on the next turn.
 Choose **Change default…** here or **Default permissions** in Settings
 to set the initial mode for new sessions started from this Mac in the current
 profile, including sessions on connected computers. Existing sessions keep
@@ -697,7 +699,7 @@ Copy ID and Reveal use the active agent. **Move to directory…** and
 
 ## Organize work
 
-Press **⌘P** to search commands. Use **↑** and **↓** to select a result
+Press **⇧⌘P** or **⌘P** to search commands. Use **↑** and **↓** to select a result
 and **Return** to run it. **⌘K** searches sessions and transcripts.
 
 Right-click a session and choose **Open in tab**, or press **⌘T** to
@@ -706,19 +708,31 @@ choose a session. Drag tabs to reorder them. **Control-Tab** and
 tab directly. **⇧⌘W** closes a tab. Closing a tab preserves drafts and
 running turns. Switching between live and archived sessions resets the tabs.
 
+Open **Settings → Edit shortcuts…** or press **⌘/**. Click an action and
+press a new shortcut. Delete clears the binding and **Reset** restores the
+defaults. Hover over a button to see its shortcut. Single letters work
+outside text fields, so **⌥⌘R** renames while you’re writing and **n**
+renames while browsing.
+
+Active sessions move up in updated order. Sessions active within the last
+minute keep their relative positions and the warm tint fades over three
+minutes. In the transcript, click a summary such as **Edited 7 files, ran
+8 commands** to see the individual steps. Click an edit to open its diff.
+Nonzero exit codes remain visible inside the group.
+
 In **Settings → Sidebar**, turn on compact rows or hide the Labels section.
 Right-click a prompt or reply for **Copy message** or **Quote in reply**.
 Quoting inserts text into the draft without sending.
 
 | Control | Result |
 | --- | --- |
-| Clock or **Z** | Snooze for 15 minutes, 1 hour, 3 hours, tomorrow at 09:00 or a week from today at 09:00 local time |
+| Clock or **z** | Snooze for 15 minutes, 1 hour, 3 hours, tomorrow at 09:00 or a week from today at 09:00 local time |
 | **Snoozed** | See wake times and wake a session early |
-| **A** or **⌘⌫** | Archive a session or restore it in Archived |
+| **⇧⌘A**, **a** or **⌘⌫** | Archive a session or restore it in Archived |
 | **⇧A** | Switch between the session list and Archived |
-| **U** or **⌘Z** | Undo the last archive or restore while its notification is visible |
-| **S** / **L** | Star a session or edit its labels |
-| **?** | View shortcuts |
+| **u** or **⌘Z** | Undo the last archive or restore while its notification is visible |
+| **s** / **l** | Star a session or edit its labels |
+| **⌘/** or **?** | View or change shortcuts |
 
 A snooze hides a session until the deadline, including across restarts.
 It does not pause work. A new approval or failed turn brings the session

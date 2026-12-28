@@ -20,12 +20,10 @@ use crate::semantic::SemanticView;
 use crate::workers::{ActionOutcome, Message, SearchRequest, Workers};
 
 /// The sidebar re-sorts only after this long without pointer or keys on it.
-pub const SIDEBAR_IDLE_SECONDS: f64 = 2.0;
+pub const SIDEBAR_IDLE_SECONDS: f64 = 0.6;
 const TOAST_SECONDS: f64 = 4.0;
 /// Failures, and toasts with an Undo button, stay up longer.
 const LONG_TOAST_SECONDS: f64 = 10.0;
-/// Diffs up to this many changed lines start expanded.
-const OPEN_DIFF_LINES: usize = 40;
 pub(crate) const SETTINGS_SECTION: &str = "desktop";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,17 +118,7 @@ impl OpenSession {
     }
 
     pub fn is_expanded(&self, block: &Block) -> bool {
-        let default = match (&block.kind, &self.transcript) {
-            (BlockKind::Edit(index), Some(transcript)) => transcript.turns[block.turn].parts
-                [*index]
-                .as_tool_call()
-                .is_some_and(|call| {
-                    let (added, removed) = call.diff_stats();
-                    !call.deferred && added + removed <= OPEN_DIFF_LINES
-                }),
-            _ => false,
-        };
-        default != self.toggled.contains(&block.key)
+        self.toggled.contains(&block.key)
     }
 
     pub fn part(&self, block: &Block, index: usize) -> Option<&Part> {
@@ -200,6 +188,7 @@ pub struct Toast {
     pub failed: bool,
     pub until: f64,
     pub undo: Option<Undo>,
+    pub session: Option<SessionKey>,
 }
 
 /// What a toast's Undo button does: the reverse of the archive or restore
@@ -226,6 +215,7 @@ pub struct App {
     pub work: crate::workspace::Workspace,
     pub panel: Option<crate::workspace::Panel>,
     pub models: crate::models::Models,
+    pub shortcuts: crate::shortcuts::Shortcuts,
     pub default_mode: crate::workspace::Mode,
     pub pairs: crate::handoff::Pairs,
     pub composers: HashMap<SessionKey, crate::conversation::Composer>,
@@ -303,6 +293,8 @@ pub struct App {
     pub semantic_announce: bool,
     /// Session to select once a refreshed list contains it.
     pub(crate) pending_select: Option<SessionKey>,
+    pub(crate) pending_notification: Option<(String, f64)>,
+    pub(crate) reveal_row: Option<String>,
 }
 
 impl App {
@@ -411,6 +403,7 @@ impl App {
             dashboard: crate::dashboard::Dashboard::load(&settings),
             pairs: crate::handoff::Pairs::load(&settings),
             models: crate::models::Models::load(&settings, demo.is_some()),
+            shortcuts: crate::shortcuts::Shortcuts::load(&settings),
             default_mode: section
                 .get("default_permissions")
                 .cloned()
@@ -483,6 +476,8 @@ impl App {
             semantic_confirm_remove: false,
             semantic_announce: false,
             pending_select: None,
+            pending_notification: None,
+            reveal_row: None,
         }
     }
 
@@ -760,6 +755,7 @@ impl App {
                 let first_load = !self.catalog.is_loaded();
                 let selected_at = self.selected_position();
                 self.pairs.sync_activity(&mut entries);
+                self.catalog.refresh_time(self.now_ms());
                 let changed = self.catalog.merge(entries);
                 self.rejoin_turns();
                 self.link_recorded_sessions();
@@ -778,6 +774,7 @@ impl App {
                 {
                     self.select_in_place_of_gone(selected_at);
                 }
+                self.resolve_notification();
                 if let Some(key) = self.pending_select.take() {
                     if self.catalog.get(&key).is_some() {
                         if self.scope == SessionScope::Live && !self.snoozes.visible(&key) {
@@ -956,12 +953,25 @@ impl App {
         }
     }
 
+    fn resume_composer(&mut self) {
+        if let Some(c) = self
+            .selected
+            .as_ref()
+            .and_then(|k| self.composers.get_mut(k))
+        {
+            if std::mem::take(&mut c.resume_focus) {
+                c.draft.focused = true;
+            }
+        }
+    }
+
     pub(crate) fn blur_composer(&mut self) {
         if let Some(c) = self
             .selected
             .as_ref()
             .and_then(|k| self.composers.get_mut(k))
         {
+            c.resume_focus |= c.draft.focused;
             c.draft.focused = false;
         }
     }
@@ -974,6 +984,7 @@ impl App {
         self.workers.swap_tails();
         std::mem::swap(&mut self.open, &mut self.split.other);
         self.selected = self.open.as_ref().map(|o| o.key.clone());
+        self.resume_composer();
         if !self.tabs.is_empty() {
             self.keep_tab();
         }
@@ -1250,10 +1261,42 @@ impl App {
         self.sidebar_busy_until = clock + SIDEBAR_IDLE_SECONDS;
     }
 
+    pub(crate) fn mark_active(&mut self, key: &SessionKey) {
+        let now = self.now_ms();
+        let key = self.row_for(key).clone();
+        self.catalog.live_mut().touch(&key, now);
+        if self.scope == SessionScope::Live
+            && !self.sidebar_is_busy()
+            && self.catalog.needs_resort()
+        {
+            self.catalog.resort();
+            self.rebuild_items();
+        }
+    }
+
     /// Re-sorts the sidebar if it has been idle long enough. Returns whether rows moved.
     pub fn tick(&mut self, clock: f64) -> bool {
         self.clock = clock;
         let mut changed = self.wake_due() | self.poll_pulls();
+        let now = self.now_ms();
+        if self.scope == SessionScope::Live && self.catalog.refresh_time(now) {
+            for (key, c) in &self.composers {
+                if c.running() {
+                    self.catalog.touch(key, now);
+                }
+            }
+            for (key, owner) in &self.live.owners {
+                if matches!(
+                    owner.activity,
+                    agent_history_lib::Activity::Working
+                        | agent_history_lib::Activity::Waiting
+                        | agent_history_lib::Activity::Interlinked
+                ) {
+                    self.catalog.touch(self.pairs.root(key), now);
+                }
+            }
+            changed |= self.items.iter().any(|item| matches!(item,SidebarItem::Session(key) if self.catalog.heat(key, now-2500)>0.));
+        }
         if !self.sidebar_is_busy() && self.catalog.needs_resort() {
             self.catalog.resort();
             self.rebuild_items();
@@ -1385,6 +1428,7 @@ impl App {
         #[cfg(target_os = "macos")]
         self.terminals.follow(&key);
         self.selected = Some(key);
+        self.resume_composer();
         if !self.tabs.is_empty() {
             self.keep_tab();
         }
@@ -1738,6 +1782,19 @@ impl App {
 
     // ----- toasts -----
 
+    pub fn session_toast(
+        &mut self,
+        key: &SessionKey,
+        title: &str,
+        detail: Option<String>,
+        failed: bool,
+    ) {
+        self.toast(title, detail, failed);
+        if let Some(toast) = self.toasts.last_mut() {
+            toast.session = Some(key.clone());
+        }
+    }
+
     pub fn toast(&mut self, title: &str, detail: Option<String>, failed: bool) {
         self.next_toast += 1;
         self.toasts.push(Toast {
@@ -1752,6 +1809,7 @@ impl App {
                     TOAST_SECONDS
                 },
             undo: None,
+            session: None,
         });
     }
 
@@ -2046,7 +2104,6 @@ pub(crate) fn transcript_text(transcript: &Transcript, block: &Block) -> String 
         BlockKind::Prose(i)
         | BlockKind::Thinking(i)
         | BlockKind::Notice(i)
-        | BlockKind::Edit(i)
         | BlockKind::SubAgent(i) => turn.parts.get(*i).map(part_text).unwrap_or_default(),
     }
 }

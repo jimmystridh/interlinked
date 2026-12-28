@@ -149,13 +149,15 @@ impl App {
         if self.snoozes.next_wake().is_none_or(|ms| ms > now) {
             return false;
         }
-        if self.service.alerts {
-            for entry in self.catalog.live().entries() {
-                let key = entry.key();
-                if self.snoozes.until(&key).is_some_and(|ms| ms <= now) {
-                    self.notify_session(&key, "Snooze ended");
-                }
-            }
+        let waking: Vec<_> = self
+            .catalog
+            .live()
+            .entries()
+            .map(|e| e.key())
+            .filter(|key| self.snoozes.until(key).is_some_and(|ms| ms <= now))
+            .collect();
+        for key in &waking {
+            self.notify_session(key, "Snooze ended");
         }
         self.snoozes
             .deadlines
@@ -170,7 +172,13 @@ impl App {
             self.select_in_place_of_gone(None);
         }
         self.drain_queues();
-        self.toast("Snooze ended", Some("Back in Sessions".into()), false);
+        if waking.is_empty() {
+            self.toast("Snooze ended", Some("Back in Sessions".into()), false);
+        }
+        for key in &waking {
+            let title = self.catalog.any(key).map(|e| e.title.clone());
+            self.session_toast(key, "Snooze ended", title, false);
+        }
         true
     }
 }

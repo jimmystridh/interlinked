@@ -113,6 +113,9 @@ fn setup(s: &mut App, waker: rune::Waker) {
 
 fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let changed = s.drain();
+    if let Some(row) = s.reveal_row.take() {
+        tx.scroll_into_view(row);
+    }
     let active = s.open.as_ref().is_some_and(|open| {
         s.running(&open.key) || view::progress::external_activity(s, open).is_some()
     });
@@ -139,11 +142,30 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if rune_kit::shell::is_sidebar_toggle(event) {
-        s.sidebar.toggle();
-        return true;
+    // Option can turn a shortcut letter into a layout-specific symbol.
+    let normalized;
+    let event = if (event.mods.cmd || event.mods.ctrl)
+        && matches!(event.key, Key::Text(_) | Key::Command(_))
+    {
+        if let Some(ch) = tx.key_base().filter(|ch| ch.is_ascii_graphic()) {
+            normalized = KeyEvent {
+                key: Key::Command(ch.to_ascii_lowercase()),
+                mods: event.mods,
+            };
+            &normalized
+        } else {
+            event
+        }
+    } else {
+        event
+    };
+    if matches!(s.dialog, Some(crate::state::Dialog::Shortcuts)) {
+        if let Some(cmd) = s.shortcuts.recording {
+            s.record_key(cmd, event);
+            return true;
+        }
     }
-    let command = shortcuts::command_for(event);
+    let command = s.shortcuts.command_for(event);
     if s.project_picker.is_some() {
         if event.key == Key::Escape {
             s.project_picker = None;
@@ -183,7 +205,16 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
     }
-    if let Some(command) = command.filter(|&command| shortcuts::works_anywhere(command)) {
+    if let Some(command) = command.filter(|&command| {
+        let modified = event.mods.cmd || event.mods.ctrl;
+        (modified
+            && command != shortcuts::Command::Undo
+            && event.key != Key::Backspace
+            && s.dialog.is_none()
+            && s.palette.is_none()
+            && s.label_picker.is_none())
+            || (shortcuts::works_anywhere(command) && !matches!(event.key, Key::Text(_)))
+    }) {
         return shortcuts::run(s, command, tx);
     }
     if tx.text_focused() || s.palette.is_some() || s.dialog.is_some() || s.label_picker.is_some() {
@@ -292,6 +323,7 @@ mod tests {
     fn retry_session() -> App {
         let mut app = demo_app(false);
         scenes::open(&mut app, "Retry billing client");
+        lengthen_transcript(&mut app);
         app
     }
 
@@ -306,6 +338,13 @@ mod tests {
             .as_ref()
             .map(|open| open.blocks.iter().map(|b| b.key.clone()).collect())
             .unwrap_or_default()
+    }
+
+    pub(super) fn lengthen_transcript(app: &mut App) {
+        for i in 0..18 {
+            append_reply(app, &format!("Additional paragraph {i} for scrolling"));
+        }
+        app.read_selected_now();
     }
 
     fn append_reply(app: &App, text: &str) {

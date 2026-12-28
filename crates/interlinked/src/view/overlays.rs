@@ -343,7 +343,7 @@ pub fn dialog(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
             "Move",
         ),
         Dialog::Settings(form) => settings_dialog(s, form, k, layer),
-        Dialog::Shortcuts => shortcuts_dialog(k, layer),
+        Dialog::Shortcuts => shortcuts_dialog(s, k, layer),
     }
 }
 
@@ -379,7 +379,7 @@ fn shortcut_row(description: &str, keys: Vec<El>, k: &'static Kit) -> El {
         .child(caps)
 }
 
-fn shortcuts_dialog(k: &'static Kit, layer: &mut Vec<El>) {
+fn shortcuts_dialog(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
     let heading = |title: &str| {
         text(title.to_string())
             .font(k.ty.small_medium)
@@ -390,23 +390,63 @@ fn shortcuts_dialog(k: &'static Kit, layer: &mut Vec<El>) {
     for (group, bindings) in crate::shortcuts::GROUPS {
         body = body.child(heading(group));
         for binding in *bindings {
-            let caps = binding
-                .keys
-                .iter()
-                .map(|keys| key_cap(&keys.glyph(), k))
-                .collect();
-            body = body.child(shortcut_row(binding.description, caps, k));
+            let cmd = binding.command;
+            let recording = s.shortcuts.recording == Some(cmd);
+            let caps = if recording {
+                vec![key_cap("Press keys…", k)]
+            } else {
+                let keys = s.shortcuts.keys(cmd);
+                if keys.is_empty() {
+                    vec![key_cap("Set…", k)]
+                } else {
+                    keys.iter().map(|keys| key_cap(&keys.glyph(), k)).collect()
+                }
+            };
+            let mut line = row().w_full().gap(8.).center_y().child(
+                shortcut_row(binding.description, caps, k)
+                    .grow(1.)
+                    .min_w(0.)
+                    .px(4.)
+                    .radius(4.)
+                    .hover_fill(k.c.surface_hover)
+                    .cursor(Cursor::Pointer)
+                    .key(format!("shortcut/{cmd:?}"))
+                    .help("Click to change this shortcut")
+                    .role("button")
+                    .label(binding.description)
+                    .on_press(move |s: &mut App| {
+                        s.shortcuts.recording = Some(cmd);
+                        s.shortcuts.error = None;
+                    }),
+            );
+            if s.shortcuts.custom(cmd) {
+                line = line.child(super::panels::action(k, "Reset", move |s| {
+                    s.change_binding(cmd, None)
+                }));
+            }
+            if recording {
+                line = line.child(super::panels::action(k, "Cancel", |s| {
+                    s.shortcuts.recording = None;
+                    s.shortcuts.error = None;
+                }));
+            }
+            body = body.child(line);
+            if recording {
+                if let Some(message) = &s.shortcuts.error {
+                    body = body.child(text(message.clone()).font(k.ty.small).color(k.c.warning.fg));
+                }
+            }
         }
     }
     for (keys, description) in crate::shortcuts::NAVIGATION {
         body = body.child(shortcut_row(description, vec![key_cap(keys, k)], k));
     }
     KitDialog::new("shortcuts", "Keyboard shortcuts")
-        .width(460.0)
+        .width(580.0)
         .fit()
         .open(true)
-        .description("Letter keys work when you're not typing in a field.")
-        .on_close(|s: &mut App| s.dialog = None)
+        .description("Click an action and press a shortcut. Delete clears it. Esc cancels. Single letters work outside text fields.")
+        .on_close(|s:&mut App|{s.shortcuts.recording=None;s.shortcuts.error=None;s.dialog=None;})
         .child(body)
         .build(k, layer);
 }
@@ -664,12 +704,12 @@ fn settings_dialog(
                 .center_y()
                 .justify_between()
                 .child(
-                    text("Press ? to see every shortcut.")
+                    text("Customize shortcuts and restore defaults.")
                         .font(k.ty.small)
                         .color(k.c.text_muted),
                 )
                 .child(
-                    Button::new("Show shortcuts")
+                    Button::new("Edit shortcuts…")
                         .variant(ButtonVariant::Ghost)
                         .on_press(|s: &mut App| {
                             s.commit_label_names();
@@ -943,12 +983,28 @@ pub fn toasts(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                 crate::actions::undo(s, Some(id))
             });
         }
-        let glyph = if toast.failed {
+        let glyph = if toast.failed
+            || toast.session.as_ref().is_some_and(|key| {
+                s.composers
+                    .get(key)
+                    .is_some_and(|c| !c.approvals.is_empty())
+            }) {
             &icons::WARNING
         } else {
             &icons::CIRCLE_CHECK
         };
-        built.icon(k, glyph).width(360.0).build(k)
+        let view = built.icon(k, glyph).width(360.0).build(k);
+        if let Some(key) = toast.session.clone() {
+            let id = toast.id;
+            view.cursor(rune::Cursor::Pointer)
+                .help("Open session")
+                .on_press(move |s: &mut App| {
+                    s.toasts.retain(|t| t.id != id);
+                    s.open_notification(key.row_key());
+                })
+        } else {
+            view
+        }
     });
     layer.push(
         col()
@@ -1035,7 +1091,7 @@ pub fn commands(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                 .hover_fill(k.c.surface_hover)
                 .on_press(move |s: &mut App, tx: &mut Tx| s.execute_command(command, tx))
                 .child(text(binding.description).font(k.ty.ui).color(k.c.text_base))
-                .children(binding.keys.first().map(|key| {
+                .children(s.shortcuts.keys(binding.command).first().map(|key| {
                     text(key.glyph())
                         .font(k.ty.small_medium)
                         .color(k.c.text_muted)

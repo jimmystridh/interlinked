@@ -139,10 +139,16 @@ impl SidebarItem {
     }
 }
 
+const ACTIVE_MS: i64 = 60_000;
+const FADE_MS: i64 = 180_000;
+
 #[derive(Default)]
 pub struct Catalog {
     // When the sidebar shows the archive, turns and phone commands still own live sessions.
     background: Option<Box<Catalog>>,
+    pending_sort: Option<bool>,
+    touched: HashMap<SessionKey, i64>,
+    now: Option<i64>,
     entries: HashMap<SessionKey, Entry>,
     /// Shown order, most recent first; changes only in `resort` or `replace`.
     order: Vec<SessionKey>,
@@ -288,26 +294,77 @@ impl Catalog {
         changed
     }
 
-    /// Whether `resort` would move any row.
-    pub fn needs_resort(&self) -> bool {
-        self.order.windows(2).any(|pair| {
-            let (a, b) = (&self.entries[&pair[0]], &self.entries[&pair[1]]);
-            a.time_ms(self.order_by) < b.time_ms(self.order_by)
-        })
+    pub fn touch(&mut self, key: &SessionKey, now: i64) {
+        self.now = Some(now);
+        self.pending_sort = None;
+        self.touched.insert(key.clone(), now);
+    }
+
+    pub fn refresh_time(&mut self, now: i64) -> bool {
+        if self
+            .now
+            .is_some_and(|last| now >= last && now - last < 2000)
+        {
+            return false;
+        }
+        self.now = Some(now);
+        self.pending_sort = None;
+        self.touched.retain(|key, _| self.entries.contains_key(key));
+        true
+    }
+
+    fn timestamp(&self, key: &SessionKey) -> i64 {
+        let t = self.entries[key].time_ms(self.order_by);
+        if self.order_by == RecentOrder::Updated {
+            t.max(self.touched.get(key).copied().unwrap_or(t))
+        } else {
+            t
+        }
+    }
+
+    pub fn heat(&self, key: &SessionKey, now: i64) -> f32 {
+        let Some(entry) = self.entries.get(key) else {
+            return 0.;
+        };
+        let stamp = entry
+            .activity_ms
+            .max(self.touched.get(key).copied().unwrap_or(0));
+        (1. - now.saturating_sub(stamp) as f32 / FADE_MS as f32).clamp(0., 1.)
+    }
+
+    fn rank_time(&self, key: &SessionKey) -> i64 {
+        let t = self.timestamp(key);
+        if self.order_by == RecentOrder::Updated
+            && self.now.is_some_and(|n| n.saturating_sub(t) < ACTIVE_MS)
+        {
+            i64::MAX
+        } else {
+            t
+        }
+    }
+
+    pub fn needs_resort(&mut self) -> bool {
+        if let Some(pending) = self.pending_sort {
+            return pending;
+        }
+        let pending = self
+            .order
+            .windows(2)
+            .any(|p| self.rank_time(&p[0]) < self.rank_time(&p[1]));
+        self.pending_sort = Some(pending);
+        pending
     }
 
     pub fn resort(&mut self) {
-        let (entries, order_by) = (&self.entries, self.order_by);
-        self.order.sort_by(|a, b| {
-            entries[b]
-                .time_ms(order_by)
-                .cmp(&entries[a].time_ms(order_by))
-                .then_with(|| a.order_key().cmp(&b.order_key()))
-        });
+        let mut order = std::mem::take(&mut self.order);
+        order.sort_by_cached_key(|k| std::cmp::Reverse(self.rank_time(k)));
+        self.order = order;
         self.rerank();
+        self.pending_sort = Some(false);
     }
 
     fn rerank(&mut self) {
+        self.pending_sort = None;
         self.rank = self
             .order
             .iter()
@@ -347,7 +404,7 @@ impl Catalog {
                         let title = project_title(&key);
                         (key.into_owned(), title)
                     }
-                    SidebarMode::ByDate => date_group(entry.time_ms(self.order_by), now_ms),
+                    SidebarMode::ByDate => date_group(self.timestamp(&entry.key()), now_ms),
                 }
             };
             let index = *group_index.entry(key.clone()).or_insert_with(|| {
@@ -703,6 +760,32 @@ mod tests {
 
     fn shown(catalog: &Catalog) -> Vec<String> {
         catalog.entries().map(|e| e.meta.id.clone()).collect()
+    }
+
+    #[test]
+    fn activity_promotes_immediately_then_stays_stable_and_cools_off() {
+        let mut catalog = Catalog::default();
+        let a = entry("a", "/p", 300);
+        let b = entry("b", "/p", 200);
+        let c = entry("c", "/q", 100);
+        catalog.merge(vec![a.clone(), b.clone(), c.clone()]);
+        let now = 400_000;
+        catalog.touch(&c.key(), now);
+        assert!(catalog.needs_resort());
+        catalog.resort();
+        assert_eq!(shown(&catalog), ["c", "a", "b"]);
+        catalog.touch(&b.key(), now + 10_000);
+        catalog.resort();
+        assert_eq!(shown(&catalog), ["c", "b", "a"]);
+        catalog.touch(&b.key(), now + 40_000);
+        assert!(!catalog.needs_resort());
+        assert_eq!(catalog.heat(&c.key(), now), 1.);
+        assert_eq!(catalog.heat(&c.key(), now + FADE_MS / 2), 0.5);
+        assert_eq!(catalog.heat(&c.key(), now + FADE_MS), 0.);
+        catalog.refresh_time(now + ACTIVE_MS);
+        assert!(catalog.needs_resort());
+        catalog.resort();
+        assert_eq!(shown(&catalog), ["b", "c", "a"]);
     }
 
     #[test]

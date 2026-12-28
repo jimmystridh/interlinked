@@ -166,7 +166,7 @@ pub fn view(s: &App, k: &'static Kit) -> Option<El> {
                         .control_size(ControlSize::Small)
                         .variant(IconButtonVariant::GhostMuted)
                         .label("Close tab")
-                        .help(with_hint("Close tab", Command::CloseTab))
+                        .help(with_hint(s, "Close tab", Command::CloseTab))
                         .on_press(move |s: &mut App, tx: &mut Tx| s.close_tab(&close, tx))
                         .build(k)
                         .key(format!("tab-close/{}", key.row_key())),
@@ -188,7 +188,7 @@ pub fn view(s: &App, k: &'static Kit) -> Option<El> {
         bar.child(
             IconButton::new(&icons::PLUS)
                 .label("Open session tab")
-                .help(with_hint("Open session tab", Command::Tab))
+                .help(with_hint(s, "Open session tab", Command::Tab))
                 .variant(IconButtonVariant::GhostMuted)
                 .on_press(|s: &mut App| s.open_palette())
                 .build(k)

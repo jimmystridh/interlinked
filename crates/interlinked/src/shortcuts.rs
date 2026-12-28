@@ -8,9 +8,13 @@ use rune::{Key, KeyEvent, Shortcut, Tx};
 use crate::actions;
 use crate::state::{App, Dialog};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Command {
     Commands,
+    Buffer,
+    ToggleSidebar,
+    Projects,
+    Attention,
     Tab,
     NextTab,
     PreviousTab,
@@ -58,6 +62,7 @@ pub enum Command {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Keys {
+    Modified(char, u8),
     CtrlTab(bool),
     Cmd(char),
     ShiftCmd(char),
@@ -73,24 +78,49 @@ pub struct Binding {
     pub keys: &'static [Keys],
 }
 
+const CMD: u8 = 1;
+const CTRL: u8 = 2;
+const ALT: u8 = 4;
+const SHIFT: u8 = 8;
+
 pub const GROUPS: &[(&str, &[Binding])] = &[
     (
         "Session",
         &[
             Binding {
+                command: Command::Buffer,
+                description: "Save prompt until the next reply",
+                keys: &[Keys::Modified('s', CTRL)],
+            },
+            Binding {
+                command: Command::Attention,
+                description: "Next session needing input",
+                keys: &[Keys::Modified('a', CMD | ALT)],
+            },
+            Binding {
+                command: Command::Projects,
+                description: "Filter by project",
+                keys: &[Keys::Modified('o', CMD | ALT | SHIFT)],
+            },
+            Binding {
+                command: Command::ToggleSidebar,
+                description: "Show or hide sidebar",
+                keys: &[Keys::Cmd('b'), Keys::ShiftCmd('b')],
+            },
+            Binding {
                 command: Command::New,
                 description: "New session",
-                keys: &[Keys::Cmd('n')],
+                keys: &[Keys::Cmd('n'), Keys::ShiftCmd('o')],
             },
             Binding {
                 command: Command::Providers,
                 description: "Accounts and usage",
-                keys: &[Keys::ShiftCmd('p')],
+                keys: &[Keys::Modified('p', CMD | CTRL)],
             },
             Binding {
                 command: Command::Permissions,
                 description: "Session permissions",
-                keys: &[Keys::ShiftCmd('a')],
+                keys: &[Keys::Modified('a', CMD | CTRL)],
             },
             Binding {
                 command: Command::Stash,
@@ -100,7 +130,7 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
             Binding {
                 command: Command::Models,
                 description: "Choose model and harness",
-                keys: &[Keys::ShiftCmd('m')],
+                keys: &[Keys::Modified('m', CMD | CTRL), Keys::ShiftCmd('m')],
             },
             Binding {
                 command: Command::Compose,
@@ -110,7 +140,7 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
             Binding {
                 command: Command::Terminal,
                 description: "Toggle integrated terminal",
-                keys: &[Keys::Cmd('j')],
+                keys: &[Keys::Cmd('j'), Keys::Cmd('`')],
             },
             Binding {
                 command: Command::Split,
@@ -135,7 +165,7 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
             Binding {
                 command: Command::Archive,
                 description: "Archive, or restore in the archive",
-                keys: &[Keys::CmdBackspace, Keys::Typed("a")],
+                keys: &[Keys::ShiftCmd('a'), Keys::CmdBackspace, Keys::Typed("a")],
             },
             Binding {
                 command: Command::Undo,
@@ -145,7 +175,12 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
             Binding {
                 command: Command::Star,
                 description: "Star or remove star",
-                keys: &[Keys::Cmd('d'), Keys::Typed("s"), Keys::Typed("*")],
+                keys: &[
+                    Keys::Modified('p', CMD | ALT),
+                    Keys::Cmd('d'),
+                    Keys::Typed("s"),
+                    Keys::Typed("*"),
+                ],
             },
             Binding {
                 command: Command::Labels,
@@ -165,7 +200,7 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
             Binding {
                 command: Command::Rename,
                 description: "Rename",
-                keys: &[Keys::Typed("n")],
+                keys: &[Keys::Modified('r', CMD | ALT), Keys::Typed("n")],
             },
             Binding {
                 command: Command::Repath,
@@ -200,7 +235,7 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
             Binding {
                 command: Command::Commands,
                 description: "Command palette",
-                keys: &[Keys::Cmd('p')],
+                keys: &[Keys::ShiftCmd('p'), Keys::Cmd('p')],
             },
             Binding {
                 command: Command::Tab,
@@ -210,12 +245,12 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
             Binding {
                 command: Command::NextTab,
                 description: "Next tab",
-                keys: &[Keys::CtrlTab(false)],
+                keys: &[Keys::CtrlTab(false), Keys::ShiftCmd(']')],
             },
             Binding {
                 command: Command::PreviousTab,
                 description: "Previous tab",
-                keys: &[Keys::CtrlTab(true)],
+                keys: &[Keys::CtrlTab(true), Keys::ShiftCmd('[')],
             },
             Binding {
                 command: Command::CloseTab,
@@ -225,7 +260,7 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
             Binding {
                 command: Command::Activity,
                 description: "Activity and notifications",
-                keys: &[],
+                keys: &[Keys::Modified('u', CMD | ALT)],
             },
             Binding {
                 command: Command::Computers,
@@ -250,7 +285,7 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
             Binding {
                 command: Command::Source,
                 description: "Source control and pull requests",
-                keys: &[],
+                keys: &[Keys::ShiftCmd('g')],
             },
             Binding {
                 command: Command::Usage,
@@ -300,7 +335,7 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
             Binding {
                 command: Command::Shortcuts,
                 description: "Keyboard shortcuts",
-                keys: &[Keys::Typed("?")],
+                keys: &[Keys::Cmd('/'), Keys::Typed("?")],
             },
         ],
     ),
@@ -310,21 +345,21 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
 pub const NAVIGATION: &[(&str, &str)] = &[
     ("⌘1 – ⌘9", "Go to session tab"),
     ("↓  ↑   j  k", "Next or previous session"),
-    ("⇧⌘B", "Show or hide the sidebar"),
 ];
 
 impl Keys {
     fn matches(self, event: &KeyEvent) -> bool {
         let mods = event.mods;
         match self {
+            Keys::Modified(ch, bits) => chord(event) == Some((ch, bits)),
             Keys::CtrlTab(shift) => {
                 event.key == Key::Tab && mods.ctrl && mods.shift == shift && !mods.alt && !mods.cmd
             }
             Keys::Return => {
                 event.key == Key::Enter && !mods.cmd && !mods.shift && !mods.alt && !mods.ctrl
             }
-            Keys::Cmd(c) => event.is_command(c) && !mods.shift && !mods.alt,
-            Keys::ShiftCmd(c) => event.is_command(c) && mods.shift && !mods.alt,
+            Keys::Cmd(c) => event.is_command(c) && !mods.shift && !mods.alt && !mods.ctrl,
+            Keys::ShiftCmd(c) => event.is_command(c) && mods.shift && !mods.alt && !mods.ctrl,
             Keys::CmdBackspace => {
                 event.key == Key::Backspace && mods.cmd && !mods.shift && !mods.alt
             }
@@ -339,6 +374,9 @@ impl Keys {
 
     pub fn glyph(self) -> String {
         match self {
+            Keys::Modified(ch, bits) => {
+                format!("{}{}", modifiers(bits, true), ch.to_ascii_uppercase())
+            }
             Keys::CtrlTab(true) => "⌃⇧Tab".into(),
             Keys::CtrlTab(false) => "⌃Tab".into(),
             Keys::Return => "↩".into(),
@@ -348,12 +386,15 @@ impl Keys {
             Keys::Typed(typed) if typed.chars().all(|c| c.is_ascii_uppercase()) => {
                 format!("⇧{typed}")
             }
-            Keys::Typed(typed) => typed.to_uppercase(),
+            Keys::Typed(typed) => typed.to_string(),
         }
     }
 
     fn accelerator(self) -> Option<String> {
         match self {
+            Keys::Modified(ch, bits) => {
+                Some(format!("{}{}", modifiers(bits, false), key_name(ch)?))
+            }
             Keys::CtrlTab(_) | Keys::Return => None,
             Keys::Cmd(c) => Some(format!("cmd+{}", key_name(c)?)),
             Keys::ShiftCmd(c) => Some(format!("cmd+shift+{}", key_name(c)?)),
@@ -388,28 +429,181 @@ pub fn binding(command: Command) -> &'static Binding {
         .expect("every command has a binding")
 }
 
-/// The first key of `command`, as a menu shows it beside the item.
-pub fn menu_hint(command: Command) -> Option<Shortcut> {
-    binding(command)
-        .keys
+fn modifiers(bits: u8, glyph: bool) -> String {
+    [
+        (CTRL, "⌃", "ctrl+"),
+        (ALT, "⌥", "alt+"),
+        (SHIFT, "⇧", "shift+"),
+        (CMD, "⌘", "cmd+"),
+    ]
+    .into_iter()
+    .filter(|(bit, _, _)| bits & bit != 0)
+    .map(|(_, a, b)| if glyph { a } else { b })
+    .collect()
+}
+
+fn chord(event: &KeyEvent) -> Option<(char, u8)> {
+    let m = event.mods;
+    let ch = match &event.key {
+        Key::Command(c) => *c,
+        Key::Text(s) if s.chars().count() == 1 => s.chars().next()?,
+        _ => return None,
+    };
+    let ch = if m.ctrl && ('\u{1}'..='\u{1a}').contains(&ch) {
+        (ch as u8 + 96) as char
+    } else {
+        ch.to_ascii_lowercase()
+    };
+    Some((
+        ch,
+        (u8::from(m.cmd) * CMD)
+            | (u8::from(m.ctrl) * CTRL)
+            | (u8::from(m.alt) * ALT)
+            | (u8::from(m.shift) * SHIFT),
+    ))
+}
+
+#[derive(Default)]
+pub struct Shortcuts {
+    overrides: std::collections::HashMap<Command, Option<(char, u8)>>,
+    pub recording: Option<Command>,
+    pub error: Option<String>,
+}
+impl Shortcuts {
+    pub fn load(settings: &agent_history_lib::Settings) -> Self {
+        let overrides = serde_json::from_value(
+            settings
+                .section("keyboard")
+                .get("bindings")
+                .cloned()
+                .unwrap_or_default(),
+        )
+        .unwrap_or_default();
+        Self {
+            overrides,
+            ..Default::default()
+        }
+    }
+
+    pub fn keys(&self, command: Command) -> std::borrow::Cow<'static, [Keys]> {
+        match self.overrides.get(&command) {
+            Some(Some((ch, bits))) => std::borrow::Cow::Owned(vec![Keys::Modified(*ch, *bits)]),
+            Some(None) => std::borrow::Cow::Borrowed(&[]),
+            None => std::borrow::Cow::Borrowed(binding(command).keys),
+        }
+    }
+
+    pub fn hint(&self, command: Command) -> String {
+        self.keys(command)
+            .first()
+            .map(|k| k.glyph())
+            .unwrap_or_default()
+    }
+
+    pub fn command_for(&self, event: &KeyEvent) -> Option<Command> {
+        GROUPS
+            .iter()
+            .flat_map(|(_, rows)| rows.iter())
+            .find(|b| match self.overrides.get(&b.command) {
+                Some(Some((ch, bits))) => Keys::Modified(*ch, *bits).matches(event),
+                Some(None) => false,
+                None => b.keys.iter().any(|k| k.matches(event)),
+            })
+            .map(|b| b.command)
+    }
+
+    pub fn custom(&self, command: Command) -> bool {
+        self.overrides.contains_key(&command)
+    }
+}
+
+impl App {
+    pub fn change_binding(&mut self, command: Command, value: Option<Option<(char, u8)>>) {
+        let keys = value.map_or_else(
+            || binding(command).keys.to_vec(),
+            |c| {
+                c.map(|(ch, bits)| Keys::Modified(ch, bits))
+                    .into_iter()
+                    .collect()
+            },
+        );
+        for other in GROUPS
+            .iter()
+            .flat_map(|(_, rows)| rows.iter())
+            .filter(|b| b.command != command)
+        {
+            if keys.iter().any(|a| {
+                self.shortcuts
+                    .keys(other.command)
+                    .iter()
+                    .any(|b| a.glyph() == b.glyph())
+            }) {
+                self.shortcuts.recording = Some(command);
+                self.shortcuts.error = Some(format!("Already assigned to {}", other.description));
+                return;
+            }
+        }
+        let mut next = self.shortcuts.overrides.clone();
+        if let Some(value) = value {
+            next.insert(command, value);
+        } else {
+            next.remove(&command);
+        }
+        if let Err(e) = self.settings.update_section("keyboard", |map| {
+            map.insert("bindings".into(), serde_json::json!(next));
+        }) {
+            self.shortcuts.error = Some(e.to_string());
+            return;
+        }
+        self.shortcuts.overrides = next;
+        self.shortcuts.recording = None;
+        self.shortcuts.error = None;
+    }
+
+    pub fn record_key(&mut self, cmd: Command, event: &KeyEvent) {
+        if event.key == Key::Escape {
+            self.shortcuts.recording = None;
+            self.shortcuts.error = None;
+            return;
+        }
+        if event.key == Key::Backspace {
+            self.change_binding(cmd, Some(None));
+            return;
+        }
+        if let Some((ch, bits)) =
+            chord(event).filter(|(ch, bits)| bits & (CMD | CTRL) != 0 && key_name(*ch).is_some())
+        {
+            if bits == CMD && ("qxcvha".contains(ch) || ch.is_ascii_digit()) {
+                self.shortcuts.error = Some("Reserved for macOS, editing or tab navigation".into());
+                return;
+            }
+            self.change_binding(cmd, Some(Some((ch, bits))));
+        } else {
+            self.shortcuts.error =
+                Some("Use Command or Control with a letter, digit, slash, comma or period".into());
+        }
+    }
+}
+
+/// The first key of a command, as a menu shows it beside the item.
+pub fn menu_hint(s: &App, command: Command) -> Option<Shortcut> {
+    s.shortcuts
+        .keys(command)
         .iter()
         .find_map(|keys| keys.accelerator()?.parse().ok())
 }
 
 /// `label` with `command`'s first key, for a tooltip: "Archive (⌘⌫)".
-pub fn with_hint(label: &str, command: Command) -> String {
-    match binding(command).keys.first() {
+pub fn with_hint(s: &App, label: &str, command: Command) -> String {
+    match s.shortcuts.keys(command).first() {
         Some(keys) => format!("{label} ({})", keys.glyph()),
         None => label.to_string(),
     }
 }
 
-pub fn command_for(event: &KeyEvent) -> Option<Command> {
-    GROUPS
-        .iter()
-        .flat_map(|(_, bindings)| bindings.iter())
-        .find(|binding| binding.keys.iter().any(|keys| keys.matches(event)))
-        .map(|binding| binding.command)
+#[cfg(test)]
+fn command_for(event: &KeyEvent) -> Option<Command> {
+    Shortcuts::default().command_for(event)
 }
 
 /// Commands that also work while typing in a field or with a dialog open.
@@ -417,6 +611,7 @@ pub fn works_anywhere(command: Command) -> bool {
     matches!(
         command,
         Command::New
+            | Command::Buffer
             | Command::Commands
             | Command::Tab
             | Command::NextTab
@@ -448,6 +643,36 @@ pub fn run(s: &mut App, command: Command, tx: &mut Tx) -> bool {
             if s.dialog.is_some() || s.palette.is_some() || s.label_picker.is_some() =>
         {
             return false
+        }
+        Command::ToggleSidebar => s.sidebar.toggle(),
+        Command::Projects => crate::view::sidebar::open_project_menu(s, tx),
+        Command::Buffer => {
+            let Some(key) = s
+                .selected
+                .clone()
+                .filter(|key| s.composers.contains_key(key))
+            else {
+                return false;
+            };
+            s.buffer_draft(&key);
+        }
+        Command::Attention => {
+            let mut keys = s
+                .catalog
+                .live()
+                .entries()
+                .map(|e| e.key())
+                .filter(|k| s.composers.get(k).is_some_and(|c| !c.approvals.is_empty()))
+                .collect::<Vec<_>>();
+            if keys.is_empty() {
+                s.toast("No sessions need input", None, false);
+            } else {
+                let next = keys
+                    .iter()
+                    .position(|k| Some(k) == s.selected.as_ref())
+                    .map_or(0, |i| (i + 1) % keys.len());
+                s.open_notification(keys.swap_remove(next).row_key());
+            }
         }
         Command::Commands => s.show_commands(),
         Command::Tab => {
@@ -648,7 +873,7 @@ impl App {
                     Rename => supports(SessionOperation::Rename),
                     Repath => supports(SessionOperation::Repath),
                     CopyTo => supports(SessionOperation::Transfer),
-                    Compose | Models | Permissions | Stash => {
+                    Compose | Models | Permissions | Stash | Buffer => {
                         selection.is_some_and(|k| self.composers.contains_key(k))
                     }
                     Split | Stack | Find | Snooze | Star | Labels | Reveal | SessionMenu => {
@@ -696,6 +921,36 @@ mod tests {
                 ..Mods::default()
             },
         }
+    }
+
+    #[test]
+    fn modified_shortcuts_persist_validate_collisions_and_reset() {
+        let mut s = crate::demo_app(false);
+        let ctrl = |ch| KeyEvent {
+            key: Key::Command(ch),
+            mods: rune::Mods {
+                ctrl: true,
+                ..Default::default()
+            },
+        };
+        assert_eq!(s.shortcuts.hint(Command::Rename), "⌥⌘R");
+        s.record_key(Command::Rename, &ctrl('s'));
+        assert!(s.shortcuts.error.is_some());
+        assert_eq!(s.shortcuts.command_for(&ctrl('s')), Some(Command::Buffer));
+        s.record_key(Command::Rename, &ctrl('y'));
+        let loaded = Shortcuts::load(&s.settings);
+        assert_eq!(loaded.hint(Command::Rename), "⌃Y");
+        assert_eq!(loaded.command_for(&ctrl('y')), Some(Command::Rename));
+        assert_eq!(loaded.command_for(&typed("n", false)), None);
+        s.change_binding(Command::Rename, Some(None));
+        assert!(Shortcuts::load(&s.settings)
+            .hint(Command::Rename)
+            .is_empty());
+        s.change_binding(Command::Rename, None);
+        assert_eq!(
+            s.shortcuts.command_for(&typed("n", false)),
+            Some(Command::Rename)
+        );
     }
 
     #[test]
@@ -766,7 +1021,8 @@ mod tests {
 
     #[test]
     fn tooltips_show_the_first_key() {
-        assert_eq!(with_hint("Archive", Command::Archive), "Archive (⌘⌫)");
-        assert_eq!(with_hint("Labels", Command::Labels), "Labels (L)");
+        let s = crate::demo_app(false);
+        assert_eq!(with_hint(&s, "Archive", Command::Archive), "Archive (⇧⌘A)");
+        assert_eq!(with_hint(&s, "Labels", Command::Labels), "Labels (l)");
     }
 }

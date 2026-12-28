@@ -344,6 +344,14 @@ impl App {
             true
         });
         for (key, owner) in next {
+            if self.live.owners.get(&key) != Some(&owner)
+                && matches!(
+                    owner.activity,
+                    Activity::Working | Activity::Waiting | Activity::Interlinked
+                )
+            {
+                self.mark_active(&key);
+            }
             changed |= self.live.owners.insert(key, owner) != Some(owner);
         }
         if changed {
@@ -368,7 +376,8 @@ impl App {
                 self.live.confirming.remove(&key);
                 self.live.watching.remove(&key);
                 self.notify_session(&root, "Session available");
-                self.toast(
+                self.session_toast(
+                    &root,
                     "Session available",
                     self.catalog.get(&root).map(|e| e.title.clone()),
                     false,

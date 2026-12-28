@@ -28,6 +28,10 @@ void interlinked_browser_event(uint64_t id, const char *event, NSString *message
 didReceiveNotificationResponse:(UNNotificationResponse *)response
          withCompletionHandler:(void (^)(void))done {
     if ([response.actionIdentifier isEqualToString:UNNotificationDefaultActionIdentifier]) {
+        [NSApp activateIgnoringOtherApps:YES];
+        for (NSWindow *window in NSApp.windows) {
+            if (window.canBecomeMainWindow) { [window deminiaturize:nil]; [window makeKeyAndOrderFront:nil]; break; }
+        }
         NSDictionary *info = response.notification.request.content.userInfo;
         emit([info[@"profile"] unsignedLongLongValue], "open", info[@"session"]);
     }

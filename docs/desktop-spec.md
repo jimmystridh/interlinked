@@ -62,16 +62,16 @@ and grants. The Jira Keychain service identifier stays unchanged.
   - On hover (the selected row too), a star toggle and an archive box take the time's place without reflowing the row. Harnesses without archiving show only the star; a Session open in Codex shows the box dimmed with "Open in Codex: close it there to archive", and a running Antigravity conversation with "Still running in Antigravity: wait until it is idle to archive". In the archive scope the box is a restore button.
   - *Labels*: rows show up to three dots in their Labels' colours before the time. A collapsible **Labels** section above Archived lists every Label with how many listed Sessions have it; clicking one filters the list by it, clicking more adds them. Active filters show as removable chips under the view controls, with an **Any of / All of** switch and Clear; the filter combines with the Harness filter, applies in both modes and is remembered. ⌘K narrows by `label:name` words, suggests Label names while one is typed (Tab or Enter completes) and shows the narrowing Labels as chips.
   - *Starred*: in both modes, live Starred Sessions leave their usual place for a collapsible "Starred" group at the top, newest first; it is absent when nothing live is starred. Archiving keeps the Star and restoring brings the Session back to Starred.
-  - Order is last activity, re-sorted only when the sidebar has been idle (no hover/scroll/focus) for ~2 s, with an animated reorder; the selected row keeps its screen position.
+  - Updated order promotes active Sessions as soon as the sidebar is idle. Hover and a 600 ms grace period protect a click or scroll. Sessions active in the last minute keep their relative order. A warm accent stays during work and fades over three minutes after activity stops. Explicit manual ordering and Created order take precedence.
 - **Header**: Session name, Harness badge, Project · git branch · model · started · duration, `⋯` actions menu (also the sidebar row context menu): Star/Remove star, Resume ▸ (terminal / copy command), Rename, Archive/Unarchive, Duplicate, Repath, Copy to ▸ (Claude Code (terminal), Claude Code (desktop app), Codex, Droid; never where the Session already is), Export HTML, Reveal in Finder, Copy id. A filled star by the title of a Starred Session unstars it. The Session's Labels follow as chips (× removes one) and a tag button (`L`) opens the label picker: type to narrow or name a new Label, Enter ticks or creates. The actions menu has Labels ▸ with a tick per Label and New label…. Settings › Labels renames (merging into an existing name), recolours and deletes Labels everywhere, deleting only after a second click. A details popover shows file path, id and other metadata.
 - **Archive and restore** happen at once from the hover button, the menu or ⌘⌫, and end in a toast with **Undo** (also ⌘Z while it shows) that reverses them.
-- **Transcript**: centred column (~760 px max). Replies group under their recorded model and local time when available. The context menu copies a message or quotes it into the draft. Each Tool call is one compact row (icon, verb, target), collapsed by default. A run of consecutive non-edit Tool calls between text Parts folds into a Step group summary ("Read 6 files · searched 3 times · ran 2 commands"). Edits are never folded and show diff stats, expanding into `DiffView`. Thinking collapses to a "Thought for …" row. Child Sessions render as their own row, expandable. A view setting toggles prose-only.
+- **Transcript**: centred column (~760 px max). Replies group under their recorded model and local time when available. The context menu copies a message or quotes it into the draft. Consecutive Tool calls and their intervening Thinking Parts fold into a Step group such as “Edited 7 files, ran 8 commands”. Distinct paths count once per group. Opening a group lists the calls. Diffs and outputs each require a further click. Nonzero command exits appear in muted text. Child Sessions render as their own row, expandable. A view setting toggles prose-only.
 - **Footer**: model and token usage when the Harness records it (`128.4k in · 12.1k out · 98k cached`).
-- **Keyboard**: one table (`shortcuts.rs`) drives the key handler, the hints beside menu items, tooltips and the `?` sheet.
-  - ⌘P opens the command palette. Type to filter, use ↑ or ↓ and press Return. Escape dismisses it.
+- **Keyboard**: one table (`shortcuts.rs`) drives the key handler, the hints beside menu items, tooltips and the `⌘/` sheet. Settings → Edit shortcuts lets each profile rebind, clear or reset an action. Conflicts are rejected.
+  - ⇧⌘P or ⌘P opens the command palette. Type to filter, use ↑ or ↓ and press Return. Escape dismisses it.
   - ⌘T opens the Session picker in tab mode. Open in tab also appears in the Session menu. Drag to reorder, Control-Tab or Control-Shift-Tab to cycle, ⌘1 through ⌘9 to select, ⇧⌘W to close. Tabs preserve each Session’s composer and running turn. Changing scope clears the strip.
-  - Mac chords: ⌘K search, ⌘F find in Transcript, ⌘, Settings, ⌘R resume, ⇧⌘C copy resume command, ⇧⌘R show in Finder, ⌘⌫ archive (restore while the archive shows), ⌘D star, ⌘Z undo archive or restore.
-  - Single letters, matching the TUI: A archive or restore, U undo, S or * star, L or # labels, R resume, C copy resume command, N rename, P move to directory, T copy to, E export, . all actions, / search, ⇧A archived or live, ? the sheet. ↑/↓ and j/k move in the sidebar.
+  - Mac chords: ⌘K search, ⌘F find in Transcript, ⌘, Settings, ⌘R resume, ⇧⌘C copy resume command, ⇧⌘R show in Finder, ⇧⌘A or ⌘⌫ archive (restore while the archive shows), ⌥⌘R rename, ⌥⌘P or ⌘D star, ⌘Z undo archive or restore.
+  - Outside text fields, a archives or restores, u undoes, s or * stars, l or # labels, r resumes, c copies the resume command, n renames, p moves to a directory, t copies to another Harness, e exports, . shows all actions, / searches, ⇧A switches scope and ? shows shortcuts. ↑/↓ and j/k navigate the sidebar.
   - Text inputs retain editing keys. Workspace commands such as search and switching tabs work while drafting. Modal dialogs keep their own navigation.
 
 ### Integrated terminal
@@ -207,14 +207,18 @@ without modifying any Harness history. Once the first turn finishes and
 the corresponding native Session appears, the app moves the draft, queue
 and relationship to that ID. A failed resume never creates a new Session.
 
-⇧⌘P opens account checks and provider usage. Login and CLI updates use the
+⌃⌘P opens account checks and provider usage. Login and CLI updates use the
 selected terminal. Profiles select CLI directories and separate settings
 and workspace storage. The selected profile cannot change during a turn.
 Default Claude Code authentication preserves an unset `CLAUDE_CONFIG_DIR`.
 
 The composer accepts file references, pasted images, @ mentions, $ skills
 and slash commands. During a turn Return queues the next message and
-⌘Return steers the active CLI. ⌘S stashes a draft. Queue delivery pauses on
+⌘Return steers the active CLI. ⌘S stashes a draft.
+⌃S saves the current draft with attachments and selection in a visible buffer.
+The next successful intervening prompt restores it if the field is empty.
+Returning to the composer reveals the caret. Approval cards sit above the
+composer and fold during typing. File changes open on request. Queue delivery pauses on
 restart, failure or Stop. Interrupted sends are available for review.
 `workspace/drafts.json` stores these states using the same atomic update
 mechanism as settings. Pasted PNGs stay in `workspace/images/`.
@@ -233,7 +237,7 @@ related Sessions and the send arrow. Each icon has a tooltip and accessible
 name. Non-default permission modes show their names. Full access uses a
 warning icon. Remote Sessions replace the branching arrows with Computers.
 
-⇧⌘A opens permissions. The default is Supervised. Read only selects the
+⌃⌘A opens permissions. The default is Supervised. Read only selects the
 read-only sandbox or Plan mode. Accept edits handles ordinary file edits,
 Auto selects provider review, and Full access requires explicit confirmation.
 Full access accepts ordinary tool requests for that turn. Questions, MCP
@@ -443,7 +447,7 @@ See [T3 Mobile](source-control.md#t3-mobile) for the available operations.
 
 ### Snooze and archive
 
-The clock button, Z or the Session menu offers snooze presets. Wake deadlines
+The clock button, z or the Session menu offers snooze presets. Wake deadlines
 are local settings, stored as absolute milliseconds under `snoozed_until`.
 Snoozed Sessions remain searchable. The Snoozed list supports early wake.
 A new approval, an error or the deadline returns a Session to the main list.
@@ -498,7 +502,9 @@ revokes access, including requests from a running turn.
 ## Mac integrations
 
 Activity contains the opt-in notification switch, Voice and Jira Cloud.
-Alerts identify the session and event. Dictation is an explicit action,
+Clicking an alert reveals the Session, including a pending approval.
+The app waits for its catalog during startup, clears conflicting filters
+and opens the relevant group. ⌥⌘A cycles through pending requests. Dictation is an explicit action,
 ends after one minute and inserts into the originating session without
 sending. The microphone stops when the voice panel or window closes.
 Voice settings offer an optional local whisper.cpp model, vocabulary,

@@ -45,9 +45,19 @@ pub struct Relation {
     pub ceiling: Mode,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BufferedDraft {
+    pub draft: Draft,
+    pub anchor: usize,
+    pub focus: usize,
+    pub waiting: bool,
+}
+
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Record {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub buffers: Vec<BufferedDraft>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_time: Option<crate::conversation::WorkTime>,
     #[serde(skip_serializing_if = "Option::is_none")]

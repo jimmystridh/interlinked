@@ -380,7 +380,11 @@ pub const SCENES: &[Scene] = &[
         c.steps
             .push_back((preview.started_ms + 10_000, "Reading client.rs".into()));
         c.preview = Some(preview);
-        c.status = "Responding".into();
+        c.status = "Running · cargo test retry_after".into();
+        c.steps.push_back((
+            c.preview.as_ref().unwrap().started_ms + 52_000,
+            c.status.clone(),
+        ));
         c.cancel = Some(tokio::sync::watch::channel(false).0);
     }),
     ("snoozed", |s| {
@@ -422,6 +426,34 @@ pub const SCENES: &[Scene] = &[
                 answer: tokio::sync::oneshot::channel().0,
             });
         }
+    }),
+    ("saved-prompt", |s| {
+        open(s, "Fix flaky webhook");
+        let key = s.selected.clone().unwrap();
+        s.insert_text(
+            &key,
+            "Add a regression test for duplicate webhook deliveries.",
+        );
+        s.buffer_draft(&key);
+        s.insert_text(&key, "First, check the last failed run.");
+        let now = s.now_ms();
+        let c = s.composers.get_mut(&key).unwrap();
+        c.cancel = Some(tokio::sync::watch::channel(false).0);
+        c.folded_approval = true;
+        c.show_steps = true;
+        c.steps.push_back((
+            now - 12_000,
+            "Thinking · Checking which tests depend on the clock.".into(),
+        ));
+        c.steps
+            .push_back((now - 4_000, "Running · cargo test webhook_signature".into()));
+        c.approvals.push_back(crate::runner::Approval {
+            id: 1,
+            title: "Allow Codex to run this action?".into(),
+            detail: "cargo test webhook_signature".into(),
+            prompt: crate::runner::Prompt::Command,
+            answer: tokio::sync::oneshot::channel().0,
+        });
     }),
     ("approval", |s| {
         open(s, "Fix flaky webhook");
@@ -575,7 +607,7 @@ fn expand_first(
     let open = s.open.as_ref()?;
     let block = open.blocks.iter().find(|block| matches(&block.kind))?;
     let index = match block.kind {
-        BlockKind::SubAgent(index) | BlockKind::Edit(index) => index,
+        BlockKind::SubAgent(index) => index,
         _ => 0,
     };
     let found = (block.key.clone(), block.turn, index);

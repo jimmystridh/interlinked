@@ -295,7 +295,7 @@ impl Ctx<'_> {
                 _ => el(),
             },
             BlockKind::Thinking(index) => match self.part(block, *index) {
-                Some(Part::Thinking { text, .. }) => self.thinking(block, text, expanded),
+                Some(Part::Thinking { text, .. }) => self.thinking(&block.key, text, expanded),
                 _ => el(),
             },
             BlockKind::Notice(index) => match self.part(block, *index) {
@@ -313,10 +313,6 @@ impl Ctx<'_> {
                     .collect();
                 self.steps(block, &calls, expanded)
             }
-            BlockKind::Edit(index) => match self.part(block, *index).and_then(Part::as_tool_call) {
-                Some(call) => self.edit(block, call, expanded),
-                None => el(),
-            },
             BlockKind::SubAgent(index) => {
                 match self.part(block, *index).and_then(Part::as_tool_call) {
                     Some(call) => self.sub_agent(block, call, expanded),
@@ -415,14 +411,14 @@ impl Ctx<'_> {
             .child(chevron)
     }
 
-    fn thinking(&self, block: &Block, body: &str, expanded: bool) -> El {
+    fn thinking(&self, key: &str, body: &str, expanded: bool) -> El {
         let k = self.k;
         let lead = icon(&icons::BRAIN, 14.0).color(k.c.icon_muted);
         let label = text("Thinking").font(k.ty.ui).color(k.c.text_muted);
         let mut column = col()
             .w_full()
             .pb(10.0)
-            .child(self.disclosure(&block.key, expanded, lead, label));
+            .child(self.disclosure(key, expanded, lead, label));
         if expanded {
             column = column.child(
                 col().w_full().pl(22.0).pt(4.0).child(
@@ -450,7 +446,22 @@ impl Ctx<'_> {
             .pb(10.0)
             .child(self.disclosure(&block.key, expanded, lead, label));
         if expanded {
-            let rows = calls.iter().map(|call| self.call_row(call));
+            let BlockKind::Steps(indices) = &block.kind else {
+                unreachable!()
+            };
+            let rows = indices.iter().filter_map(|i| {
+                let part = self.part(block, *i)?;
+                let key = format!("call/{}", part.key());
+                let expanded = self.is_open(&key, false);
+                match part {
+                    Part::ToolCall(call) if call.kind == ToolKind::Edit => {
+                        Some(self.edit(&key, call, expanded))
+                    }
+                    Part::ToolCall(call) => Some(self.call_row(call)),
+                    Part::Thinking { text, .. } => Some(self.thinking(&key, text, expanded)),
+                    _ => None,
+                }
+            });
             column = column.child(
                 col()
                     .w_full()
@@ -476,8 +487,15 @@ impl Ctx<'_> {
             ToolKind::SubAgent => &icons::TASK,
             ToolKind::Other => &icons::DOT_GRID,
         };
-        let lead = status_glyph(call.status, k)
-            .unwrap_or_else(|| icon(kind_icon, 13.0).color(k.c.icon_faint));
+        let status = if call.status == ToolStatus::Failed
+            && (call.kind == ToolKind::Command || call.exit_code.is_some())
+        {
+            ToolStatus::Succeeded
+        } else {
+            call.status
+        };
+        let lead =
+            status_glyph(status, k).unwrap_or_else(|| icon(kind_icon, 13.0).color(k.c.icon_faint));
         let target = if call.target.is_empty() {
             call.name.clone()
         } else {
@@ -497,6 +515,13 @@ impl Ctx<'_> {
                     .color(k.c.text_base)
                     .truncate(),
             );
+        if let Some(code) = call.exit_code.filter(|code| *code != 0) {
+            label = label.child(
+                text(format!("exit {code}"))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
+            );
+        }
         if let Some(ms) = call.duration_ms {
             label = label.child(text(duration(ms)).font(k.ty.small).color(k.c.text_faint));
         }
@@ -580,7 +605,7 @@ impl Ctx<'_> {
         )
     }
 
-    fn edit(&self, block: &Block, call: &ToolCall, expanded: bool) -> El {
+    fn edit(&self, key: &str, call: &ToolCall, expanded: bool) -> El {
         let k = self.k;
         if call.edits.is_empty() && self.cwd.and_then(crate::computers::split).is_some() {
             return self.call_row(call).pb(10.0);
@@ -611,14 +636,14 @@ impl Ctx<'_> {
                     .color(k.c.danger.fg),
             );
         let mut column = col().w_full().pb(10.0).child(self.detail_disclosure(
-            &block.key,
+            key,
             expanded,
             lead,
             label,
             Some(call),
         ));
         if expanded {
-            column = column.child(self.tool_detail(&block.key, call));
+            column = column.child(self.tool_detail(key, call));
         }
         column
     }

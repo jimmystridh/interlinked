@@ -10,10 +10,10 @@ use crate::{
     terminal::{Span, Tab, BACKGROUND, HEIGHT, SCREEN, WIDTH},
 };
 
-pub fn toggle(k: &'static Kit) -> El {
+pub fn toggle(s: &App, k: &'static Kit) -> El {
     IconButton::new(&glyphs::TERMINAL)
         .label("Terminal")
-        .help(with_hint("Toggle terminal", Command::Terminal))
+        .help(with_hint(s, "Toggle terminal", Command::Terminal))
         .variant(IconButtonVariant::GhostMuted)
         .on_press(|s: &mut App, tx: &mut Tx| s.toggle_terminal(tx))
         .build(k)

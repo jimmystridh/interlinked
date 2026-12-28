@@ -356,6 +356,36 @@ impl App {
         true
     }
 
+    pub fn buffer_draft(&mut self, key: &SessionKey) {
+        self.save_draft(key);
+        let Some(c) = self.composers.get_mut(key) else {
+            return;
+        };
+        if c.record.draft.empty() {
+            if !c.restore_buffer(true) {
+                self.toast("Type a message to save it for later", None, false);
+                return;
+            }
+        } else {
+            c.record.buffers.push(crate::workspace::BufferedDraft {
+                draft: std::mem::take(&mut c.record.draft),
+                anchor: c.draft.anchor,
+                focus: c.draft.focus,
+                waiting: false,
+            });
+            c.reset_edit();
+        }
+        self.save_draft(key);
+    }
+
+    pub fn restore_buffer_now(&mut self, key: &SessionKey) {
+        self.save_draft(key);
+        if let Some(c) = self.composers.get_mut(key) {
+            c.restore_buffer(true);
+        }
+        self.save_draft(key);
+    }
+
     pub fn stash(&mut self, key: &SessionKey) {
         self.save_draft(key);
         let Some(c) = self.composers.get_mut(key) else {

@@ -404,6 +404,7 @@ mod tests {
         let mut rt = rune::App::new(crate::spec(|| {
             let mut s = crate::demo_app(false);
             crate::scenes::open(&mut s, "Audit every icon");
+            crate::tests::lengthen_transcript(&mut s);
             s
         }))
         .headless_runtime((1280., 820.), rune::Env::new(true, 1.));

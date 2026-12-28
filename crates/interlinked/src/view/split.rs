@@ -23,6 +23,7 @@ pub fn toggle(s: &App, k: &'static Kit) -> El {
     .variant(IconButtonVariant::GhostMuted)
     .label(label)
     .help(with_hint(
+        s,
         label,
         if stacked {
             Command::Stack
