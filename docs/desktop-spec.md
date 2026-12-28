@@ -131,6 +131,8 @@ Each leaves `cargo fmt`, `cargo clippy --all-targets --all-features -- -D warnin
 
 The desktop composer takes precedence over the external Resume workflow.
 A live, writable Codex or Claude Code Session accepts a follow-up in place.
+Clicking a Session in the sidebar focuses its prompt when available, even
+if the row is already selected. The draft and caret position are preserved.
 Return focuses the composer, Return inside submits, Shift-Return adds a line.
 The external Resume command remains available. Other Harnesses retain the
 actions described above. Demo sends stay offline.

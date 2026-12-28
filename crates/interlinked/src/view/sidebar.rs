@@ -603,7 +603,8 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                         .icon(&icons::MONITOR)
                         .height(30.)
                         .on_select(move |s: &mut App, tx: &mut Tx| {
-                            crate::remote::reader::resume(s, &key, tx)
+                            crate::remote::reader::resume(s, &key, tx);
+                            s.focus_prompt(&key);
                         })
                         .build(k)
                         .key("continue-phone"),
@@ -958,6 +959,7 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
                 .on_select(move |s: &mut App, tx| {
                     s.touch_sidebar(tx.t());
                     s.select_and_reveal_request(&select_key);
+                    s.focus_prompt(&select_key);
                 });
             if !s.compact {
                 row = row.subtitle(subtitle);
@@ -1306,6 +1308,45 @@ mod tests {
         rt.pointer_down(x + w / 2., y + h / 2.);
         rt.pointer_up(x + w / 2., y + h / 2.);
         rt.frame(1. / 60.);
+    }
+
+    #[test]
+    fn clicking_a_session_focuses_its_prompt_and_preserves_the_caret() {
+        let mut rt = rune::App::new(crate::spec(|| crate::demo_app(false)))
+            .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        let session = |title: &str| {
+            rt.state
+                .catalog
+                .entries()
+                .find(|e| e.title.starts_with(title))
+                .unwrap()
+                .key()
+        };
+        let first = session("Fix flaky webhook");
+        let other = session("Retry billing client");
+        let press = |rt: &mut rune::Runtime<App>, key| {
+            rt.key(rune::KeyEvent {
+                key,
+                mods: rune::Mods::default(),
+            });
+            rt.frame(1. / 60.);
+        };
+        click(&mut rt, &first.row_key());
+        press(&mut rt, rune::Key::Text("ac".into()));
+        assert_eq!(rt.state.composers[&first].draft.text, "ac");
+        press(&mut rt, rune::Key::Left);
+        click(&mut rt, &other.row_key());
+        press(&mut rt, rune::Key::Text("other".into()));
+        assert_eq!(rt.state.composers[&other].draft.text, "other");
+        click(&mut rt, &first.row_key());
+        press(&mut rt, rune::Key::Text("b".into()));
+        assert_eq!(rt.state.composers[&first].draft.text, "abc");
+        press(&mut rt, rune::Key::Escape);
+        assert!(!rt.state.composers[&first].draft.focused);
+        click(&mut rt, &first.row_key());
+        press(&mut rt, rune::Key::Text("n".into()));
+        assert_eq!(rt.state.composers[&first].draft.text, "abnc");
+        assert!(rt.state.dialog.is_none());
     }
 
     fn request(s: &mut App, key: &SessionKey, id: u64, prompt: Prompt) -> oneshot::Receiver<Reply> {

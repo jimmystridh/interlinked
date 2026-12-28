@@ -975,6 +975,14 @@ impl App {
         }
     }
 
+    pub(crate) fn focus_prompt(&mut self, key: &SessionKey) {
+        if self.selected.as_ref() == Some(key) && self.can_send(key) {
+            if let Some(composer) = self.composers.get_mut(key) {
+                composer.draft.focused = true;
+            }
+        }
+    }
+
     fn resume_composer(&mut self) {
         if let Some(c) = self
             .selected
@@ -1474,11 +1482,7 @@ impl App {
             Selection::Restored(key) => {
                 let key = self.row_for(&key).clone();
                 self.reveal_session(&key);
-                if self.selected.as_ref() == Some(&key) && self.can_send(&key) {
-                    if let Some(composer) = self.composers.get_mut(&key) {
-                        composer.draft.focused = true;
-                    }
-                }
+                self.focus_prompt(&key);
             }
             Selection::Session(key) => {
                 if self.scope == SessionScope::Live && !self.snoozes.visible(&key) {
