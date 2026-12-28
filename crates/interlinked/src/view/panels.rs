@@ -89,6 +89,9 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         Panel::Mcp(m) => ("MCP servers", mcp(s, k, m)),
         Panel::Remote => ("T3 Remote", remote(s, k)),
         Panel::Providers => ("Accounts and usage", providers(s, k)),
+        Panel::PermissionDefaults(confirm) => {
+            ("Default permissions", permissions(s, k, None, *confirm))
+        }
         Panel::Manage(harness) => ("Manage models", manage(s, k, *harness)),
         Panel::Rename(id, edit) => {
             let harness = id.harness;
@@ -127,9 +130,10 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                 return;
             }
             match panel {
-                Panel::Permissions(confirm) => {
-                    ("Session permissions", permissions(s, k, key, *confirm))
-                }
+                Panel::Permissions(confirm) => (
+                    "Session permissions",
+                    permissions(s, k, Some(key), *confirm),
+                ),
                 Panel::Queue => ("Queue and saved drafts", queue(s, k, key)),
                 Panel::Related => ("Related sessions", related(s, k, key)),
                 Panel::Context => ("Context", context(s, k, key)),
@@ -614,15 +618,29 @@ fn manage(s: &App, k: &'static Kit, harness: Harness) -> El {
     body
 }
 
-fn permissions(s: &App, k: &'static Kit, key: &SessionKey, confirm: bool) -> El {
-    let c = &s.composers[key];
+fn permissions(s: &App, k: &'static Kit, key: Option<&SessionKey>, confirm: bool) -> El {
+    let c = key.map(|key| &s.composers[key]);
+    let selected = c.map_or(s.default_mode, |c| c.record.mode);
     let mut body = col().w_full().gap(9.);
-    if c.running() {
+    if c.is_some() {
+        body = body.child(
+            line()
+                .justify_between()
+                .child(note(
+                    k,
+                    format!("New sessions · {}", s.default_mode.label()),
+                ))
+                .child(action(k, "Change default…", |s| {
+                    s.panel = Some(Panel::PermissionDefaults(false))
+                })),
+        );
+    } else {
+        body = body.child(note(k, "Applies to new sessions started from this Mac in this profile, including on connected computers. Existing and related sessions keep their own permissions."));
+    }
+    if c.is_some_and(|c| c.running()) {
         body = body.child(note(k, "Changes apply to the next turn."));
     }
-    if c.record
-        .relation
-        .as_ref()
+    if c.and_then(|c| c.record.relation.as_ref())
         .is_some_and(|r| r.kind == Kind::Delegate)
     {
         body = body.child(note(
@@ -631,27 +649,43 @@ fn permissions(s: &App, k: &'static Kit, key: &SessionKey, confirm: bool) -> El 
         ));
     }
     for mode in Mode::ALL {
-        if !c.record.allows(mode) {
+        if c.is_some_and(|c| !c.record.allows(mode)) {
             continue;
         }
-        let key = key.clone();
+        let key = key.cloned();
         let select = move |s: &mut App| {
             if mode == Mode::Full && !confirm {
-                s.panel = Some(Panel::Permissions(true));
+                s.panel = Some(if key.is_some() {
+                    Panel::Permissions(true)
+                } else {
+                    Panel::PermissionDefaults(true)
+                });
                 return;
             }
-            if let Some(c) = s.composers.get_mut(&key).filter(|c| c.record.allows(mode)) {
+            let Some(key) = &key else {
+                s.set_default_permissions(mode);
+                return;
+            };
+            if let Some(c) = s.composers.get_mut(key).filter(|c| c.record.allows(mode)) {
                 c.record.mode = mode;
             }
-            s.save_draft(&key);
+            s.save_draft(key);
             s.panel = None;
         };
         let mut r = card(k).key(mode.label());
         let mut name = line().justify_between().child(title(k, mode.label()));
-        name = if c.record.mode == mode {
+        name = if selected == mode {
             name.child(note(k, "Selected"))
         } else if confirm && mode == Mode::Full {
-            name.child(submit(k, "Confirm full access", select))
+            name.child(submit(
+                k,
+                if c.is_some() {
+                    "Confirm full access"
+                } else {
+                    "Confirm full access by default"
+                },
+                select,
+            ))
         } else {
             name.child(action(k, "Select", select))
         };

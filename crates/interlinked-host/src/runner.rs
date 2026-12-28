@@ -346,7 +346,22 @@ async fn codex(mut req: Request, ui: &Channel) -> Result<()> {
         let approvals = approvals.clone();
         let thread_id = thread_id.clone();
         async move {
+            if *approvals.stop.borrow() {
+                return Ok(ApprovalResponse::Decline);
+            }
             match thread_id.get() {
+                Some(id) if mode == Mode::Full => match request {
+                    ApprovalRequest::Command(cmd) if cmd.thread_id == *id =>
+                        Ok(ApprovalResponse::Decision(ApprovalDecision::Accept)),
+                    ApprovalRequest::FileChange(change) if change.thread_id == *id =>
+                        Ok(ApprovalResponse::Decision(ApprovalDecision::Accept)),
+                    ApprovalRequest::Permissions(req) if req.thread_id == *id =>
+                        Ok(ApprovalResponse::Permissions {
+                            permissions: req.permissions,
+                            scope: codex_sdk_rs::PermissionGrantScope::Turn,
+                        }),
+                    other => Ok(approvals.review(id, other).await),
+                },
                 Some(id) if mode == Mode::Edits && matches!(&request,
                     ApprovalRequest::FileChange(change) if change.thread_id == *id && change.grant_root.is_none()
                 ) => Ok(ApprovalResponse::Decision(ApprovalDecision::Accept)),
@@ -361,14 +376,14 @@ async fn codex(mut req: Request, ui: &Channel) -> Result<()> {
             if let Some(parent)=&req.fork{
                 client.thread_fork_with(parent,&codex_sdk_rs::ThreadForkOptions{
                     cwd: Some(req.cwd),model:req.choice.model(),sandbox:Some(sandbox),
-                    approval_mode:Some(approval),include_turns:Some(false),..Default::default()
+                    approval_mode:Some(approval.clone()),include_turns:Some(false),..Default::default()
                 }).await.context("Codex could not fork this thread")
             }else if req.new_session {
                 client.thread_start_with(&ThreadStartOptions {
                     cwd: Some(req.cwd),
                     model: req.choice.model(),
                     sandbox: Some(sandbox),
-                    approval_mode: approval,
+                    approval_mode: approval.clone(),
                     ..Default::default()
                 }).await.context("Codex could not start a session")
             } else {
@@ -376,7 +391,7 @@ async fn codex(mut req: Request, ui: &Channel) -> Result<()> {
                     cwd: Some(req.cwd),
                     model: req.choice.model(),
                     sandbox: Some(sandbox),
-                    approval_mode: Some(approval),
+                    approval_mode: Some(approval.clone()),
                     include_turns: Some(false),
                     ..Default::default()
                 }).await.context("Codex could not resume this session")
@@ -397,6 +412,8 @@ async fn codex(mut req: Request, ui: &Channel) -> Result<()> {
         let input = codex_input(&thread, ui, &req.prompt, &req.draft, req.transfer, &req.ledger).await?;
         let Some(input) = input else { return Ok(()); };
         let options = TurnOptions {
+            approval_mode: (mode == Mode::Full).then_some(approval),
+            sandbox: (mode == Mode::Full).then_some(sandbox),
             model: req.choice.model(),
             service_tier: req.choice.tier.clone(),
             effort: req.choice.effort.map(serde_json::Value::String)
@@ -585,6 +602,7 @@ async fn claude(mut req: Request, ui: &Channel) -> Result<()> {
         extra_args.insert("effort".into(), Some(effort));
     }
     let read_only = req.mode == Mode::ReadOnly;
+    let full_access = req.mode == Mode::Full;
     let permission_mode = match req.mode {
         Mode::ReadOnly => Some(PermissionMode::Plan),
         Mode::Supervised => Some(PermissionMode::Default),
@@ -628,8 +646,19 @@ async fn claude(mut req: Request, ui: &Channel) -> Result<()> {
     .with_can_use_tool(move |tool, input, _| {
         let approvals = approvals.clone();
         async move {
+            if *approvals.stop.borrow() {
+                return PermissionResult::deny_with_message("Turn stopped");
+            }
             if read_only && tool == "ExitPlanMode" {
                 return PermissionResult::deny_with_message("Read only selected in Interlinked");
+            }
+            if full_access
+                && !matches!(
+                    tool.as_str(),
+                    "AskUserQuestion" | "ExitPlanMode" | "EnterPlanMode"
+                )
+            {
+                return PermissionResult::allow();
             }
             if approvals
                 .ask(
@@ -1083,6 +1112,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn full_access_runs_tools_without_asking_again() {
+        for harness in [Harness::Codex, Harness::Claude, Harness::Antigravity] {
+            let (dir, mut request) = fixture(harness);
+            request.mode = Mode::Full;
+            let (tx, rx) = mpsc::channel();
+            let (channel, _stop) = Channel::new(move |update| {
+                if let Update::Approval(a) = update {
+                    tx.send(a.title).unwrap();
+                    let _ = a.answer.send(Reply::Decline);
+                }
+            });
+            let run = async {
+                match harness {
+                    Harness::Codex => codex(request, &channel).await,
+                    Harness::Claude => claude(request, &channel).await,
+                    Harness::Antigravity => antigravity::run(request, &channel).await,
+                    _ => unreachable!(),
+                }
+            };
+            timeout(Duration::from_secs(10), run)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(rx.try_recv().is_err(), "{harness:?} asked for approval");
+            let messages = calls(&dir);
+            match harness {
+                Harness::Codex => {
+                    let params = |method: &str| {
+                        &messages.iter().find(|r| r["method"] == method).unwrap()["params"]
+                    };
+                    assert_eq!(params("thread/resume")["sandbox"], "danger-full-access");
+                    assert_eq!(params("turn/start")["approvalPolicy"], "never");
+                    assert_eq!(
+                        params("turn/start")["sandboxPolicy"]["type"],
+                        "dangerFullAccess"
+                    );
+                    for id in ["check", "edit"] {
+                        assert!(messages
+                            .iter()
+                            .any(|m| m["id"] == id && m["result"]["decision"] == "accept"));
+                    }
+                }
+                Harness::Claude => {
+                    assert!(fs::read_to_string(dir.path().join("args"))
+                        .unwrap()
+                        .contains("bypassPermissions"));
+                    assert!(messages
+                        .iter()
+                        .any(|m| m["response"]["response"]["behavior"] == "allow"));
+                }
+                Harness::Antigravity => {
+                    assert!(messages.iter().any(|m| m["params"]["modeId"] == "yolo"));
+                    assert!(messages
+                        .iter()
+                        .any(|m| m["result"]["outcome"]["optionId"] == "allow"));
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn injection_falls_back_only_for_a_missing_method() {
         use agent_history_lib::{Part, Role, Transcript, Turn};
         let transcript = Transcript {
@@ -1265,7 +1356,8 @@ mod tests {
 
     #[tokio::test]
     async fn async_questions_steer_the_live_turn_and_round_trip_as_answers() {
-        let (dir, req) = fixture(Harness::Codex);
+        let (dir, mut req) = fixture(Harness::Codex);
+        req.mode = Mode::Full;
         fs::write(dir.path().join("questions"), "").unwrap();
         let (channel, _stop) = Channel::new(|update| {
             if let Update::Approval(a) = update {

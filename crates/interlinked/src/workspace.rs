@@ -147,6 +147,7 @@ pub enum Panel {
     Providers,
     New { path: TextEdit, harness: Harness },
     Permissions(bool),
+    PermissionDefaults(bool),
     Queue,
     Related,
     Context,
@@ -282,6 +283,24 @@ impl Drop for Workspace {
 }
 
 impl App {
+    pub fn set_default_permissions(&mut self, mode: Mode) {
+        let result = self
+            .settings
+            .update_section(crate::state::SETTINGS_SECTION, |prefs| {
+                prefs.insert("default_permissions".into(), serde_json::json!(mode));
+            });
+        if let Err(e) = result {
+            self.toast(
+                "Couldn't save default permissions",
+                Some(e.to_string()),
+                true,
+            );
+            return;
+        }
+        self.default_mode = mode;
+        self.panel = None;
+    }
+
     pub fn save_draft(&mut self, key: &SessionKey) {
         self.remote.notify(false);
         if let Some(c) = self.composers.get_mut(key) {
@@ -468,13 +487,10 @@ impl App {
             fork,
             bound: None,
         };
-        let mode = if relation
-            .as_ref()
-            .is_some_and(|r| r.kind == Kind::Side || r.ceiling == Mode::ReadOnly)
-        {
-            Mode::ReadOnly
-        } else {
-            Mode::Supervised
+        let mode = match &relation {
+            None => self.default_mode,
+            Some(r) if r.kind == Kind::Side || r.ceiling == Mode::ReadOnly => Mode::ReadOnly,
+            Some(_) => Mode::Supervised,
         };
         let record = Record {
             start: Some(start),
@@ -710,6 +726,30 @@ mod tests {
         let mut s = demo_app(false);
         scenes::open(&mut s, "Fix flaky webhook");
         s
+    }
+    #[test]
+    fn permission_defaults_apply_only_to_new_sessions_and_persist_per_profile() {
+        let mut s = app();
+        let original = s.selected.clone().unwrap();
+        assert_eq!(s.default_mode, Mode::Supervised);
+        s.set_default_permissions(Mode::Full);
+        assert_eq!(
+            s.settings.section(crate::state::SETTINGS_SECTION)["default_permissions"],
+            "Full"
+        );
+        assert_eq!(s.composers[&original].record.mode, Mode::Supervised);
+        s.open_new();
+        s.start_new();
+        let first = s.selected.clone().unwrap();
+        assert_eq!(s.composers[&first].record.mode, Mode::Full);
+        s.set_default_permissions(Mode::ReadOnly);
+        s.open_new();
+        s.start_new();
+        assert_eq!(
+            s.composers[s.selected.as_ref().unwrap()].record.mode,
+            Mode::ReadOnly
+        );
+        assert_eq!(s.composers[&first].record.mode, Mode::Full);
     }
     #[test]
     fn a_new_session_from_the_keyboard_is_an_editable_local_draft() {

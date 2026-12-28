@@ -210,6 +210,7 @@ pub struct App {
     pub work: crate::workspace::Workspace,
     pub panel: Option<crate::workspace::Panel>,
     pub models: crate::models::Models,
+    pub default_mode: crate::workspace::Mode,
     pub pairs: crate::handoff::Pairs,
     pub composers: HashMap<SessionKey, crate::conversation::Composer>,
     pub watches: crate::pr_watch::Watches,
@@ -394,6 +395,11 @@ impl App {
             dashboard: crate::dashboard::Dashboard::load(&settings),
             pairs: crate::handoff::Pairs::load(&settings),
             models: crate::models::Models::load(&settings, demo.is_some()),
+            default_mode: section
+                .get("default_permissions")
+                .cloned()
+                .and_then(|value| serde_json::from_value(value).ok())
+                .unwrap_or_default(),
             composers: HashMap::new(),
             watches: Default::default(),
             snoozes: crate::snooze::Snoozes::load(

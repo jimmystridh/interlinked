@@ -136,7 +136,13 @@ impl Acp<'_> {
                 Some("session/request_permission") if !id.is_null()=>{
                     let allow=params["options"].as_array().and_then(|opts|opts.iter().find(|o|o["kind"]=="allow_once")).and_then(|o|o["optionId"].as_str());
                     let tool=&params["toolCall"];
-                    let permitted=ours && method=="session/prompt" && self.mode!=Mode::ReadOnly && allow.is_some() && self.ui.ask(Prompt::Once,tool["title"].as_str().unwrap_or("Allow Antigravity tool?").into(),super::approvals::pretty(tool)).await==Reply::Allow;
+                    let permitted = ours && method == "session/prompt" && allow.is_some()
+                        && !*self.ui.stop.borrow() && self.mode != Mode::ReadOnly
+                        && (self.mode == Mode::Full || self.ui.ask(
+                            Prompt::Once,
+                            tool["title"].as_str().unwrap_or("Allow Antigravity tool?").into(),
+                            super::approvals::pretty(tool),
+                        ).await == Reply::Allow);
                     let decision=if permitted{json!({"outcome":"selected","optionId":allow})}else{json!({"outcome":"cancelled"})};
                     self.write(json!({"id":id,"result":{"outcome":decision}})).await?;
                 }

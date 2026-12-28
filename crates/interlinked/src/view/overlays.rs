@@ -638,6 +638,24 @@ fn settings_dialog(
                         .key("computer-settings"),
                 ),
         )
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(section("Default permissions"))
+                .child(
+                    Button::new(s.default_mode.label())
+                        .variant(ButtonVariant::Outline)
+                        .on_press(|s: &mut App| {
+                            s.commit_label_names();
+                            s.dialog = None;
+                            s.panel = Some(crate::workspace::Panel::PermissionDefaults(false));
+                        })
+                        .build(k)
+                        .key("permission-defaults"),
+                ),
+        )
         .child(section("Keyboard"))
         .child(
             row()

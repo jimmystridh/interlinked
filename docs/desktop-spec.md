@@ -222,6 +222,12 @@ warning icon. Remote Sessions replace the branching arrows with Computers.
 ⇧⌘A opens permissions. The default is Supervised. Read only selects the
 read-only sandbox or Plan mode. Accept edits handles ordinary file edits,
 Auto selects provider review, and Full access requires explicit confirmation.
+Full access accepts ordinary tool requests for that turn. Questions, MCP
+elicitation and Claude plan decisions still reach the user. Changes take
+effect on the next turn. Settings and the permissions panel both offer a
+profile default for new Sessions started from this Mac, including over SSH.
+Choosing Full access as the default requires its own confirmation. Existing
+Sessions, related Sessions and phone permission controls keep their rules.
 The Context panel shows usage and lets the user compact an idle Session.
 
 Related opens Side chats, Forks and Delegates. Each receives its own draft
