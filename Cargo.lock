@@ -2557,6 +2557,7 @@ dependencies = [
  "claude-agents-sdk",
  "codex-sdk-rs",
  "dirs 5.0.1",
+ "futures-util",
  "serde",
  "serde_json",
  "sha2",

@@ -924,8 +924,190 @@ fn code_and_conversation_arrive_together_at_the_verified_worktree() {
 
 #[test]
 #[cfg(unix)]
+fn stopping_a_codex_follow_up_finishes_the_job_before_shared_cleanup() {
+    check_stopped_follow_up(false);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_late_child_close_releases_the_stopped_writer_while_a_peer_is_parked() {
+    check_stopped_follow_up(true);
+}
+
+#[cfg(unix)]
+fn check_stopped_follow_up(late_close: bool) {
+    use interlinked_host::runner::TurnCommand;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let key = sample(root);
+    let sessions = root.join(".codex/sessions");
+    let second = fs::read_to_string(sessions.join("rollout-sample.jsonl"))
+        .unwrap()
+        .replace("session-1", "session-2");
+    fs::write(sessions.join("rollout-peer.jsonl"), second).unwrap();
+    fs::write(root.join("fixture"), include_str!("fixtures/codex.sh")).unwrap();
+    fs::set_permissions(root.join("fixture"), fs::Permissions::from_mode(0o700)).unwrap();
+    for flag in [
+        "concurrent-child",
+        "stop-follow-up",
+        "multiplex",
+        "defer-close",
+        "stall-steer",
+    ] {
+        fs::write(root.join(flag), "").unwrap();
+    }
+    let (mut child, mut out, mut input) = start(root, resume_job(root, &key, uuid::Uuid::new_v4()));
+    loop {
+        match protocol::read(&mut out).unwrap() {
+            Event::Agents(a) if a.waiting && a.running.len() == 2 => {
+                protocol::write(
+                    &mut input,
+                    &Control::Turn(TurnCommand::Steer("continue".into())),
+                )
+                .unwrap();
+            }
+            Event::Steered(Ok(())) => break,
+            Event::Done(r) => panic!("Follow-up ended early: {r:?}"),
+            Event::Heartbeat => panic!("Missing follow-up"),
+            _ => {}
+        }
+    }
+    let peer = SessionKey {
+        id: "session-2".into(),
+        ..key.clone()
+    };
+    let (mut sibling, mut other, mut controls) =
+        start(root, resume_job(root, &peer, uuid::Uuid::new_v4()));
+    let approval = loop {
+        match protocol::read(&mut other).unwrap() {
+            Event::Approval { id, .. } => break id,
+            Event::Done(r) => panic!("Sibling ended early: {r:?}"),
+            Event::Heartbeat => panic!("Missing approval"),
+            _ => {}
+        }
+    };
+    assert_eq!(
+        fs::read_to_string(root.join("lifecycle"))
+            .unwrap()
+            .matches("start ")
+            .count(),
+        1
+    );
+    protocol::write(
+        &mut input,
+        &Control::Turn(TurnCommand::Steer("one more".into())),
+    )
+    .unwrap();
+    let until = Instant::now() + Duration::from_secs(3);
+    while !root.join("steering").exists() {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let began = Instant::now();
+    protocol::write(&mut input, &Control::Stop).unwrap();
+    loop {
+        match protocol::read(&mut out).unwrap() {
+            Event::Done(r) => {
+                assert!(r.unwrap_err().contains("Stopped"));
+                break;
+            }
+            Event::Heartbeat => panic!("Stop waited for another Session"),
+            _ => {}
+        }
+    }
+    eprintln!(
+        "Stopped while steering with a missing child close: {:?}",
+        began.elapsed()
+    );
+    assert!(began.elapsed() < Duration::from_secs(2));
+    assert!(child.wait().unwrap().success());
+    let mut roots = agent_history_lib::HistoryRoots::under_home(root);
+    roots.data_dir = root.join("interlinked");
+    roots.turn_locks = roots.data_dir.join("turn-locks");
+    let history = agent_history_lib::AgentHistory::with_roots(roots);
+    let meta = history
+        .list_sessions(Some(Harness::Codex))
+        .into_iter()
+        .find(|m| m.id == key.id)
+        .unwrap();
+    assert!(history.lock_turn(&meta).is_err());
+    let calls = fs::read_to_string(root.join("requests")).unwrap();
+    assert_eq!(
+        calls.matches("\"method\":\"thread/unsubscribe\"").count(),
+        4
+    );
+    assert_eq!(calls.matches("\"method\":\"turn/start\"").count(), 3);
+    assert_eq!(calls.matches("\"method\":\"turn/steer\"").count(), 1);
+    assert!(!calls.contains("\"result\":{\"decision\""));
+    assert!(sibling.try_wait().unwrap().is_none());
+    let action = if late_close {
+        // Cross the shared unload deadline before delivering the original close.
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(history.lock_turn(&meta).is_err());
+        fs::write(root.join("send-close"), "").unwrap();
+        Control::Answer {
+            id: approval,
+            reply: Reply::Decline,
+        }
+    } else {
+        Control::Stop
+    };
+    protocol::write(&mut controls, &action).unwrap();
+    loop {
+        match protocol::read(&mut other).unwrap() {
+            Event::Done(r) => {
+                assert_eq!(r.is_ok(), late_close, "{r:?}");
+                break;
+            }
+            Event::Heartbeat => panic!("Sibling stuck stopping"),
+            _ => {}
+        }
+    }
+    assert!(sibling.wait().unwrap().success());
+    let until = Instant::now() + Duration::from_secs(6);
+    while history.lock_turn(&meta).is_err() {
+        assert!(
+            Instant::now() < until,
+            "Stopped writer guard never released"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if late_close {
+        assert!(history.idle_worker(peer.harness, &peer.id));
+        let mut sibling_meta = meta.clone();
+        sibling_meta.id = peer.id;
+        history.release_worker(&sibling_meta).unwrap();
+    }
+}
+
+#[cfg(unix)]
+fn resume_job(root: &Path, key: &SessionKey, id: uuid::Uuid) -> Request {
+    Request::Start {
+        id,
+        live_permissions: true,
+        live_agents: true,
+        lifecycle: true,
+        job: Box::new(interlinked_host::protocol::Job {
+            browser: None,
+            target: Target::Resume {
+                key: key.clone(),
+                cwd: root.display().to_string(),
+            },
+            choice: Choice::default_for(key.harness),
+            mode: Mode::Supervised,
+            text: "single submission".into(),
+            files: vec![],
+            usage: None,
+            compact: false,
+        }),
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn lifecycle_survives_detach_duplicate_start_idle_reuse_and_release() {
-    use interlinked_host::protocol::Job;
     use std::os::unix::fs::PermissionsExt;
     use uuid::Uuid;
     for harness in [Harness::Codex, Harness::Claude] {
@@ -944,25 +1126,7 @@ fn lifecycle_survives_detach_duplicate_start_idle_reuse_and_release() {
         fs::write(root.join("fixture"), script).unwrap();
         fs::set_permissions(root.join("fixture"), fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(root.join("late-child"), "").unwrap();
-        let request = |id| Request::Start {
-            id,
-            live_permissions: true,
-            live_agents: true,
-            lifecycle: true,
-            job: Box::new(Job {
-                browser: None,
-                target: Target::Resume {
-                    key: key.clone(),
-                    cwd: root.display().to_string(),
-                },
-                choice: Choice::default_for(harness),
-                mode: Mode::Supervised,
-                text: "single submission".into(),
-                files: vec![],
-                usage: None,
-                compact: false,
-            }),
-        };
+        let request = |id| resume_job(root, &key, id);
         let first = Uuid::new_v4();
         let (mut child, mut out, input) = start(root, request(first));
         loop {

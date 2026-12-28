@@ -138,7 +138,7 @@ fn skills(
 
 impl Composer {
     pub fn steering_issue(&self, draft: &Draft) -> Option<&'static str> {
-        if self.cancel.as_ref().is_none_or(|stop| *stop.borrow()) {
+        if !self.running() || self.stopping() {
             Some("No active turn to steer")
         } else if self.disconnected || self.restoring {
             Some("Wait for the worker to reconnect")

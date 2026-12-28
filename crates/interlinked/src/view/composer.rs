@@ -317,6 +317,8 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 .label("Message")
                 .placeholder(if c.disconnected {
                     "Draft a message while reconnecting…".to_owned()
+                } else if c.stopping() {
+                    "Draft a message while stopping…".to_owned()
                 } else if c.waiting_for_agents()
                     && c.record.queue.is_empty()
                     && c.approvals.is_empty()
@@ -409,7 +411,10 @@ pub fn view(s: &App, k: &'static Kit) -> El {
     let mut actions = row().center_y().gap(6.);
     if c.running() {
         let steer = key.clone();
-        if c.turn_commands.is_some() && c.approvals.is_empty() && !c.can_follow_up(&c.record.draft)
+        if !c.stopping()
+            && c.turn_commands.is_some()
+            && c.approvals.is_empty()
+            && !c.can_follow_up(&c.record.draft)
         {
             let issue = c.steering_issue(&c.record.draft);
             actions = actions.child(
@@ -429,6 +434,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         actions = actions.child(
             Button::new("Stop")
                 .variant(ButtonVariant::Outline)
+                .disabled(c.stopping())
                 .on_press(move |s: &mut App| {
                     if let Some(c) = s.composers.get_mut(&target) {
                         c.stop();
@@ -443,7 +449,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         actions = actions.child(
             IconButton::new(&glyphs::SEND)
                 .help(if c.can_follow_up(&c.record.draft) {
-                    "Send to Claude while agents work · ↩"
+                    "Send while agents work · ↩"
                 } else if c.running() || !c.record.queue.is_empty() {
                     "Queue message · ↩"
                 } else {

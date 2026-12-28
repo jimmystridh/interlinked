@@ -193,7 +193,10 @@ See [ADR 0007](adr/0007-session-workers.md) for capability and recovery limits.
 Events are routed by Harness, ID and turn generation. The app shows text as
 it streams and removes the preview when the same text reaches the Transcript.
 The local Harness owns the durable record. Switching rows preserves drafts,
-requests and active turns. Stop interrupts the selected turn. The app refuses
+requests and active turns. For Codex, Stop interrupts the selected Session's
+current turn and its running child turns together. The composer returns to
+editing while slow cleanup continues. A new send still requires the previous
+writer to release the Session. Queued prompts stay paused. The app refuses
 to archive, move or rename a Session during a turn. The progress row above the
 composer shows the selected Session's action, elapsed time and pending input.
 The row counts running background agents. Expand it to see their names,

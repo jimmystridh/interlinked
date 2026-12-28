@@ -1441,6 +1441,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stop_interrupts_the_current_codex_follow_up_and_both_reviews_without_waiting_for_replies(
+    ) {
+        let (dir, mut req) = fixture(Harness::Codex);
+        for flag in ["concurrent-child", "stop-follow-up", "silence-interrupts"] {
+            fs::write(dir.path().join(flag), "").unwrap();
+        }
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        req.commands = rx;
+        let (ready, mut foreground) = tokio::sync::mpsc::unbounded_channel();
+        let (ui, stop) = Channel::new(move |u| match u {
+            Update::Agents(a) if a.waiting && a.running.len() == 2 => {
+                tx.send(TurnCommand::Steer("keep going".into())).unwrap();
+            }
+            Update::Foreground(id) if id == "root-2" => ready.send(()).unwrap(),
+            _ => {}
+        });
+        let job = tokio::spawn(async move { codex(req, &ui).await });
+        timeout(Duration::from_secs(5), foreground.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let start = std::time::Instant::now();
+        stop.send(true).unwrap();
+        timeout(Duration::from_secs(2), job)
+            .await
+            .expect("Stop waited on a Codex turn")
+            .unwrap()
+            .unwrap();
+        eprintln!("Stop with three silent turns: {:?}", start.elapsed());
+        let log = calls(&dir);
+        let mut interrupted = log
+            .iter()
+            .filter(|e| e["method"] == "turn/interrupt")
+            .map(|e| {
+                (
+                    e["params"]["threadId"].as_str().unwrap(),
+                    e["params"]["turnId"].as_str().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        interrupted.sort();
+        assert_eq!(
+            interrupted,
+            [("early", "e"), ("later", "s"), ("session-1", "root-2")]
+        );
+        assert_eq!(
+            log.iter().filter(|e| e["method"] == "turn/start").count(),
+            2
+        );
+    }
+
+    #[tokio::test]
     async fn follow_up_uses_a_new_codex_turn_and_preserves_both_concurrent_reviews() {
         let (dir, mut req) = fixture(Harness::Codex);
         fs::write(dir.path().join("concurrent-child"), "").unwrap();

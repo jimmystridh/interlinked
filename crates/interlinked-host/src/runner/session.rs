@@ -87,6 +87,22 @@ fn status(path: &Path, owner: &Owner, generation: Uuid, reason: &str) {
 }
 
 impl Owner {
+    async fn close_after_job(self) {
+        if self.binding.is_none() || !matches!(self.engine, Engine::Codex(_)) {
+            return self.close().await;
+        }
+        // A shared server can outlive a stopped job. Finish the job promptly
+        // while the same close future keeps the writer guard until safe release.
+        let mut close = Box::pin(self.close());
+        if timeout(codex::STOP_GRACE, &mut close).await.is_err() {
+            CLOSING.fetch_add(1, Ordering::Release);
+            tokio::spawn(async move {
+                close.await;
+                CLOSING.fetch_sub(1, Ordering::Release);
+            });
+        }
+    }
+
     async fn close(self) {
         let _ = self.disconnect().await.unlock();
     }
@@ -627,7 +643,7 @@ impl Claim {
             if success && self.retain {
                 o.park(self.path.clone())
             } else {
-                runtime().block_on(o.close());
+                runtime().block_on(o.close_after_job());
             }
         }
     }

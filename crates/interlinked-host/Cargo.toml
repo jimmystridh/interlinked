@@ -12,6 +12,7 @@ anyhow = "1"
 which = "8"
 claude-agents-sdk = { git = "https://github.com/jimmystridh/claude-agents-sdk", rev = "bde33f79cf92367d8629ff303e5eec0dee26ebc4" }
 codex-sdk-rs = { version = "=0.2.1", default-features = false }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros","process","io-util"] }
 tokio-stream = "0.1"
 chrono = "0.4"

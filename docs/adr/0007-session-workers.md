@@ -48,9 +48,14 @@ Pool compatible app-servers within the host process. Disable sharing for
 per-Session MCP configuration and when the CLI cannot acknowledge an
 unsubscribe probe. Each thread has its own policy, turn and pending requests.
 Unknown and stale requests fail closed. Pending decisions keep their job alive.
-A Stop interrupts owned turns. Shared release waits for selective unload,
-including a closure event when required. An unconfirmed unload can retain the
-writer until the process exits. One thread's Stop cannot kill a shared server.
+Stop interrupts the current parent turn and all known live child turns
+concurrently, even during steering. The batch gets 500 ms for acknowledgments.
+Shared release requests selective unload of the parent and children together.
+If cleanup takes more than another 500 ms, the durable job finishes and the
+worker continues cleanup with the native writer lock. After three seconds
+without confirmed unload, the host stops admitting new Sessions to that
+server. It keeps listening for the original confirmations and retains the
+writer until they arrive or the server exits. Stop never kills a peer's server.
 
 A collaboration launch establishes child ownership. A child's terminal event
 publishes a result identified by native thread and turn. Display that result

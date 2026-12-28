@@ -1,15 +1,18 @@
 //! An app-server has a single reader. Install routes before writing turn/start.
 use super::*;
 use codex_sdk_rs::{
-    ApprovalDecision, ApprovalRequest, ApprovalResponse, AsyncThread, Notification,
-    ThreadUnsubscribeStatus,
+    ApprovalDecision, ApprovalRequest, ApprovalResponse, AsyncThread, AsyncTurnHandle,
+    Notification, ThreadUnsubscribeStatus,
 };
+use futures_util::future::join_all;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{Mutex, Weak};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 type Routes = Arc<Mutex<Table>>;
+
+pub(super) const STOP_GRACE: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 struct Table {
@@ -290,17 +293,11 @@ impl Server {
             .unwrap()
             .closing
             .insert(thread.into(), tx);
-        let result = timeout(INTERRUPT_WAIT, async {
-            match self.client.unsubscribe_thread(thread).await {
-                Ok(ThreadUnsubscribeStatus::Unsubscribed) => rx.await.is_ok(),
-                Ok(ThreadUnsubscribeStatus::NotLoaded | ThreadUnsubscribeStatus::NotSubscribed) => {
-                    true
-                }
-                Err(_) => false,
-            }
-        })
-        .await
-        .unwrap_or(false);
+        let result = match self.client.unsubscribe_thread(thread).await {
+            Ok(ThreadUnsubscribeStatus::Unsubscribed) => rx.await.is_ok(),
+            Ok(ThreadUnsubscribeStatus::NotLoaded | ThreadUnsubscribeStatus::NotSubscribed) => true,
+            Err(_) => false,
+        };
         self.routes.lock().unwrap().closing.remove(thread);
         result
     }
@@ -455,40 +452,59 @@ impl Connection {
             shared
         };
         if shared {
-            for id in self.children.iter().chain([&root]) {
-                if !server.unload(id).await && !server.routes.lock().unwrap().dead {
-                    // Do not admit more threads or trust a second unsubscribe after
-                    // losing the close notification. Hold every affected guard until exit.
-                    POOL.get()
-                        .unwrap()
-                        .lock()
-                        .unwrap()
-                        .retain(|_, s| !s.ptr_eq(&Arc::downgrade(&self.server)));
-                    server
-                        .routes
-                        .lock()
-                        .unwrap()
-                        .unconfirmed
-                        .insert(root.clone());
-                    loop {
-                        let draining = server.routes.lock().unwrap().unconfirmed.len();
-                        if Arc::strong_count(&self.server) <= draining {
-                            server.stop().await;
-                            break;
-                        }
-                        if server.routes.lock().unwrap().dead {
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(250)).await;
-                    }
-                    break;
-                }
-            }
+            self.unload_shared(&root).await;
         }
         server.routes.lock().unwrap().roots.remove(&root);
         if let Some(cell) = Arc::into_inner(self.server) {
             cell.get().unwrap().stop().await;
         }
+    }
+
+    async fn unload_shared(&self, root: &str) {
+        let server = self.server();
+        let mut unloads = join_all(
+            std::iter::once(root)
+                .chain(self.children.iter().map(String::as_str))
+                .map(|id| server.unload(id)),
+        );
+        let mut pending = match timeout(INTERRUPT_WAIT, &mut unloads).await {
+            Ok(results) if results.iter().all(|closed| *closed) => return,
+            Ok(_) => false,
+            Err(_) => true,
+        };
+        // Quarantine the server. Keep listening for the original confirmations:
+        // a second unsubscribe cannot prove that the first one finished.
+        POOL.get()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .retain(|_, s| !s.ptr_eq(&Arc::downgrade(&self.server)));
+        server
+            .routes
+            .lock()
+            .unwrap()
+            .unconfirmed
+            .insert(root.to_owned());
+        loop {
+            let draining = server.routes.lock().unwrap().unconfirmed.len();
+            if Arc::strong_count(&self.server) <= draining {
+                server.stop().await;
+                break;
+            }
+            if server.routes.lock().unwrap().dead {
+                break;
+            }
+            tokio::select! {
+                results = &mut unloads, if pending => {
+                    if results.into_iter().all(|closed| closed) {
+                        break;
+                    }
+                    pending = false;
+                }
+                _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+            }
+        }
+        server.routes.lock().unwrap().unconfirmed.remove(root);
     }
 
     pub(super) async fn execute(&mut self, req: &mut Request, ui: &Channel) -> Result<()> {
@@ -623,15 +639,29 @@ impl Connection {
         if parked {
             self.dormant = Some(route);
         }
-        for (thread, turn) in interrupts {
-            let _ = timeout(
-                INTERRUPT_WAIT,
-                self.server().client.interrupt_turn(&thread, &turn),
-            )
-            .await;
+        if !interrupts.is_empty() {
+            // A child can be waiting on its parent (or vice versa). Dispatch every
+            // live interrupt before waiting for any acknowledgment.
+            let client = &self.server().client;
+            let requests = interrupts
+                .iter()
+                .map(|(thread, turn)| client.interrupt_turn(thread, turn));
+            let _ = timeout(STOP_GRACE, join_all(requests)).await;
         }
         result
     }
+
+    async fn steer(active: &AsyncTurnHandle, text: String, ui: &Channel) -> Result<()> {
+        tokio::select! {
+            biased;
+            _ = ui.stopped() => bail!("Steering unconfirmed. Check the Session."),
+            result = timeout(Duration::from_secs(10), active.steer(text)) => {
+                result.context("Steering timed out")??;
+                Ok(())
+            }
+        }
+    }
+
     async fn turns(
         &self,
         options: &TurnOptions,
@@ -662,7 +692,7 @@ impl Connection {
             tokio::pin!(start);
             let turn = tokio::select! {
                 result=&mut start=>result?,
-                _=ui.stopped()=>timeout(INTERRUPT_WAIT,&mut start).await.context("Codex did not acknowledge the interrupted turn")??,
+                _=ui.stopped()=>timeout(STOP_GRACE,&mut start).await.context("Codex did not acknowledge the interrupted turn")??,
             };
             drop(turn.stream()?);
             {
@@ -738,8 +768,8 @@ impl Connection {
                 _=ui.stopped()=>return Ok(()),
                 Some(reply)=questions.join_next(), if !questions.is_empty()=>{
                     if let (Some(text),Some(active))=(reply?,turn.as_ref()){
-                        match timeout(Duration::from_secs(10),active.steer(text)).await{
-                            Ok(Ok(_))=>ui.working("Answer sent"),
+                        match Self::steer(active,text,ui).await{
+                            Ok(())=>ui.working("Answer sent"),
                             _=>ui.working("Could not confirm answer. Check the conversation."),
                         }
                     }
@@ -750,7 +780,7 @@ impl Connection {
                 Some(TurnCommand::Steer(text))=commands.recv()=>{
                     if native_activity || automatic.is_some(){ui.send(Update::Steered(Err("Wait for the native response before sending.".into())));continue}
                     if let Some(active)=&turn{
-                        let result=timeout(Duration::from_secs(10),active.steer(text)).await.context("Steering timed out").and_then(|r|r.map(|_|()).map_err(Into::into));
+                        let result=Self::steer(active,text,ui).await;
                         ui.send(Update::Steered(result.map_err(|e|e.to_string())));
                     }else{
                         match start(vec![codex_sdk_rs::InputItem::text(text)]).await {

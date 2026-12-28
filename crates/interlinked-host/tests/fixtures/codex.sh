@@ -37,18 +37,23 @@ while IFS= read -r line; do
         echo '{"method":"turn/started","params":{"threadId":"session-1","turn":{"id":"compact-1","status":"inProgress","items":[]}}}'
         echo '{"method":"turn/completed","params":{"threadId":"session-1","turn":{"id":"compact-1","status":"completed","items":[]}}}' ;;
       *'"method":"turn/steer"'*)
+        if [ -f stall-steer ]; then : > steering; continue; fi
         printf '{"id":"%s","result":{"turnId":"turn-1"}}\n' "$id"
         echo '{"method":"turn/completed","params":{"threadId":"session-1","turn":{"id":"turn-1","status":"completed","items":[]}}}' ;;
       *'"id":"review-'*)
         dest=${id#review-}
+        if [ -f defer-close ] && [ -f send-close ]; then
+            echo '{"method":"thread/closed","params":{"threadId":"early"}}'
+        fi
         printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"t-%s","status":"completed","items":[]}}}\n' "$dest" "$dest" ;;
       *'"method":"thread/unsubscribe"'*)
         if [ -f old-cli ]; then printf '{"id":"%s","error":{"code":-32601,"message":"Unsupported"}}\n' "$id"; continue; fi
         printf '{"id":"%s","result":{"status":"unsubscribed"}}\n' "$id"
+        if [ -f defer-close ] && [ "$thread" = early ]; then continue; fi
         printf '{"method":"thread/closed","params":{"threadId":"%s"}}\n' "$thread" ;;
       *'"method":"turn/start"'*)
         turns=$((turns+1))
-        if [ -f concurrent-child ]; then
+        if [ -f concurrent-child ] && [ "$thread" = session-1 ]; then
             printf '{"id":"%s","result":{"turn":{"id":"root-%s","status":"inProgress","items":[]}}}\n' "$id" "$turns"
             if [ "$turns" = 1 ]; then
                 echo '{"method":"turn/started","params":{"threadId":"early","turn":{"id":"e","status":"inProgress","items":[]}}}'
@@ -56,7 +61,7 @@ while IFS= read -r line; do
                 echo '{"method":"item/completed","params":{"threadId":"session-1","turnId":"root-1","completedAtMs":1,"item":{"id":"spawn","type":"collabAgentToolCall","tool":"spawnAgent","receiverThreadIds":["early","later"],"status":"completed"}}}'
                 echo '{"method":"turn/started","params":{"threadId":"later","turn":{"id":"s","status":"inProgress","items":[]}}}'
                 echo '{"method":"turn/completed","params":{"threadId":"session-1","turn":{"id":"root-1","status":"completed","items":[]}}}'
-            else
+            elif [ ! -f stop-follow-up ]; then
                 echo '{"method":"turn/completed","params":{"threadId":"early","turn":{"id":"e","status":"completed","items":[]}}}'
                 echo '{"method":"turn/completed","params":{"threadId":"early","turn":{"id":"e","status":"completed","items":[]}}}'
                 echo '{"method":"item/completed","params":{"threadId":"later","turnId":"s","completedAtMs":2,"item":{"id":"b","type":"agentMessage","text":"Second result"}}}'
@@ -125,6 +130,7 @@ while IFS= read -r line; do
       *'"id":"edit"'*)
         echo '{"method":"turn/completed","params":{"threadId":"session-1","turn":{"id":"turn-1","status":"completed","items":[]}}}' ;;
       *'"method":"turn/interrupt"'*)
+        if [ -f silence-interrupts ]; then continue; fi
         printf '{"id":"%s","result":{}}\n' "$id" ;;
     esac
 done

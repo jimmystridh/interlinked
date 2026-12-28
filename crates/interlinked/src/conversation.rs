@@ -185,10 +185,16 @@ impl Composer {
         self.cancel.is_some()
     }
 
+    pub fn stopping(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|stop| *stop.borrow())
+    }
+
     pub fn waiting_for_agents(&self) -> bool {
-        self.agents
-            .as_ref()
-            .is_some_and(|a| a.waiting && !a.running.is_empty())
+        !self.stopping()
+            && self
+                .agents
+                .as_ref()
+                .is_some_and(|a| a.waiting && !a.running.is_empty())
     }
 
     pub fn can_follow_up(&self, draft: &crate::workspace::Draft) -> bool {
@@ -943,10 +949,7 @@ impl App {
         else {
             return false;
         };
-        let stopped = composer
-            .cancel
-            .as_ref()
-            .is_some_and(|cancel| *cancel.borrow());
+        let stopped = composer.stopping();
         if stopped && !matches!(update, Update::Finished(_) | Update::Bound(_)) {
             return false;
         }
@@ -2243,6 +2246,41 @@ mod tests {
         assert_eq!(composer.approvals.front().unwrap().id, 2);
         composer.answer(2, Reply::Decline);
         assert_eq!(second.try_recv(), Ok(Reply::Decline));
+    }
+
+    #[test]
+    fn stopping_after_a_parent_reply_keeps_the_draft_and_pauses_the_queue() {
+        let (mut rt, key, mut rx) = steering_session();
+        rt.update(|s, _| {
+            s.turn_update(key.clone(), 17, Update::Settled);
+            s.turn_update(
+                key.clone(),
+                17,
+                Update::Agents(runner::AgentActivity {
+                    waiting: true,
+                    running: vec![runner::BackgroundAgent {
+                        id: "review".into(),
+                        ..Default::default()
+                    }],
+                }),
+            );
+            let c = s.composers.get_mut(&key).unwrap();
+            assert!(c.waiting_for_agents());
+            c.stop();
+            assert!(c.stopping() && !c.waiting_for_agents());
+            s.insert_text(&key, "check later");
+            s.send_prompt(&key);
+            s.insert_text(&key, "still typing");
+            assert!(!s.turn_update(key.clone(), 17, Update::Working("late update".into())));
+            assert!(s.turn_update(key.clone(), 17, Update::Finished(Err("Stopped".into()))));
+        });
+        rt.frame(1. / 60.);
+        let c = &rt.state.composers[&key];
+        assert!(!c.running() && c.agents.is_none() && c.paused);
+        assert_eq!(c.draft.text, "still typing");
+        assert_eq!(c.record.queue.front().unwrap().text, "check later");
+        assert!(rx.try_recv().is_err());
+        assert!(rt.find("stop-turn").is_none());
     }
 
     #[test]
