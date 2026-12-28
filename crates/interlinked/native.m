@@ -100,6 +100,20 @@ void interlinked_show_bundle(void) {
     if (bundled()) [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[NSBundle.mainBundle.bundleURL]];
 }
 
+void interlinked_choose_project(uint64_t token, const char *path) {
+    NSURL *project = [NSURL fileURLWithPath:@(path) isDirectory:YES];
+    NSOpenPanel *panel = NSOpenPanel.openPanel;
+    panel.canChooseFiles = NO;
+    panel.canChooseDirectories = YES;
+    panel.canCreateDirectories = NO;
+    panel.directoryURL = project;
+    panel.prompt = @"Choose Folder";
+    panel.message = [NSString stringWithFormat:@"Choose %@ to check access. The session will stay in this folder.", project.path];
+    [panel beginWithCompletionHandler:^(NSModalResponse result) {
+        if (result == NSModalResponseOK) emit(token, "project-chosen", panel.URL.path);
+    }];
+}
+
 void interlinked_authorize(uint64_t profile) {
     if (!bundled()) {
         emit(profile,"denied",@"Launch Interlinked.app to enable notifications.");

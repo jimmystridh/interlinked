@@ -135,6 +135,14 @@ Return focuses the composer, Return inside submits, Shift-Return adds a line.
 The external Resume command remains available. Other Harnesses retain the
 actions described above. Demo sends stay offline.
 
+Before starting Claude Code, the turn worker opens the project directory.
+It retries an interrupted open once within the same deadline. It never
+retries the prompt automatically.
+If the directory is missing, access is denied or the open stalls for 12
+seconds, the turn stops before sending the prompt. The draft stays available.
+Claude startup errors distinguish known file access, sign-in and missing
+Session failures without copying raw process diagnostics into the journal.
+
 The composer checks the chosen Harness's native Session when opened and
 every two seconds while selected and idle. An external writer shows a lock
 notice. Reading and drafting stay available. Send, Return, compaction and
@@ -542,6 +550,13 @@ scroll and capture the viewport. Taking control or closing the window
 revokes access, including requests from a running turn.
 
 ## Mac integrations
+
+**Settings → Full Disk Access → Check project folder…** checks the open
+local Session’s directory in a separate worker without contacting a Harness.
+The composer also offers this check when opening the folder stalls or access
+is denied. **Choose folder…** lets the user select the original folder in the
+Mac file picker and repeats the check. It never repaths a Session or resends
+a draft.
 
 **Settings → Full Disk Access → Check access…** opens a Mac-only guide.
 Local permission errors when opening a Session or checking a project folder

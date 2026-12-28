@@ -41,6 +41,8 @@ const SEARCH_HITS: usize = 50;
 pub enum Message {
     #[cfg(target_os = "macos")]
     DiskAccess(u64, crate::disk_access::Report),
+    #[cfg(target_os = "macos")]
+    ProjectAccess(u64, Result<(), String>),
     CodexDefault(crate::models::Choice),
     Browser(Box<crate::browser::Event>),
     PullUpdate(Box<crate::pr_watch::Update>),

@@ -79,6 +79,11 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
     let (heading, contents) = match panel {
         #[cfg(target_os = "macos")]
         Panel::DiskAccess(_) => ("Full Disk Access", disk_access::view(s, k)),
+        #[cfg(target_os = "macos")]
+        Panel::ProjectAccess { folder, result, .. } => (
+            "Project folder access",
+            disk_access::project(k, folder, result.as_ref()),
+        ),
         Panel::Source(w) => return source::view(s, w, k, layer),
         Panel::Rewind(edit) => ("Edit from here", rewind::view(edit, k)),
         Panel::CheckFolder {

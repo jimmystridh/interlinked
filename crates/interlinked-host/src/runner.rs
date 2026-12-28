@@ -3,8 +3,10 @@
 mod antigravity;
 mod approvals;
 mod claude_agents;
+mod project_access;
 pub use approvals::{Approval, Prompt, QuestionOption, Reply};
 pub use claude_agents::{AgentActivity, BackgroundAgent};
+pub use project_access::{check_project_folder, is_project_access_error};
 
 use crate::models::{Choice, Model, ModelId};
 use crate::workspace::{ContextUsage, Draft, Mode};
@@ -250,10 +252,14 @@ pub fn run(history: &AgentHistory, spec: RunSpec, channel: Channel) -> Result<()
         .clone()
         .context("Session has no working directory")?;
     let dir = std::path::Path::new(&cwd);
-    ensure!(
-        dir.is_absolute() && dir.is_dir(),
-        "Working directory is unavailable: {cwd}"
-    );
+    if harness == Harness::Claude {
+        project_access::before_launch(dir, &channel)?;
+    } else {
+        ensure!(
+            dir.is_absolute() && dir.is_dir(),
+            "Working directory is unavailable: {cwd}"
+        );
+    }
     let hidden_skills = crate::mcp::catalog::hidden(&settings, &cwd);
     ensure!(
         draft.skills.iter().all(|(name,_)| !hidden_skills.contains(name)),
@@ -781,6 +787,27 @@ impl ClaudeTurn {
     }
 }
 
+// CLI stderr can include credentials, hook output and conversation text.
+// Only known diagnostics may cross into the persistent turn journal.
+fn claude_startup_hint(line: &str) -> Option<&'static str> {
+    let line = line.to_ascii_lowercase();
+    if line.contains("eintr") || line.contains("interrupted system call") {
+        Some(project_access::CLAUDE_INTERRUPTED)
+    } else if line.contains("eperm")
+        || line.contains("eacces")
+        || line.contains("permission denied")
+        || line.contains("operation not permitted")
+    {
+        Some(project_access::CLAUDE_DENIED)
+    } else if line.contains("no conversation found") || line.contains("session not found") {
+        Some("Claude Code could not find this session. Check the selected profile and project folder.")
+    } else if line.contains("failed to authenticate") || line.contains("not logged in") {
+        Some("Claude Code could not authenticate. Sign in again with the selected profile.")
+    } else {
+        None
+    }
+}
+
 async fn claude(mut req: Request, ui: &Channel) -> Result<()> {
     let approvals = ui.clone();
     let mut env = claude_env(&req.home, &req.path);
@@ -796,7 +823,16 @@ async fn claude(mut req: Request, ui: &Channel) -> Result<()> {
     let (policy, active) = watch::channel(req.mode);
     extra_args.insert("permission-mode".into(), Some(claude_mode(req.mode).into()));
     let mcp_file = crate::mcp::claude_file(&req.servers)?;
+    let startup_hint = Arc::new(OnceLock::new());
+    let hint = Arc::downgrade(&startup_hint);
     let options = ClaudeAgentOptions {
+        stderr: Some(Arc::new(move |line| {
+            if let Some(hint) = hint.upgrade() {
+                if let Some(message) = claude_startup_hint(&line) {
+                    let _ = hint.set(message);
+                }
+            }
+        })),
         settings: crate::mcp::catalog::claude_skills(&req.hidden_skills),
         mcp_servers: mcp_file
             .as_ref()
@@ -876,7 +912,7 @@ async fn claude(mut req: Request, ui: &Channel) -> Result<()> {
             let _ = timeout(INTERRUPT_WAIT, client.query.interrupt()).await;
             Ok(())
         }
-        result = claude_turn(&mut client, ui, &req.id, &req.prompt, req.compact, &mut req.commands) => result,
+        result = claude_turn(&mut client, ui, &req.id, &req.prompt, req.compact, &mut req.commands, startup_hint) => result,
     };
     let _ = timeout(INTERRUPT_WAIT, client.query.stop()).await;
     result
@@ -889,12 +925,16 @@ async fn claude_turn(
     prompt: &str,
     compact: bool,
     commands: &mut tokio::sync::mpsc::UnboundedReceiver<TurnCommand>,
+    hint: Arc<OnceLock<&'static str>>,
 ) -> Result<()> {
-    client
-        .query
-        .initialize()
-        .await
-        .context("Could not initialize Claude Code")?;
+    client.query.initialize().await.with_context(|| {
+        let detail = hint
+            .get()
+            .copied()
+            .unwrap_or("Could not initialize Claude Code.");
+        format!("{detail} No prompt was sent.")
+    })?;
+    drop(hint);
     client
         .query
         .send_message(if compact { "/compact" } else { prompt })
@@ -1699,6 +1739,23 @@ mod tests {
                 .iter()
                 .any(|m| m["response"]["response"]["behavior"] == behavior));
         }
+    }
+
+    #[tokio::test]
+    async fn claude_startup_failure_explains_denial_without_leaking_stderr_or_sending() {
+        let (dir, req) = fixture(Harness::Claude);
+        fs::write(dir.path().join("startup-error"), "").unwrap();
+        let (channel, _stop) = Channel::new(|update| assert!(!matches!(update, Update::Bound(_))));
+        let error = timeout(Duration::from_secs(8), claude(req, &channel))
+            .await
+            .unwrap()
+            .unwrap_err();
+        let detail = format!("{error:#}");
+        assert!(detail.contains("file access"), "{detail}");
+        assert!(detail.contains("No prompt was sent"));
+        assert!(!detail.contains("private-token"));
+        assert!(calls(&dir).iter().all(|m| m["type"] == "control_request"));
+        assert!(claude_startup_hint("arbitrary hook output").is_none());
     }
 
     #[tokio::test]

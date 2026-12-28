@@ -196,6 +196,16 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                         .color(k.c.danger.fg),
                 ),
         );
+        #[cfg(target_os = "macos")]
+        if s.local_project_folder().is_some() && crate::runner::is_project_access_error(error) {
+            let message = error.clone();
+            body = body.child(
+                action(k, "Review project access…", move |s| {
+                    s.review_project_access(&message)
+                })
+                .key("check-project-folder"),
+            );
+        }
     }
     if !c.running()
         && (c.record.start.as_ref().is_some_and(|s| s.bound.is_some())

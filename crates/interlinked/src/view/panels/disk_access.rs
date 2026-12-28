@@ -19,6 +19,14 @@ pub fn settings_row(s: &App, k: &'static Kit) -> El {
     line()
         .child(title(k, "Full Disk Access"))
         .child(el().grow(1.))
+        .children(s.local_project_folder().map(|_| {
+            Button::new("Check project folder…")
+                .variant(ButtonVariant::Ghost)
+                .help("Check the open session’s folder without sending a message")
+                .on_press(App::open_project_access)
+                .build(k)
+                .key("settings-project-access")
+        }))
         .children(
             s.disk_access
                 .report
@@ -33,6 +41,56 @@ pub fn settings_row(s: &App, k: &'static Kit) -> El {
                 .build(k)
                 .key("settings-disk-access"),
         )
+}
+
+pub fn project(k: &'static Kit, folder: &str, result: Option<&Result<(), String>>) -> El {
+    let status = match result {
+        None => "Opening folder…",
+        Some(Ok(())) => "Interlinked opened the folder. You can try sending again.",
+        Some(Err(message)) => message.as_str(),
+    };
+    let mut body = col()
+        .w_full()
+        .gap(12.)
+        .child(note(k, folder).selectable(true))
+        .child(
+            text(status.to_owned())
+                .font(k.ty.ui)
+                .color(k.c.text_base)
+                .wrap_anywhere()
+                .selectable(true),
+        );
+    if matches!(result, Some(Err(_))) {
+        body = body
+            .child(note(k, "Choose this folder in the Mac file picker to allow access. If it’s unavailable, check Privacy & Security or reconnect its drive."))
+            .child(line()
+                .child(Button::new("Choose folder…").variant(ButtonVariant::Submit)
+                    .on_press(|s: &mut App| s.choose_project_access()).build(k).key("choose-project-folder"))
+                .child(Button::new("Review file access…").variant(ButtonVariant::Ghost)
+                    .on_press(App::open_disk_access).build(k).key("project-disk-access")));
+    }
+    body.child(note(
+        k,
+        "This check leaves the session and draft unchanged.",
+    ))
+    .child(
+        line()
+            .justify_end()
+            .child(
+                Button::new("Check again")
+                    .disabled(result.is_none())
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(App::recheck_project_access)
+                    .build(k)
+                    .key("recheck-project"),
+            )
+            .child(
+                Button::new("Done")
+                    .on_press(App::close_workspace_panel)
+                    .build(k)
+                    .key("project-access-done"),
+            ),
+    )
 }
 
 fn step(k: &Kit, number: &str, description: &str) -> El {

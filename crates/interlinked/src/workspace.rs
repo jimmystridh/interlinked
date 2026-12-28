@@ -161,6 +161,12 @@ impl Record {
 pub enum Panel {
     #[cfg(target_os = "macos")]
     DiskAccess(Option<Box<Panel>>),
+    #[cfg(target_os = "macos")]
+    ProjectAccess {
+        folder: String,
+        id: u64,
+        result: Option<Result<(), String>>,
+    },
     CheckFolder {
         path: String,
         harness: Harness,

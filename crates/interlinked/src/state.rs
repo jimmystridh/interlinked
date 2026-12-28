@@ -650,6 +650,8 @@ impl App {
             }
             #[cfg(target_os = "macos")]
             Message::DiskAccess(id, report) => self.apply_disk_access(id, report),
+            #[cfg(target_os = "macos")]
+            Message::ProjectAccess(id, result) => self.apply_project_access(id, result),
             Message::Usage(update) => {
                 self.dashboard.apply(update);
                 matches!(self.panel, Some(crate::workspace::Panel::Usage))

@@ -194,6 +194,14 @@ fn serve() -> Result<()> {
 pub fn command() -> Option<Result<()>> {
     let mut args = std::env::args().skip(1);
     match args.next()?.as_str() {
+        #[cfg(target_os = "macos")]
+        "--check-project-folder" => Some((|| {
+            ensure!(!crate::is_demo(), "Folder checks are disabled in demo mode");
+            let folder = args.next().context("Missing project folder")?;
+            runner::check_project_folder(Path::new(&folder))?;
+            println!("Project folder opened successfully.");
+            Ok(())
+        })()),
         "--turn-worker" => Some(
             args.next()
                 .context("Missing turn ID")

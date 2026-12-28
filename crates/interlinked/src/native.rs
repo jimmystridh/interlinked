@@ -509,6 +509,19 @@ impl App {
 
     pub fn native_event(&mut self, Event { kind, value, token }: Event) {
         #[cfg(target_os = "macos")]
+        if kind == "project-chosen" {
+            if let Some(Panel::ProjectAccess { folder, id, .. }) = &self.panel {
+                if *id == token {
+                    if std::path::Path::new(&value) == std::path::Path::new(folder) {
+                        self.recheck_project_access();
+                    } else {
+                        self.apply_project_access(token, Err(format!("Choose the original project folder {folder}. The session path is unchanged.")));
+                    }
+                }
+            }
+            return;
+        }
+        #[cfg(target_os = "macos")]
         if kind == "mac-active" {
             self.check_disk_access();
             return;

@@ -1,4 +1,4 @@
-//! macOS access is process-specific. Check from the app only while the guide is open.
+//! macOS access is process-specific. Test the project separately from broad disk access.
 use agent_history_lib::HistoryRoots;
 use rune::DragItem;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,7 @@ extern "C" {
     fn interlinked_folder_access() -> bool;
     fn interlinked_open_privacy() -> bool;
     fn interlinked_show_bundle();
+    fn interlinked_choose_project(id: u64, folder: *const std::ffi::c_char);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -113,7 +114,93 @@ fn probe(roots: &HistoryRoots) -> Report {
     }
 }
 
+// Run in a fresh process like the turn worker. If macOS is waiting for
+// consent the directory open may stay blocked even after the check expires.
+fn check_as_worker(folder: &str) -> anyhow::Result<()> {
+    let output = std::process::Command::new(std::env::current_exe()?)
+        .args(["--check-project-folder", folder])
+        .output()?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        anyhow::ensure!(
+            !detail.trim().is_empty(),
+            "The folder check stopped unexpectedly."
+        );
+        anyhow::bail!("{}", detail.trim());
+    }
+    Ok(())
+}
+
 impl App {
+    pub fn local_project_folder(&self) -> Option<&str> {
+        let folder = self.open.as_ref()?.meta.path.as_deref()?;
+        (self.demo.is_none()
+            && crate::computers::split(folder).is_none()
+            && Path::new(folder).is_absolute())
+        .then_some(folder)
+    }
+
+    pub fn open_project_access(&mut self) {
+        if let Some(folder) = self.local_project_folder().map(str::to_owned) {
+            self.commit_label_names();
+            self.dialog = None;
+            self.probe_project(folder);
+        }
+    }
+
+    pub fn review_project_access(&mut self, message: &str) {
+        if let Some(folder) = self.local_project_folder() {
+            self.panel = Some(Panel::ProjectAccess {
+                folder: folder.to_owned(),
+                id: crate::native::id(),
+                result: Some(Err(message.to_owned())),
+            });
+        }
+    }
+
+    fn probe_project(&mut self, folder: String) {
+        let id = crate::native::id();
+        self.panel = Some(Panel::ProjectAccess {
+            folder: folder.clone(),
+            id,
+            result: None,
+        });
+        let outbox = self.workers.outbox();
+        std::thread::spawn(move || {
+            let result = check_as_worker(&folder).map_err(|e| e.to_string());
+            outbox.send(Message::ProjectAccess(id, result));
+        });
+    }
+
+    pub fn apply_project_access(&mut self, token: u64, check: Result<(), String>) -> bool {
+        let Some(Panel::ProjectAccess { id, result, .. }) = &mut self.panel else {
+            return false;
+        };
+        if token != *id {
+            return false;
+        }
+        *result = Some(check);
+        true
+    }
+
+    pub fn choose_project_access(&self) {
+        if let Some(Panel::ProjectAccess { folder, id, .. }) = &self.panel {
+            if self.demo.is_none() {
+                if let Ok(path) = std::ffi::CString::new(folder.as_str()) {
+                    unsafe { interlinked_choose_project(*id, path.as_ptr()) };
+                }
+            }
+        }
+    }
+
+    pub fn recheck_project_access(&mut self) {
+        if let Some(Panel::ProjectAccess { folder, .. }) = &self.panel {
+            if self.demo.is_none() {
+                self.probe_project(folder.clone());
+            }
+        }
+    }
+
     pub fn open_disk_access(&mut self) {
         self.commit_label_names();
         self.dialog = None;
@@ -267,6 +354,37 @@ mod tests {
         };
         assert_eq!(path.text, folder);
         assert!(path.focused);
+    }
+
+    #[test]
+    fn checking_access_never_redirects_or_sends_the_session_draft() {
+        let mut s = crate::demo_app(false);
+        crate::scenes::open(&mut s, "Fix flaky webhook");
+        let key = s.selected.clone().unwrap();
+        let folder = s.open.as_ref().unwrap().meta.path.clone().unwrap();
+        s.composers.get_mut(&key).unwrap().draft = rune::TextEdit::new("continue");
+        s.open_project_access();
+        assert!(s.panel.is_none(), "demo never launches a probe");
+        s.panel = Some(Panel::ProjectAccess {
+            folder: folder.clone(),
+            id: 8,
+            result: None,
+        });
+        assert!(!s.apply_project_access(7, Ok(())));
+        s.native_event(crate::native::Event {
+            token: 8,
+            kind: "project-chosen".into(),
+            value: "/Different".into(),
+        });
+        assert!(
+            matches!(&s.panel, Some(Panel::ProjectAccess {folder: original, result: Some(Err(_)), ..}) if original == &folder)
+        );
+        assert!(s.apply_project_access(8, Ok(())));
+        s.close_workspace_panel();
+        assert!(!s.apply_project_access(8, Err("late".into())));
+        assert_eq!(s.open.as_ref().unwrap().meta.path.as_ref(), Some(&folder));
+        assert_eq!(s.composers[&key].draft.text, "continue");
+        assert!(!s.composers[&key].running());
     }
 
     #[test]

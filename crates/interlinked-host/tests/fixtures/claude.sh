@@ -14,6 +14,10 @@ while IFS= read -r line; do
     printf '%s\n' "$line" >> requests
     case "$line" in
       *'"type":"control_request"'*)
+        if [ -f startup-error ]; then
+            echo 'EPERM: operation not permitted, scandir /private-token' >&2
+            exit 1
+        fi
         id=$(printf '%s\n' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
         case "$line" in
           *'"set_permission_mode"'*)
