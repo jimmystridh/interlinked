@@ -1,7 +1,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::thread;
 
-use agent_history_lib::{Harness, Part, Role, SessionOperation, Transcript};
+use agent_history_lib::{
+    is_codex_browser_completion, Harness, Part, Role, SessionOperation, Transcript,
+};
 use rune::TextEdit;
 use tokio::sync::watch;
 
@@ -68,6 +70,7 @@ pub struct Preview {
     baseline: usize,
     pub prompt: String,
     pub reply: String,
+    possible_marker: String,
     final_text: bool,
 }
 
@@ -79,7 +82,33 @@ impl Preview {
             baseline: transcript.turns.len(),
             prompt,
             reply: String::new(),
+            possible_marker: String::new(),
             final_text: false,
+        }
+    }
+
+    fn append_delta(&mut self, harness: Harness, delta: &str) {
+        if self.final_text {
+            self.reply.clear();
+            self.final_text = false;
+        }
+        if harness == Harness::Codex && self.reply.is_empty() {
+            self.possible_marker.push_str(delta);
+            if !is_codex_browser_completion(&self.possible_marker, true) {
+                self.reply = std::mem::take(&mut self.possible_marker);
+            }
+        } else {
+            self.reply.push_str(delta);
+        }
+    }
+
+    fn finish_message(&mut self, harness: Harness, text: String) {
+        self.possible_marker.clear();
+        self.final_text = true;
+        if harness == Harness::Codex && is_codex_browser_completion(&text, false) {
+            self.reply.clear();
+        } else {
+            self.reply = text;
         }
     }
 
@@ -839,10 +868,15 @@ impl App {
         if stopped && !matches!(update, Update::Finished(_) | Update::Bound(_)) {
             return false;
         }
+        let harness = composer
+            .choice
+            .as_ref()
+            .map_or(key.harness, |choice| choice.id.harness);
         match update {
             Update::Replaying => {
                 if let Some(p) = &mut composer.preview {
                     p.reply.clear();
+                    p.possible_marker.clear();
                     p.final_text = false;
                 }
                 composer.approvals.clear();
@@ -970,18 +1004,15 @@ impl App {
             }
             Update::Delta(delta) => {
                 if let Some(preview) = &mut composer.preview {
-                    if preview.final_text {
-                        preview.reply.clear();
-                        preview.final_text = false;
+                    preview.append_delta(harness, &delta);
+                    if !preview.reply.is_empty() {
+                        composer.status = "Responding".into();
                     }
-                    preview.reply.push_str(&delta);
                 }
-                composer.status = "Responding".into();
             }
             Update::Text(text) => {
                 if let Some(preview) = &mut composer.preview {
-                    preview.reply = text;
-                    preview.final_text = true;
+                    preview.finish_message(harness, text);
                 }
             }
             Update::FileChange {
@@ -1733,6 +1764,38 @@ mod tests {
         s.drain();
         assert_eq!(s.composers[&a].error.as_deref(), Some("offline"));
         assert_eq!(s.selected.as_ref(), Some(&b));
+    }
+
+    #[test]
+    fn browser_completion_never_flashes_in_a_streaming_codex_reply() {
+        let mut s = demo_app(false);
+        scenes::open(&mut s, "Fix flaky webhook");
+        let key = s.selected.clone().unwrap();
+        assert_eq!(key.harness, Harness::Codex);
+        s.composers.get_mut(&key).unwrap().draft = TextEdit::new("Check browser");
+        s.send_prompt(&key);
+        let marker = r#"::browser-complete{title="Checked \"{a}\" and {b}" }"#;
+        let mut check = |update, expected: &str| {
+            assert!(s.turn_update(key.clone(), 1, update));
+            let preview = s.composers[&key].preview.as_ref().unwrap();
+            assert_eq!(
+                preview.pending(&Transcript::default()),
+                ("Check browser", expected)
+            );
+        };
+        for c in format!(" {marker}\n").chars() {
+            check(Update::Delta(c.to_string()), "");
+        }
+        check(Update::Text(marker.into()), "");
+        check(Update::Delta("Done".into()), "Done");
+        check(Update::Text("Done".into()), "Done");
+        check(Update::Delta("::browser-".into()), "");
+        check(Update::Delta("example".into()), "::browser-example");
+        check(Update::Text("::browser-".into()), "::browser-");
+        check(Update::Delta(marker.into()), "");
+        let explanation = format!("{marker} signals completion.");
+        check(Update::Delta(" signals completion.".into()), &explanation);
+        check(Update::Text(explanation.clone()), &explanation);
     }
 
     #[test]

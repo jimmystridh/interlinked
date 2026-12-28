@@ -229,7 +229,9 @@ impl Route {
             let mut turns = Vec::new();
             for message in messages {
                 bytes += message.size();
-                turns.push(message.into_turn());
+                if let Some(turn) = remote_turn(key.harness, message) {
+                    turns.push(turn);
+                }
             }
             turns.append(&mut t.turns);
             t.turns = turns;
@@ -1164,10 +1166,49 @@ pub fn demo(s: &mut App) {
     s.rebuild_items();
 }
 
+// Older SSH helpers can still send browser markers as ordinary assistant Parts.
+fn remote_turn(harness: Harness, message: interlinked_host::protocol::Message) -> Option<Turn> {
+    let mut turn = message.into_turn();
+    if harness == Harness::Codex && turn.role == Role::Assistant {
+        turn.parts.retain(|part| {
+            !matches!(part, Part::Text { text, .. } if agent_history_lib::is_codex_browser_completion(text, false))
+        });
+    }
+    (!turn.parts.is_empty()).then_some(turn)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use agent_history_lib::SessionOperation;
+
+    #[test]
+    fn older_hosts_hide_only_standalone_codex_browser_markers() {
+        use interlinked_host::protocol::Message;
+        let mut turn = Turn {
+            key: "t".into(),
+            role: Role::Assistant,
+            timestamp_ms: None,
+            model: None,
+            parts: vec![Part::Text {
+                key: "marker".into(),
+                text: r#"::browser-complete{title="Checked the page"}"#.into(),
+            }],
+        };
+        for structured in [false, true] {
+            let message = || Message::from_turn(&turn, structured).unwrap();
+            assert!(remote_turn(Harness::Codex, message()).is_none());
+            assert!(remote_turn(Harness::Claude, message()).is_some());
+        }
+        turn.parts.push(Part::Text {
+            key: "reply".into(),
+            text: "Done".into(),
+        });
+        let message = Message::from_turn(&turn, true).unwrap();
+        let reply = remote_turn(Harness::Codex, message).unwrap();
+        assert_eq!(reply.parts.len(), 1);
+        assert_eq!(reply.parts[0].key(), "reply");
+    }
 
     #[test]
     fn computer_filter_scopes_sessions_search_and_drafts() {

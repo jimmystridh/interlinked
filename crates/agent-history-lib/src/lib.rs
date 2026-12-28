@@ -66,7 +66,7 @@ pub use antigravity::AntigravityReader;
 pub use antigravity_write::AntigravityWriter;
 pub use claude_desktop::{open_in_claude_desktop, resume_link, ClaudeDesktop};
 pub use codex::CodexReader;
-pub use codex_parse::question_replies;
+pub use codex_parse::{is_codex_browser_completion, question_replies};
 pub use codex_store::CodexHome;
 pub use codex_write::{CodexChange, CodexWriter};
 pub use error::{HistoryError, Result};

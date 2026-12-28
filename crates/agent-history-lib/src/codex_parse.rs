@@ -196,7 +196,7 @@ impl CodexParser {
             }
             "AgentMessage" => {
                 let body = content_text(item.get("content"));
-                if !body.trim().is_empty() {
+                if !body.trim().is_empty() && !is_codex_browser_completion(&body, false) {
                     self.items.push(
                         &turn_key,
                         Role::Assistant,
@@ -364,7 +364,7 @@ impl CodexParser {
                     push_user_record(&mut self.legacy, &key, &key, meta, assistant, &body);
                     return;
                 }
-                if body.trim().is_empty() {
+                if body.trim().is_empty() || is_codex_browser_completion(&body, false) {
                     return;
                 }
                 self.legacy.push(
@@ -537,6 +537,36 @@ fn push_user_record(
         ),
         UserRecord::Hidden => {}
     }
+}
+
+/// Computer Use ends a browser activity with a standalone assistant message.
+/// While streaming, hold possible prefixes until the message is unambiguous.
+pub fn is_codex_browser_completion(text: &str, streaming: bool) -> bool {
+    const START: &str = "::browser-complete{title=\"";
+    if text.len() > 1_000 {
+        return false;
+    }
+    let text = text.trim();
+    let Some(title) = text.strip_prefix(START) else {
+        return streaming && START.starts_with(text);
+    };
+    let mut chars = title.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                let rest = chars.as_str().trim_start_matches([' ', '\t']);
+                return rest == "}" || (streaming && rest.is_empty());
+            }
+            '\n' | '\r' => return false,
+            '\\' => {
+                if matches!(chars.next(), Some('\n' | '\r')) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    streaming
 }
 
 /// Decode only complete Codex reply records. Quoted examples and malformed messages stay intact.
@@ -826,6 +856,59 @@ mod tests {
         assert_eq!(call.status, ToolStatus::Failed, "exit code 1");
         assert_eq!(call.output.as_deref(), Some("a.rs:1"));
         assert_eq!(call.exit_code, Some(1));
+    }
+
+    #[test]
+    fn browser_completion_is_hidden_only_as_a_standalone_assistant_message() {
+        let marker = r#"::browser-complete{title="Found native controls unavailable"}"#;
+        let escaped = r#"::browser-complete{title="Checked \"{a}\" and {b}" }"#;
+        let example = format!("Example:\n```\n{marker}\n```");
+        let incomplete = r#"::browser-complete{title="unfinished"#;
+        let prose = format!("{marker} is like {escaped}");
+        for structured in [false, true] {
+            let mut parser = CodexParser::new();
+            let mut feed = |id: &str, user: bool, text: &str| {
+                let record = if structured {
+                    let kind = if user { "UserMessage" } else { "AgentMessage" };
+                    json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"t",
+                        "item":{"type":kind,"id":id,"content":[{"type":"Text","text":text}]}}})
+                } else {
+                    let role = if user { "user" } else { "assistant" };
+                    json!({"type":"response_item","payload":{"type":"message","role":role,
+                        "id":id,"content":[{"text":text}]}})
+                };
+                parser.feed(&record.to_string());
+            };
+            feed("prompt", true, marker);
+            feed("browser", false, marker);
+            feed("escaped", false, &format!(" {escaped}\n"));
+            feed("example", false, &example);
+            feed("prose", false, &prose);
+            feed("unfinished", false, incomplete);
+            feed("answer", false, "Done");
+
+            let t = parser.snapshot();
+            assert_eq!(t.first_user_text(), Some(marker));
+            let messages: Vec<_> = t.turns[1]
+                .parts
+                .iter()
+                .map(|p| {
+                    let Part::Text { key, text } = p else {
+                        panic!("unexpected part")
+                    };
+                    (key.as_str(), text.as_str())
+                })
+                .collect();
+            assert_eq!(
+                messages,
+                [
+                    ("example", example.as_str()),
+                    ("prose", prose.as_str()),
+                    ("unfinished", incomplete),
+                    ("answer", "Done"),
+                ]
+            );
+        }
     }
 
     #[test]
