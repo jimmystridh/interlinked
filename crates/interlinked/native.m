@@ -2,6 +2,9 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Speech/Speech.h>
 #import <UserNotifications/UserNotifications.h>
+#import <fcntl.h>
+#import <unistd.h>
+#import <errno.h>
 
 typedef void (*InterlinkedEvent)(uint64_t, const char *, const char *);
 static InterlinkedEvent deliver;
@@ -61,11 +64,40 @@ void interlinked_setup(InterlinkedEvent callback) {
                 return event;
             }];
             [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n){releaseKey();}];
+            [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n){
+                emit(0, "mac-active", nil);
+            }];
             static InterlinkedNotifications *delegate;
             delegate = [InterlinkedNotifications new];
             UNUserNotificationCenter.currentNotificationCenter.delegate = delegate;
         }
     });
+}
+
+// macOS exposes no general Full Disk Access query. Never read the preferences.
+int interlinked_disk_probe(void) {
+    int fd = open("/Library/Preferences/com.apple.TimeMachine.plist",
+                  O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return errno == EPERM ? 0 : -1;
+    close(fd);
+    return 1;
+}
+
+bool interlinked_folder_access(void) {
+    return [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){27, 3, 0}];
+}
+
+bool interlinked_open_privacy(void) {
+    NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+    NSString *pane = @"x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension";
+    if (!interlinked_folder_access()) pane = [pane stringByAppendingString:@"?Privacy_AllFiles"];
+    if ([workspace openURL:[NSURL URLWithString:pane]]) return true;
+    NSURL *app = [workspace URLForApplicationWithBundleIdentifier:@"com.apple.systempreferences"];
+    return app && [workspace openURL:app];
+}
+
+void interlinked_show_bundle(void) {
+    if (bundled()) [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[NSBundle.mainBundle.bundleURL]];
 }
 
 void interlinked_authorize(uint64_t profile) {

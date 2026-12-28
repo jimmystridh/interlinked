@@ -144,6 +144,8 @@ impl Record {
 }
 
 pub enum Panel {
+    #[cfg(target_os = "macos")]
+    DiskAccess(Option<Box<Panel>>),
     CheckFolder {
         path: String,
         harness: Harness,
@@ -305,6 +307,16 @@ impl Drop for Workspace {
 }
 
 impl App {
+    pub fn close_workspace_panel(&mut self) {
+        self.stop_voice(true);
+        #[cfg(target_os = "macos")]
+        if let Some(Panel::DiskAccess(previous)) = self.panel.take() {
+            self.panel = previous.map(|panel| *panel);
+            return;
+        }
+        self.panel = None;
+    }
+
     pub fn set_default_permissions(&mut self, mode: Mode) {
         let result = self
             .settings
@@ -435,6 +447,10 @@ impl App {
         create: bool,
     ) {
         let id = crate::native::id();
+        #[cfg(target_os = "macos")]
+        {
+            self.disk_access.denied_folder = None;
+        }
         self.panel = Some(Panel::CheckFolder {
             path: path.clone(),
             harness,
@@ -453,9 +469,8 @@ impl App {
                     .is_some_and(|p| p.starts_with(demo.path().canonicalize().unwrap_or_default()))
             {
                 interlinked_host::workspace::project_folder(Path::new(&path), create)
-                    .map_err(|e| e.to_string())
             } else {
-                Err("Choose a folder inside the demo".to_owned())
+                Err(anyhow::anyhow!("Choose a folder inside the demo"))
             };
             self.checked_folder(id, result);
             return;
@@ -474,10 +489,7 @@ impl App {
             } else {
                 interlinked_host::workspace::project_folder(Path::new(&path), create)
             };
-            out.send(crate::workers::Message::ProjectFolder(
-                id,
-                result.map_err(|e| e.to_string()),
-            ));
+            out.send(crate::workers::Message::ProjectFolder(id, result));
         });
     }
 
@@ -504,7 +516,7 @@ impl App {
         }
     }
 
-    pub fn checked_folder(&mut self, token: u64, result: Result<bool, String>) {
+    pub fn checked_folder(&mut self, token: u64, result: Result<bool>) {
         let Some(Panel::CheckFolder {
             path,
             harness,
@@ -520,8 +532,16 @@ impl App {
         }
         match result {
             Err(message) => {
+                #[cfg(target_os = "macos")]
+                if dest.is_none() && crate::disk_access::denied(&message) {
+                    self.disk_access.denied_folder = Some(path.clone());
+                }
                 self.confirm_folder(false);
-                self.toast("Couldn’t open project folder", Some(message), true);
+                self.toast(
+                    "Couldn’t open project folder",
+                    Some(message.to_string()),
+                    true,
+                );
                 return;
             }
             Ok(false) => {

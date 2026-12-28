@@ -501,6 +501,23 @@ revokes access, including requests from a running turn.
 
 ## Mac integrations
 
+**Settings → Full Disk Access → Check access…** opens a Mac-only guide.
+Local permission errors when opening a Session or checking a project folder
+also link to it. Closing it returns to the original draft with the folder
+intact. The guide never changes system permissions. It offers the running
+app bundle as a copy-only drag and can reveal it in Finder. On macOS 27.3
+and later it opens Privacy & Security and guides the user to the file
+chooser and [folder-specific access](https://support.apple.com/en-us/149699).
+
+The check runs off the UI thread when the guide opens, when the user asks
+and when the app becomes active with the guide open. Startup and demo mode
+skip it. The estimate uses a read-only open of the protected system Time
+Machine preferences file, immediately closing it without reading contents.
+A missing file or ambiguous error leaves the result unknown. The guide
+separately checks local Harness storage directories for permission denials.
+It ignores missing directories, refreshes the catalog when access improves
+and keeps results in memory only. SSH failures never prompt for Mac access.
+
 Activity contains the opt-in notification switch, Voice and Jira Cloud.
 Clicking an alert reveals the Session, including a pending approval.
 The app waits for its catalog during startup, clears conflicting filters

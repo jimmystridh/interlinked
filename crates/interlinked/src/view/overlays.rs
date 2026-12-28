@@ -695,7 +695,10 @@ fn settings_dialog(
                         .build(k)
                         .key("permission-defaults"),
                 ),
-        )
+        );
+    #[cfg(target_os = "macos")]
+    let body = body.child(super::panels::disk_access::settings_row(s, k));
+    let body = body
         .child(section("Keyboard"))
         .child(
             row()
@@ -781,6 +784,7 @@ fn settings_dialog(
     KitDialog::new("settings", "Settings")
         .width(520.0)
         .fit()
+        .body_scrollable(true)
         .open(true)
         .on_close(|s: &mut App| {
             s.commit_label_names();
@@ -1115,4 +1119,28 @@ pub fn commands(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                 .py(10.),
         )
         .build(k, layer);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn settings_can_scroll_to_the_last_control_in_a_short_window() {
+        let mut rt = rune::App::new(crate::spec(|| crate::demo_app(false)))
+            .headless_runtime((1120., 700.), rune::Env::new(true, 1.));
+        rt.update(|s, _| s.open_settings());
+        for _ in 0..8 {
+            rt.frame(1. / 60.);
+        }
+        rt.settle_all();
+        rt.frame(1. / 60.);
+        let last = "settings-rebuild-index";
+        assert!(rt.find(last).unwrap().1 > 700.);
+        rt.pointer_move(560., 350.);
+        rt.wheel(560., 350., -1600.);
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+        }
+        let ([_, y, _, h], _) = rt.presented(last).unwrap();
+        assert!(y > 0. && y + h < 700., "last control at {y} + {h}");
+    }
 }

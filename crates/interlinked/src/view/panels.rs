@@ -1,5 +1,7 @@
 mod activity;
 mod computers;
+#[cfg(target_os = "macos")]
+pub(crate) mod disk_access;
 mod external;
 mod jira;
 mod rewind;
@@ -75,6 +77,8 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         return;
     };
     let (heading, contents) = match panel {
+        #[cfg(target_os = "macos")]
+        Panel::DiskAccess(_) => ("Full Disk Access", disk_access::view(s, k)),
         Panel::Source(w) => return source::view(s, w, k, layer),
         Panel::Rewind(edit) => ("Edit from here", rewind::view(edit, k)),
         Panel::CheckFolder {
@@ -183,10 +187,7 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         .fit()
         .open(true)
         .body_padded(false)
-        .on_close(|s: &mut App| {
-            s.stop_voice(true);
-            s.panel = None;
-        })
+        .on_close(App::close_workspace_panel)
         .child(
             col()
                 .w_full()
@@ -310,6 +311,25 @@ fn new_session(s: &App, k: &'static Kit, path: &TextEdit, harness: Harness) -> E
     let mut body = col().w_full().gap(12.);
     if s.computers.hosts.values().any(|c| c.online()) || s.computers.new_on.is_some() {
         body = body.child(computers::destinations(s, k));
+    }
+    #[cfg(target_os = "macos")]
+    if s.computers.new_on.is_none()
+        && s.disk_access.denied_folder.as_deref() == Some(path.text.trim())
+    {
+        body = body.child(
+            line()
+                .justify_between()
+                .child(note(
+                    k,
+                    "Check folder permissions or choose another folder.",
+                ))
+                .child(
+                    Button::new("Review file access…")
+                        .on_press(App::open_disk_access)
+                        .build(k)
+                        .key("review-folder-access"),
+                ),
+        );
     }
     let folder_title = computer.map_or_else(
         || "Project folder".to_string(),

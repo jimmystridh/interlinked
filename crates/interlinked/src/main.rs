@@ -24,6 +24,8 @@ mod compose;
 mod computers;
 mod conversation;
 mod dashboard;
+#[cfg(target_os = "macos")]
+mod disk_access;
 mod goal;
 mod groups;
 mod handoff;
@@ -186,8 +188,7 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
                 s.close_source();
                 return true;
             }
-            s.stop_voice(true);
-            s.panel = None;
+            s.close_workspace_panel();
             return true;
         }
         return false;

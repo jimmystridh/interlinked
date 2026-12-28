@@ -480,6 +480,11 @@ pub const SCENES: &[Scene] = &[
         semantic_demo(s);
         s.open_settings();
     }),
+    #[cfg(target_os = "macos")]
+    ("disk-access", |s| {
+        open(s, "Fix flaky webhook");
+        s.open_disk_access();
+    }),
     ("shortcuts", |s| {
         open(s, "Retry billing client");
         s.dialog = Some(crate::state::Dialog::Shortcuts);

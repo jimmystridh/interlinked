@@ -39,6 +39,8 @@ const SEMANTIC_INTERVAL: Duration = Duration::from_secs(120);
 const SEARCH_HITS: usize = 50;
 
 pub enum Message {
+    #[cfg(target_os = "macos")]
+    DiskAccess(u64, crate::disk_access::Report),
     CodexDefault(crate::models::Choice),
     Browser(Box<crate::browser::Event>),
     PullUpdate(Box<crate::pr_watch::Update>),
@@ -93,7 +95,7 @@ pub enum Message {
         rows: Vec<crate::compose::Suggestion>,
     },
     StorageError(String),
-    ProjectFolder(u64, Result<bool, String>),
+    ProjectFolder(u64, anyhow::Result<bool>),
     OpenVisual(Result<String, String>, bool),
     Background(bool, Result<(), String>),
     Models {
@@ -120,7 +122,7 @@ pub enum Message {
     },
     TranscriptFailed {
         generation: u64,
-        error: String,
+        error: anyhow::Error,
     },
     Detail {
         generation: u64,
@@ -678,7 +680,7 @@ impl Workers {
                             && failures == 0
                             && !out.send(Message::TranscriptFailed {
                                 generation,
-                                error: format!("{e:#}"),
+                                error: e,
                             })
                         {
                             break;
@@ -715,7 +717,7 @@ impl Workers {
                     Err(error) => {
                         outbox.send(Message::TranscriptFailed {
                             generation,
-                            error: error.to_string(),
+                            error: error.into(),
                         });
                         return;
                     }
@@ -730,7 +732,7 @@ impl Workers {
                         Err(error) => {
                             outbox.send(Message::TranscriptFailed {
                                 generation,
-                                error: error.to_string(),
+                                error: error.into(),
                             });
                             return;
                         }
@@ -773,7 +775,7 @@ impl Workers {
                         Err(error) => {
                             outbox.send(Message::TranscriptFailed {
                                 generation,
-                                error: error.to_string(),
+                                error: error.into(),
                             });
                             return;
                         }

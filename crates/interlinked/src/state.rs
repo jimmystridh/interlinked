@@ -92,7 +92,7 @@ pub struct OpenSession {
     pub transcript: Option<Arc<Transcript>>,
     pub visible_tokens: u64,
     pub blocks: Vec<Block>,
-    pub error: Option<String>,
+    pub error: Option<anyhow::Error>,
     /// Blocks whose open/closed state differs from their default.
     pub toggled: HashSet<String>,
     pub children: HashMap<String, ChildState>,
@@ -230,6 +230,8 @@ pub struct App {
     pub live_apps: HashMap<u64, crate::visual::resource::Binding>,
     pub voice: crate::native::Voice,
     pub service: crate::service::Service,
+    #[cfg(target_os = "macos")]
+    pub disk_access: crate::disk_access::Access,
     pub dashboard: crate::dashboard::Dashboard,
     pub demo: Option<tempfile::TempDir>,
     /// Fixed "now" for demo snapshots; real time otherwise.
@@ -400,6 +402,8 @@ impl App {
             live_apps: HashMap::new(),
             voice: crate::native::Voice::load(&settings),
             service: crate::service::Service::load(&settings),
+            #[cfg(target_os = "macos")]
+            disk_access: Default::default(),
             dashboard: crate::dashboard::Dashboard::load(&settings),
             pairs: crate::handoff::Pairs::load(&settings),
             models: crate::models::Models::load(&settings, demo.is_some()),
@@ -522,7 +526,7 @@ impl App {
                 Ok(transcript) => {
                     open.set_transcript(Arc::new(transcript));
                 }
-                Err(error) => open.error = Some(error.to_string()),
+                Err(error) => open.error = Some(error.into()),
             }
         }
     }
@@ -644,6 +648,8 @@ impl App {
                 self.native_event(event);
                 true
             }
+            #[cfg(target_os = "macos")]
+            Message::DiskAccess(id, report) => self.apply_disk_access(id, report),
             Message::Usage(update) => {
                 self.dashboard.apply(update);
                 matches!(self.panel, Some(crate::workspace::Panel::Usage))
@@ -1434,6 +1440,25 @@ impl App {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn retry_local_session(&mut self, key: &SessionKey) {
+        if self.is_ssh(key) {
+            return;
+        }
+        let companion = self.split.other.as_ref().is_some_and(|o| &o.key == key);
+        let pane = if companion {
+            self.split.other.as_mut()
+        } else {
+            self.open.as_mut()
+        };
+        if let Some(open) = pane.filter(|o| &o.key == key && o.error.is_some()) {
+            open.generation = self
+                .workers
+                .open(companion, open.meta.locator(), open.peer.clone());
+            open.error = None;
+        }
+    }
+
     pub fn select_neighbour(&mut self, forward: bool) -> Option<SessionKey> {
         let next = Catalog::neighbour(self.items(), self.selected.as_ref(), forward)?;
         self.select(next.clone());
@@ -2149,12 +2174,19 @@ mod split_tests {
         assert_eq!(s.composers[&first].draft.text, "unsent");
         assert!(s.apply(Message::TranscriptFailed {
             generation,
-            error: "peer".into()
+            error: anyhow::anyhow!("peer")
         }));
         assert!(s.open.as_ref().unwrap().error.is_none());
         assert_eq!(
-            s.split.other.as_ref().unwrap().error.as_deref(),
-            Some("peer")
+            s.split
+                .other
+                .as_ref()
+                .unwrap()
+                .error
+                .as_ref()
+                .unwrap()
+                .to_string(),
+            "peer"
         );
         assert_eq!(s.pane(true).unwrap().key, other);
         s.toggle_split(true);
@@ -2162,7 +2194,7 @@ mod split_tests {
         s.toggle_split(true);
         assert!(!s.apply(Message::TranscriptFailed {
             generation,
-            error: "late".into()
+            error: anyhow::anyhow!("late")
         }));
         assert!(s.split.other.is_none());
         assert_eq!(s.selected, Some(first));

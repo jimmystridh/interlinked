@@ -511,6 +511,11 @@ impl App {
     }
 
     pub fn native_event(&mut self, Event { kind, value, token }: Event) {
+        #[cfg(target_os = "macos")]
+        if kind == "mac-active" {
+            self.check_disk_access();
+            return;
+        }
         if kind == "talk-start"
             && self.demo.is_none()
             && self.voice.recording.is_none()

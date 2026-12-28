@@ -29,7 +29,29 @@ pub fn view(s: &App, k: &'static Kit, second: bool) -> El {
     };
     if let Some(error) = &open.error {
         if open.transcript.is_none() {
-            return empty(k, &format!("Couldn't read this session: {error}"));
+            #[cfg(target_os = "macos")]
+            if !s.is_ssh(&open.key) && crate::disk_access::denied(error) {
+                let key = open.key.clone();
+                return empty(k, "Interlinked couldn’t access this session on your Mac.")
+                    .gap(10.)
+                    .child(
+                        row()
+                            .gap(8.)
+                            .child(
+                                rune_kit::Button::new("Review file access…")
+                                    .on_press(App::open_disk_access)
+                                    .build(k)
+                                    .key("review-session-access"),
+                            )
+                            .child(
+                                rune_kit::Button::new("Try again")
+                                    .on_press(move |s: &mut App| s.retry_local_session(&key))
+                                    .build(k)
+                                    .key("retry-session"),
+                            ),
+                    );
+            }
+            return empty(k, &format!("Couldn't read this session: {error:#}"));
         }
     }
     if open.transcript.is_none() {

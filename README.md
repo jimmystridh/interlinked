@@ -558,6 +558,27 @@ Review each proposed send on the Mac. See [client setup and tools](docs/usage-ap
    **Link to session** saves a shortcut in this session without writing
    to Jira or adding issue text to a prompt.
 
+## File access on Mac
+
+Most sessions work without Full Disk Access. If Interlinked can’t read a
+local session or project folder, click **Review file access…**. You can
+also open **Settings → Full Disk Access → Check access…** at any time.
+The guide estimates access for the running app and lists local session
+folders that denied access. System Settings shows the actual permission.
+
+1. Click **Open Privacy & Security**, then **Full Disk Access**.
+2. Find Interlinked. If it’s missing, click **+** and drag the app from
+   the guide into the file chooser. **Show in Finder** reveals the running
+   copy. On older versions of macOS you can drag it directly into the list.
+3. If prompted, use **Choose Folder** to grant access to just the folder
+   you need. [Apple explains the alternatives](https://support.apple.com/en-us/149699).
+   Full Disk Access can expose private data including Mail and Messages.
+4. Reopen Interlinked if macOS asks. Otherwise return to the guide for
+   an automatic recheck, then retry the session or project folder.
+
+This setting only affects this Mac. Interlinked’s agent approvals and
+access on SSH computers are configured separately.
+
 ## Notifications and voice
 
 Use **Activity → Enable alerts** in the bundled Mac app to request permission
