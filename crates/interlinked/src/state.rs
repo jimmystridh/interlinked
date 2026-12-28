@@ -657,6 +657,10 @@ impl App {
                 self.checked_folder(id, result);
                 true
             }
+            Message::OpenVisual(result, dark) => {
+                crate::visual::show_visual(self, result, dark);
+                true
+            }
             Message::Picture(path, result) => {
                 self.pictures.finish(path, result);
                 true

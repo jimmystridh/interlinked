@@ -467,6 +467,9 @@ Sessions and propose new work. Each send requires review in Activity.
 The transcript and live preview render local Markdown images, simple
 Mermaid paths and bar charts in fenced visual JSON. Self-contained HTML
 and MCP Apps open on request in a separate sandboxed WebKit window.
+Standalone Codex visualization references outside code blocks offer an
+offline preview of HTML up to 2 MiB in the Session’s visualization folder
+or working directory. Remote reads run on the owning computer.
 The [interactive preview](interactive-tools.md) renders saved data offline.
 Only a freshly loaded managed app can request another tool on its bound
 server, with a separate confirmation for each call.

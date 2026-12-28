@@ -591,6 +591,11 @@ Markdown images can reference files inside the session folder. External
 images are never fetched automatically. Unsupported diagrams stay readable
 as source.
 
+Codex visualization references on their own line show an **Open preview**
+button. HTML files can live in the session’s Codex visualization directory
+or its working folder, including on a connected computer. The maximum size
+is 2 MiB. The preview runs offline and opens only when you click.
+
 For a self-contained HTML reply or a supported MCP app, select **Open preview**
 to interact with it in a separate Mac window. You can also expand a tool call
 and choose **Load MCP app** to request a visual from a managed server.

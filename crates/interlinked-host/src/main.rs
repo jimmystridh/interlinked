@@ -421,6 +421,22 @@ fn serve() -> Result<()> {
         Request::AccountLimits => send(Event::AccountLimits(interlinked_host::usage::quotas(
             &roots,
         ))),
+        Request::Visualization {
+            cwd,
+            key,
+            file,
+            archived,
+        } => {
+            resolve_in(&history, &key, &cwd, archived)?;
+            send(Event::Visualization(
+                interlinked_host::workspace::visualization(
+                    &cwd,
+                    &roots.codex_home,
+                    &key.id,
+                    &file,
+                )?,
+            ))
+        }
         Request::ProjectFolder { cwd, create } => send(Event::ProjectFolder(
             interlinked_host::workspace::project_folder(std::path::Path::new(&cwd), create)?,
         )),

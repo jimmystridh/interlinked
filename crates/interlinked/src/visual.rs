@@ -299,7 +299,150 @@ fn markdown(open: &OpenSession, source: &str, k: &'static Kit) -> El {
         .w_full()
 }
 
+pub fn show_visual(s: &mut App, result: Result<String, String>, dark: bool) {
+    match result {
+        Ok(html) => interactive::Preview { html, app: None }.show(s, dark),
+        Err(error) => s.toast("Couldn’t open visualization", Some(error), true),
+    }
+}
+
+fn reference(line: &str) -> Option<String> {
+    let line = line.trim();
+    if let Some(name) = line
+        .strip_prefix("::codex-inline-vis{")
+        .and_then(|s| s.strip_suffix('}'))
+    {
+        let name = name.trim().strip_prefix("file=\"")?.strip_suffix('"')?;
+        return (!name.is_empty() && !name.contains('"')).then(|| name.to_owned());
+    }
+    let raw = line
+        .strip_prefix("\u{e200}visualize\u{e202}")?
+        .strip_suffix('\u{e201}')?;
+    let payload: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let path = payload["path"].as_str()?;
+    (Path::new(path).is_absolute()
+        || path.as_bytes().get(1..3) == Some(b":\\")
+        || path.as_bytes().get(1..3) == Some(b":/"))
+    .then(|| path.to_owned())
+}
+
+fn visual_card(open: &OpenSession, file: String, k: &'static Kit) -> El {
+    let key = open.key.clone();
+    let cwd = open.meta.path.clone().unwrap_or_default();
+    let label = file
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("Visualization")
+        .to_owned();
+    row()
+        .w_full()
+        .center_y()
+        .gap(10.)
+        .padding(12.)
+        .radius(k.radius.md)
+        .border(1., k.c.border_weak)
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .child(
+                    text(label)
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base)
+                        .truncate(),
+                )
+                .child(
+                    text("Interactive visualization · Offline")
+                        .font(k.ty.small)
+                        .color(k.c.text_muted),
+                ),
+        )
+        .child(
+            rune_kit::Button::new("Open preview")
+                .variant(rune_kit::ButtonVariant::Submit)
+                .on_press(move |s: &mut App| {
+                    if s.demo.is_some() {
+                        s.toast("Interactive previews are disabled in the demo", None, false);
+                        return;
+                    }
+                    let route = s.session_route(&key);
+                    let out = s.workers.outbox();
+                    let home = s.roots.codex_home.clone();
+                    let (file, key, cwd) = (file.clone(), key.clone(), cwd.clone());
+                    std::thread::spawn(move || {
+                        let result = route.and_then(|route| {
+                            if let Some(route) = route {
+                                use interlinked_host::protocol::{Event, Request};
+                                let native = route.native_key(&key)?;
+                                return match crate::computers::ssh::fetch(
+                                    &route.host.destination,
+                                    Request::Visualization {
+                                        cwd: route.cwd,
+                                        key: native,
+                                        file,
+                                        archived: route.archived,
+                                    },
+                                )? {
+                                    Event::Visualization(html) => Ok(html),
+                                    _ => anyhow::bail!("Unexpected response from remote computer"),
+                                };
+                            }
+                            interlinked_host::workspace::visualization(&cwd, &home, &key.id, &file)
+                        });
+                        out.send(crate::workers::Message::OpenVisual(
+                            result.map_err(|e| e.to_string()),
+                            k.dark,
+                        ));
+                    });
+                })
+                .build(k)
+                .key("reply-visualization"),
+        )
+}
+
 pub fn reply(s: &App, open: &OpenSession, source: &str, k: &'static Kit) -> El {
+    if source.len() <= 512 * 1024
+        && (source.contains("\u{e200}visualize\u{e202}") || source.contains("::codex-inline-vis{"))
+    {
+        let mut code = Parser::new(source)
+            .into_offset_iter()
+            .filter_map(|(event, span)| {
+                matches!(event, Event::Start(Tag::CodeBlock(_)) | Event::Code(_)).then_some(span)
+            })
+            .peekable();
+        let (mut start, mut from, mut count) = (0, 0, 0);
+        let mut body = col().w_full().gap(12.);
+        for line in source.split_inclusive('\n') {
+            let end = start + line.len();
+            while code.peek().is_some_and(|r| r.end <= start) {
+                code.next();
+            }
+            if count < 24 && !code.peek().is_some_and(|r| r.start < end) {
+                if let Some(file) = reference(line) {
+                    let before = source[from..start].trim();
+                    if !before.is_empty() {
+                        body = body.child(reply_body(s, open, before, k));
+                    }
+                    body = body
+                        .child(visual_card(open, file, k).key(format!("visualization/{start}")));
+                    from = end;
+                    count += 1;
+                }
+            }
+            start = end;
+        }
+        if count > 0 {
+            let tail = source[from..].trim();
+            if !tail.is_empty() {
+                body = body.child(reply_body(s, open, tail, k));
+            }
+            return body;
+        }
+    }
+    reply_body(s, open, source, k)
+}
+
+fn reply_body(s: &App, open: &OpenSession, source: &str, k: &'static Kit) -> El {
     if source.len() > 512 * 1024
         || !(source.contains("![")
             || source.contains("visual")
@@ -360,6 +503,49 @@ pub fn reply(s: &App, open: &OpenSession, source: &str, k: &'static Kit) -> El {
 mod tests {
     use super::*;
     use crate::{demo_app, spec};
+    #[test]
+    fn codex_visualizations_are_actionable_outside_code_only() {
+        let marker =
+            "\u{e200}visualize\u{e202}{\"path\":\"/project/work/running-apps.html\"}\u{e201}";
+        assert_eq!(
+            reference(marker).as_deref(),
+            Some("/project/work/running-apps.html")
+        );
+        assert_eq!(
+            reference("::codex-inline-vis{file=\"chart.html\"}").as_deref(),
+            Some("chart.html")
+        );
+        assert!(reference("\u{e200}visualize\u{e202}{\"path\":\"a.html\"}\u{e201}").is_none());
+        for (body, visible) in [
+            (format!("Preview\n\n{marker}\n\nMore"), true),
+            (format!("before {marker}"), false),
+            (format!("```text\n{marker}\n```"), false),
+        ] {
+            let mut rt = rune::App::new(spec(|| demo_app(false)))
+                .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+            rt.update(|s, _| {
+                crate::scenes::SCENES
+                    .iter()
+                    .find(|(name, _)| *name == "visual-reply")
+                    .unwrap()
+                    .1(s);
+                let open = s.open.as_mut().unwrap();
+                let mut t = open.transcript.take().unwrap();
+                let agent_history_lib::Part::Text { text, .. } =
+                    &mut std::sync::Arc::make_mut(&mut t).turns[1].parts[0]
+                else {
+                    unreachable!()
+                };
+                *text = body;
+                open.set_transcript(t);
+            });
+            for _ in 0..8 {
+                rt.frame(1. / 60.);
+            }
+            assert_eq!(rt.presented("reply-visualization").is_some(), visible);
+        }
+    }
+
     #[test]
     fn both_live_and_recorded_replies_render_charts_and_diagrams() {
         let mut rt = rune::App::new(spec(|| demo_app(false)))

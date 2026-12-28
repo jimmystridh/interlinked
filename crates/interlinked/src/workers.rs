@@ -94,6 +94,7 @@ pub enum Message {
     },
     StorageError(String),
     ProjectFolder(u64, Result<bool, String>),
+    OpenVisual(Result<String, String>, bool),
     Background(bool, Result<(), String>),
     Models {
         harness: agent_history_lib::Harness,
