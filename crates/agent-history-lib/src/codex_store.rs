@@ -2,6 +2,7 @@
 //! `state_5.sqlite`, Transcripts in rollout files (see ADR 0003).
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use serde_json::Value;
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
@@ -12,7 +13,7 @@ use crate::error::{HistoryError, Result};
 
 pub(crate) const STATE_DB: &str = "state_5.sqlite";
 
-/// Columns of `threads` agent-history reads or writes. Anything missing means
+/// Required columns of `threads`. Anything missing means
 /// Codex changed its schema in a way we do not understand.
 pub(crate) const THREAD_COLUMNS: [&str; 13] = [
     "id",
@@ -111,7 +112,7 @@ pub(crate) struct ThreadRow {
     pub updated_at_ms: i64,
     pub git_branch: Option<String>,
     pub model: Option<String>,
-    pub is_child: bool,
+    pub is_top_level: bool,
 }
 
 impl ThreadRow {
@@ -131,6 +132,13 @@ pub(crate) fn existing_rollout(path: &Path) -> Option<PathBuf> {
 }
 
 pub(crate) fn open_state_db(home: &CodexHome, writable: bool) -> Result<Connection> {
+    open_state_db_with_columns(home, writable).map(|(conn, _)| conn)
+}
+
+fn open_state_db_with_columns(
+    home: &CodexHome,
+    writable: bool,
+) -> Result<(Connection, HashSet<String>)> {
     let flags = if writable {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
     } else {
@@ -138,11 +146,11 @@ pub(crate) fn open_state_db(home: &CodexHome, writable: bool) -> Result<Connecti
     };
     let conn = Connection::open_with_flags(home.state_db(), flags)?;
     conn.busy_timeout(Duration::from_secs(5))?;
-    verify_thread_schema(&conn)?;
-    Ok(conn)
+    let columns = verify_thread_schema(&conn)?;
+    Ok((conn, columns))
 }
 
-pub(crate) fn verify_thread_schema(conn: &Connection) -> Result<()> {
+fn verify_thread_schema(conn: &Connection) -> Result<HashSet<String>> {
     let present: HashSet<String> = conn
         .prepare("SELECT name FROM pragma_table_info('threads')")?
         .query_map([], |row| row.get(0))?
@@ -161,7 +169,7 @@ pub(crate) fn verify_thread_schema(conn: &Connection) -> Result<()> {
         .optional()?
         .unwrap_or(false);
     if missing.is_empty() && has_edges {
-        return Ok(());
+        return Ok(present);
     }
     let migration: Option<i64> = conn
         .query_row("SELECT max(version) FROM _sqlx_migrations", [], |row| {
@@ -185,25 +193,46 @@ pub(crate) fn verify_thread_schema(conn: &Connection) -> Result<()> {
     ))
 }
 
+/// Codex's internal approval threads can lack a thread_spawn_edges entry.
+pub(crate) fn is_guardian_review(thread_source: Option<&str>, source: &Value) -> bool {
+    thread_source == Some("guardian_review")
+        || source["internal"] == "guardian"
+        || source["subagent"]["other"] == "guardian"
+}
+
 /// All threads Codex knows about, or `None` when its database is absent or
 /// in a shape we do not understand (callers then fall back to rollouts).
 pub(crate) fn read_threads(home: &CodexHome) -> Option<Vec<ThreadRow>> {
     if !home.state_db().exists() {
         return None;
     }
-    let conn = open_state_db(home, false).ok()?;
+    let (conn, columns) = open_state_db_with_columns(home, false).ok()?;
+    let optional = |name: &'static str| if columns.contains(name) { name } else { "NULL" };
     let mut stmt = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT t.id, t.rollout_path, t.cwd, t.title, t.name, t.archived,
                     coalesce(t.created_at_ms, t.created_at * 1000),
                     coalesce(t.updated_at_ms, t.updated_at * 1000),
                     t.git_branch, t.model,
-                    EXISTS (SELECT 1 FROM thread_spawn_edges e WHERE e.child_thread_id = t.id)
+                    EXISTS (SELECT 1 FROM thread_spawn_edges e WHERE e.child_thread_id = t.id),
+                    {thread_source}, {source}
              FROM threads t",
-        )
+            thread_source = optional("thread_source"),
+            source = optional("source"),
+        ))
         .ok()?;
     let rows = stmt
         .query_map([], |row| {
+            let is_child: bool = row.get(10)?;
+            let thread_source = row.get_ref(11)?.as_str().ok();
+            // Simple sources like cli are bare strings. Tagged sources are JSON.
+            let source = row
+                .get_ref(12)?
+                .as_str()
+                .ok()
+                .filter(|s| !is_child && s.trim_start().starts_with('{'))
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or(Value::Null);
             Ok(ThreadRow {
                 id: row.get(0)?,
                 rollout_path: PathBuf::from(row.get::<_, String>(1)?),
@@ -217,7 +246,7 @@ pub(crate) fn read_threads(home: &CodexHome) -> Option<Vec<ThreadRow>> {
                 updated_at_ms: row.get(7)?,
                 git_branch: row.get::<_, Option<String>>(8)?.filter(|b| !b.is_empty()),
                 model: row.get::<_, Option<String>>(9)?.filter(|m| !m.is_empty()),
-                is_child: row.get(10)?,
+                is_top_level: !is_child && !is_guardian_review(thread_source, &source),
             })
         })
         .ok()?
@@ -290,13 +319,32 @@ mod tests {
         let rows = read_threads(&home).expect("rows");
         let parent = rows.iter().find(|r| r.id == "parent").expect("parent");
         assert_eq!(parent.name.as_deref(), Some("Named"));
-        assert!(!parent.is_child);
+        assert!(parent.is_top_level);
         assert!(
-            rows.iter()
+            !rows
+                .iter()
                 .find(|r| r.id == "child")
                 .expect("child")
-                .is_child
+                .is_top_level
         );
+    }
+
+    #[test]
+    fn older_databases_use_the_available_source_columns() {
+        let temp = TempDir::new().unwrap();
+        let home = CodexHome::at(temp.path().to_path_buf());
+        let conn = create_state_db(&home);
+        insert_thread(&conn, "review", Path::new("/r/g.jsonl"), "/repo", "Review");
+        conn.execute_batch(
+            r#"ALTER TABLE threads DROP COLUMN thread_source;
+               UPDATE threads SET source = '{"subagent":{"other":"guardian"}}';"#,
+        )
+        .unwrap();
+        assert!(!read_thread(&home, "review").unwrap().is_top_level);
+
+        conn.execute_batch("ALTER TABLE threads DROP COLUMN source")
+            .unwrap();
+        assert!(read_thread(&home, "review").unwrap().is_top_level);
     }
 
     #[test]

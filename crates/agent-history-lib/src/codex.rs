@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 use crate::codex_parse::parse_codex_file;
-use crate::codex_store::{read_thread, read_threads, rollout_lines, CodexHome, ThreadRow};
+use crate::codex_store::{
+    is_guardian_review, read_thread, read_threads, rollout_lines, CodexHome, ThreadRow,
+};
 use crate::error::{HistoryError, Result};
 use crate::formatting::{parse_rfc3339_ms, single_line};
 use crate::harness::Harness;
@@ -67,7 +69,7 @@ impl CodexReader {
 
         let mut list: Vec<ConversationMeta> = threads
             .iter()
-            .filter(|row| row.archived == want_archived && !row.is_child)
+            .filter(|row| row.archived == want_archived && row.is_top_level)
             .filter_map(|row| Some(meta_from_thread(row, row.existing_rollout()?)))
             .collect();
 
@@ -200,6 +202,9 @@ fn scan_rollout_head(path: &Path) -> Option<ConversationMeta> {
         let payload = v.get("payload").unwrap_or(&Value::Null);
         let text = |key: &str| payload.get(key).and_then(Value::as_str).map(String::from);
         if line_type == "session_meta" {
+            if is_guardian_review(payload["thread_source"].as_str(), &payload["source"]) {
+                return None;
+            }
             id = id.or_else(|| text("id"));
             cwd = cwd.or_else(|| text("cwd"));
             created_at =
@@ -323,6 +328,87 @@ mod tests {
             vec!["known-id", "orphan-id"],
             "child hidden, orphan listed"
         );
+    }
+
+    #[test]
+    fn hides_guardian_threads_without_spawn_edges_but_keeps_user_titles() {
+        use crate::codex_store::test_support::{create_state_db, insert_thread};
+        let temp = tempfile::tempdir().unwrap();
+        let home = CodexHome::at(temp.path().to_path_buf());
+        let conn = create_state_db(&home);
+        for (id, source, thread_source, archived) in [
+            ("user", "cli", None, false),
+            ("typed", "cli", Some("guardian_review"), false),
+            (
+                "legacy",
+                r#"{"subagent": {"other": "guardian"}}"#,
+                None,
+                false,
+            ),
+            ("internal", r#"{"internal":"guardian"}"#, None, true),
+        ] {
+            let dir = if archived {
+                home.archived_dir()
+            } else {
+                home.sessions_dir()
+            };
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(format!("rollout-{id}.jsonl"));
+            let header = serde_json::json!({"type":"session_meta","payload":{"id":id}});
+            std::fs::write(&path, header.to_string()).unwrap();
+            insert_thread(&conn, id, &path, "/repo", "Guardian review");
+            conn.execute(
+                "UPDATE threads SET source = ?1, thread_source = ?2, archived = ?3 WHERE id = ?4",
+                rusqlite::params![source, thread_source, archived, id],
+            )
+            .unwrap();
+        }
+
+        let reader = CodexReader::with_home(home);
+        let live = reader.list_sessions().unwrap();
+        assert_eq!(
+            live.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["user"]
+        );
+        assert!(reader.list_archived().unwrap().is_empty());
+    }
+
+    #[test]
+    fn hides_guardian_rollouts_without_a_database() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = CodexHome::at(temp.path().to_path_buf());
+        std::fs::create_dir_all(home.sessions_dir()).unwrap();
+        std::fs::create_dir_all(home.archived_dir()).unwrap();
+        for payload in [
+            serde_json::json!({"id":"typed","thread_source":"guardian_review"}),
+            serde_json::json!({"id":"legacy","source":{"subagent":{"other":"guardian"}}}),
+            serde_json::json!({"id":"internal","source":{"internal":"guardian"}}),
+            serde_json::json!({"id":"user","source":"exec"}),
+        ] {
+            let id = payload["id"].as_str().unwrap();
+            let header = serde_json::json!({"type":"session_meta","payload":payload}).to_string();
+            std::fs::write(
+                home.sessions_dir().join(format!("rollout-{id}.jsonl")),
+                &header,
+            )
+            .unwrap();
+            std::fs::write(
+                home.archived_dir().join(format!("rollout-{id}.jsonl.zst")),
+                zstd::encode_all(header.as_bytes(), 1).unwrap(),
+            )
+            .unwrap();
+        }
+
+        let reader = CodexReader::with_home(home);
+        for list in [
+            reader.list_sessions().unwrap(),
+            reader.list_archived().unwrap(),
+        ] {
+            assert_eq!(
+                list.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+                ["user"]
+            );
+        }
     }
 
     #[test]
