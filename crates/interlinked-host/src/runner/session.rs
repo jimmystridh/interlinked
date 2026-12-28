@@ -210,7 +210,7 @@ fn process_start(pid: u32) -> Option<u64> {
     (process.parent()?.as_u32() == std::process::id()).then(|| process.start_time())
 }
 
-// Only direct descendants of this exact SDK process can defer release.
+// Only descendants of this exact SDK process can defer release.
 fn listening(process: Option<(u32, u64)>) -> Option<bool> {
     use sysinfo::*;
     let Some((pid, start)) = process else {
@@ -243,18 +243,21 @@ fn listening(process: Option<(u32, u64)>) -> Option<bool> {
         .join(",");
     #[cfg(unix)]
     {
-        let out = std::process::Command::new(if cfg!(target_os = "macos") {
-            "/usr/sbin/lsof"
+        let (lsof, flags) = if cfg!(target_os = "macos") {
+            // A TCP query needs no mount metadata. Skip blocking stat calls
+            // and their warnings, including those from Time Machine volumes.
+            ("/usr/sbin/lsof", "-nPbw")
         } else {
-            "lsof"
-        })
-        .args(["-nP", "-a", "-p", &ids, "-iTCP", "-sTCP:LISTEN", "-Fp"])
-        .output()
-        .ok()?;
+            ("lsof", "-nP")
+        };
+        let out = std::process::Command::new(lsof)
+            .args([flags, "-a", "-p", &ids, "-iTCP", "-sTCP:LISTEN", "-Fp"])
+            .output()
+            .ok()?;
         if out.status.success() {
             return Some(true);
         }
-        if out.status.code() == Some(1) && out.stderr.is_empty() {
+        if out.status.code() == Some(1) && out.stdout.is_empty() && out.stderr.is_empty() {
             return Some(false);
         }
         None
@@ -663,15 +666,21 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn descendant_listener_is_verified_by_pid_and_start_time() {
+        fn wait_for(path: &Path) {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !path.exists() {
+                assert!(Instant::now() < deadline, "Missing {}", path.display());
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+
         if std::env::var_os("INTERLINKED_LISTENER_FIXTURE").is_some() {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             fs::write("ready", listener.local_addr().unwrap().to_string()).unwrap();
-            for _ in 0..150 {
-                if Path::new("finish").exists() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
+            wait_for(Path::new("close"));
+            drop(listener);
+            fs::write("closed", "").unwrap();
+            wait_for(Path::new("finish"));
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -687,18 +696,17 @@ mod tests {
             .current_dir(dir.path())
             .spawn()
             .unwrap();
-        for _ in 0..120 {
-            if dir.path().join("ready").exists() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
+        wait_for(&dir.path().join("ready"));
         let pid = child.id();
         let start = process_start(pid).unwrap();
         assert_eq!(listening(Some((pid, start))), Some(true));
         assert_eq!(listening(Some((pid, start + 1))), Some(false));
+        fs::write(dir.path().join("close"), "").unwrap();
+        wait_for(&dir.path().join("closed"));
+        let after_close = listening(Some((pid, start)));
         fs::write(dir.path().join("finish"), "").unwrap();
         assert!(child.wait().unwrap().success());
+        assert_eq!(after_close, Some(false));
         assert_eq!(listening(Some((pid, start))), Some(false));
         drop(other);
     }
