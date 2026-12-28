@@ -814,6 +814,42 @@ impl InputNeeded {
     }
 }
 
+// Harness details can include multiline commands, reasoning and terminal escapes.
+// Only the conversation progress view should render those details.
+fn activity_label(status: &str) -> &str {
+    let action = status
+        .split_once(" · ")
+        .map_or(status, |(action, _)| action);
+    match action {
+        "Running" | "Using Bash" | "Running command" => "Running command",
+        "Starting…"
+        | "Resuming…"
+        | "Preparing handoff…"
+        | "Reconnecting…"
+        | "Following turn…"
+        | "Stopping…"
+        | "Compacting…"
+        | "Compacting context…"
+        | "Thinking"
+        | "Responding"
+        | "Searching files"
+        | "Listing files"
+        | "Searching the web"
+        | "Coordinating agents"
+        | "Agent completed"
+        | "Agent failed"
+        | "Agent stopped"
+        | "Answer sent"
+        | "Instruction sent" => action,
+        "Reconnecting to the same turn…" => "Reconnecting…",
+        "Waiting for project folder access…" => "Waiting for folder access",
+        _ if action.starts_with("Reading ") => "Reading files",
+        _ if action.starts_with("Editing ") => "Editing files",
+        _ if action.starts_with("Using ") => "Using tool",
+        _ => "Working",
+    }
+}
+
 fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
     match s.items().get(i) {
         Some(SidebarItem::Group {
@@ -898,7 +934,7 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
             {
                 crate::snooze::wake_label(ms)
             } else if let Some(c) = running {
-                c.status.clone()
+                activity_label(&c.status).to_owned()
             } else if let Some((native, owner)) = owner {
                 owner.label(native.harness)
             } else if crate::remote::reader::unseen(s, key, entry.activity_ms) {
@@ -1305,6 +1341,30 @@ mod tests {
         let response = request(s, &key, 41, Prompt::Command);
         assert!(s.composers[&key].folded_approval);
         (rt, key, response)
+    }
+
+    #[test]
+    fn sidebar_activity_keeps_commands_and_multiline_details_out_of_rows() {
+        let command =
+            crate::runner::command_activity("Running", Some("printf '\\n'\n\x1b[31moutput"));
+        assert_eq!(activity_label(&command), "Running command");
+        assert_eq!(activity_label("Using Bash"), "Running command");
+        assert_eq!(activity_label("Running command"), "Running command");
+        assert_eq!(activity_label("Thinking · first\nsecond"), "Thinking");
+        assert_eq!(
+            activity_label("Reading main.rs · cat main.rs"),
+            "Reading files"
+        );
+        assert_eq!(
+            activity_label("Searching files · ag output"),
+            "Searching files"
+        );
+        assert_eq!(
+            activity_label("Agent completed · details"),
+            "Agent completed"
+        );
+        assert_eq!(activity_label("Responding"), "Responding");
+        assert_eq!(activity_label("arbitrary tool title\r\noutput"), "Working");
     }
 
     #[test]
