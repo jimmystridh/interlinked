@@ -398,6 +398,7 @@ pub fn merge_all<'a>(
 ) -> Transcript {
     let mut events = Vec::new();
     let mut usage = None;
+    let mut runtime = Default::default();
     let stride = pair.keys().count();
     for (position, (key, transcript)) in pair
         .keys()
@@ -406,6 +407,7 @@ pub fn merge_all<'a>(
     {
         if key.harness == pair.active {
             usage = transcript.usage;
+            runtime = transcript.runtime.clone();
         }
         let mut time = 0;
         // A handoff can share a timestamp with the preceding reply. Keep the
@@ -462,7 +464,11 @@ pub fn merge_all<'a>(
         }
         turns.push(turn);
     }
-    clean(Transcript { turns, usage })
+    clean(Transcript {
+        turns,
+        usage,
+        runtime,
+    })
 }
 
 #[cfg(test)]

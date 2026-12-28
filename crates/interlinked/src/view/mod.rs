@@ -7,6 +7,7 @@ pub mod labels;
 mod models;
 mod overlays;
 mod panels;
+pub(crate) mod progress;
 pub mod sidebar;
 mod split;
 mod tabs;
@@ -225,14 +226,20 @@ fn footer(s: &App, k: &'static Kit) -> El {
                 ),
         );
     }
-    let model = open
-        .transcript
-        .as_ref()
-        .and_then(|t| t.turns.iter().rev().find_map(|turn| turn.model.clone()))
-        .or_else(|| meta.model.clone());
+    let choice = s.display_choice(open);
     let mut right = row().gap(10.0).center_y();
-    if let Some(model) = model {
-        right = right.child(text(model).font(k.ty.small).color(k.c.text_faint));
+    if let Some(mut model) = choice.model() {
+        if let Some(effort) = choice.effort {
+            model.push_str(&format!(" · {effort}"));
+        }
+        right = right.child(
+            text(model)
+                .key("footer-model")
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .truncate()
+                .shrink(),
+        );
     }
     if let Some(usage) = open
         .transcript

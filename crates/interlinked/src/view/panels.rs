@@ -757,33 +757,63 @@ pub fn meter(usage: &crate::workspace::ContextUsage) -> String {
     }
 }
 
+pub(super) struct ContextLabel {
+    pub short: String,
+    pub detail: String,
+    pub warning: bool,
+    pub estimated: bool,
+}
+
+pub(super) fn context_label(s: &App, key: &SessionKey, harness: Harness) -> ContextLabel {
+    let c = &s.composers[key];
+    let open = s
+        .open
+        .as_ref()
+        .filter(|o| o.key == *key && s.pairs.active(key) == harness);
+    let native = open.and_then(|o| o.transcript.as_ref()).and_then(|t| {
+        Some(crate::workspace::ContextUsage {
+            used: t.runtime.context_tokens?,
+            limit: t.runtime.context_window,
+        })
+    });
+    let saved = c.record.usage.get(&harness);
+    let measured = if c.running() {
+        saved.or(native.as_ref())
+    } else {
+        native.as_ref().or(saved)
+    };
+    if let Some(usage) = measured {
+        let tokens = compact(usage.used);
+        let percent = usage.percent();
+        return ContextLabel {
+            short: percent.map_or_else(|| tokens.clone(), |p| format!("{p}% · {tokens}")),
+            detail: meter(usage),
+            warning: percent.is_some_and(|p| p >= 90),
+            estimated: false,
+        };
+    }
+    let tokens = compact(open.map_or(0, |o| o.visible_tokens));
+    ContextLabel {
+        short: format!("~{tokens}"),
+        detail: format!("About {tokens} tokens in visible messages"),
+        warning: false,
+        estimated: true,
+    }
+}
+
 fn context(s: &App, k: &'static Kit, key: &SessionKey) -> El {
     let c = &s.composers[key];
     let harness = s.choice(key).id.harness;
-    let usage = c
-        .record
-        .usage
-        .get(&harness)
-        .map(meter)
-        .unwrap_or_else(|| "Context".into());
+    let usage = context_label(s, key, harness);
     let mut body = col()
         .w_full()
         .gap(12.)
-        .child(title(k, format!("{} · {usage}", harness.label())));
-    if !c.record.usage.contains_key(&harness) {
-        let size = s
-            .open
-            .as_ref()
-            .and_then(|o| o.transcript.as_deref())
-            .into_iter()
-            .flat_map(|t| &t.turns)
-            .flat_map(|t| &t.parts)
-            .map(|part| match part {
-                Part::Text { text, .. } => text.len(),
-                _ => 0,
-            })
-            .sum::<usize>();
-        body=body.child(note(k,format!("About {} tokens in the visible messages. The provider has not reported its context window.",compact(size.div_ceil(4) as u64))));
+        .child(title(k, format!("{} · {}", harness.label(), usage.detail)));
+    if usage.estimated {
+        body = body.child(note(
+            k,
+            "Estimated from visible text. The agent has not reported its current context usage.",
+        ));
     } else {
         body=body.child(note(k,"Based on the last reported input. A percentage appears when the provider supplies a window size."));
     }

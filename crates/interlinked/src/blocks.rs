@@ -238,6 +238,7 @@ mod tests {
                 },
             ],
             usage: None,
+            ..Default::default()
         }
     }
 

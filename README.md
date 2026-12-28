@@ -606,17 +606,29 @@ and choose **Load MCP app** to request a visual from a managed server.
 | Run a command | Type **/** and a prefix, then use **↑**, **↓** and **Tab** to complete it. Try `/model`, `/usage`, `/queue`, `/stash` or `/permissions`. |
 | Manage context | Open **Context** for the selected agent's last reported usage or an estimate based on visible text. **Compact context** or `/compact` asks the selected CLI to summarize the session, which can consume usage. |
 
-Hover over the icons beside the model picker for details. The shield opens
-permissions, the pie chart opens **Context**, the list opens **Queue** and
-the branching arrows open **Related**. The toolbar shows the context
-percentage when available and counts queued messages and saved drafts.
+Above the composer, the current action and elapsed time follow the selected
+session. Click the row to review recent steps. When the turn ends, the row
+shows how long it ran and whether it finished, stopped or failed.
 
-**⇧⌘A** opens permissions. **Supervised** is the default. **Read only** uses
+The model button and footer show the model and reasoning effort when known.
+For Codex, an automatic choice uses the session's last reported settings,
+then the active Codex configuration on that computer. The pie chart shows
+the current token count and, when available, the percentage of the context
+window in use. A `~` marks an estimate from visible text. Click the chart
+for **Context**, the list for **Queue** or the branching arrows for **Related**.
+
+The shield or **⇧⌘A** opens permissions. Changes apply on the next turn.
+Choose **Change default…** here or **Default permissions** in Settings
+to set the initial mode for new sessions started from this Mac in the current
+profile, including sessions on connected computers. Existing sessions keep
+their settings. **Supervised** is the initial default. **Read only** uses
 Codex's read-only sandbox or Claude's Plan mode. **Accept edits** allows
 ordinary file edits. **Auto** requests the provider's automatic approval
 mode. **Full access** requires confirmation and can run commands and modify
-files without asking. These settings persist for the session, including
-across provider changes. Your CLI may restrict the available modes.
+files without asking. Use it only with trusted projects. Questions, plan
+decisions and MCP requests for input can still need a reply. These settings
+persist for the session, including across provider changes. Your CLI may
+restrict the available modes.
 
 ### Side chats, forks and delegation
 

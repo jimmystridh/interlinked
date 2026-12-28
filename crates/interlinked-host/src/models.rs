@@ -17,6 +17,34 @@ pub struct Choice {
 }
 
 impl Choice {
+    pub fn configured_codex(home: &std::path::Path) -> Option<Self> {
+        let path = home.join("config.toml");
+        let meta = path.metadata().ok()?;
+        if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
+            return None;
+        }
+        let doc = std::fs::read_to_string(path)
+            .ok()?
+            .parse::<toml_edit::DocumentMut>()
+            .ok()?;
+        let profile = doc
+            .get("profile")
+            .and_then(|v| v.as_str())
+            .and_then(|id| doc.get("profiles")?.get(id));
+        let value = |key: &str| {
+            profile
+                .and_then(|table| table.get(key))
+                .or_else(|| doc.get(key))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+        };
+        let mut choice = Self::default_for(Harness::Codex);
+        choice.id.slug = value("model").unwrap_or_default();
+        choice.effort = value("model_reasoning_effort");
+        Some(choice)
+    }
+
     pub fn default_for(harness: Harness) -> Self {
         Self {
             id: ModelId {
@@ -61,5 +89,29 @@ impl Model {
             tiers: vec![],
             legacy: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configured_codex_uses_active_profile_and_inherits_unset_fields() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join("config.toml"),
+            r#"
+model = "gpt-6.3-astra"
+model_reasoning_effort = "medium"
+profile = "coding"
+[profiles.coding]
+model_reasoning_effort = "xhigh"
+"#,
+        )
+        .unwrap();
+        let choice = Choice::configured_codex(home.path()).unwrap();
+        assert_eq!(choice.id.slug, "gpt-6.3-astra");
+        assert_eq!(choice.effort.as_deref(), Some("xhigh"));
     }
 }

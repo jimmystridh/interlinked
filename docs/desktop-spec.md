@@ -166,8 +166,11 @@ Events are routed by Harness, ID and turn generation. The app shows text as
 it streams and removes the preview when the same text reaches the Transcript.
 The local Harness owns the durable record. Switching rows preserves drafts,
 requests and active turns. Stop interrupts the selected turn. The app refuses
-to archive, move or rename a Session during a turn. In-app approvals ask for
-one decision per request. In Supervised mode Codex routes approvals to a human reviewer. The
+to archive, move or rename a Session during a turn. The progress row above the
+composer shows the selected Session's action, elapsed time and pending input.
+Expand it to see up to five recent steps. Interlinked saves the latest turn's
+duration and outcome with the Session and reads native timing when available.
+In Supervised mode Codex routes approvals to a human reviewer. The
 SDK cancels withdrawn requests. Each pending prompt has its own reply channel
 and key so late clicks cannot answer a different prompt. For Codex questions,
 choose an option or type an answer on the Mac or the paired phone. Private
@@ -213,6 +216,13 @@ and slash commands. During a turn Return queues the next message and
 restart, failure or Stop. Interrupted sends are available for review.
 `workspace/drafts.json` stores these states using the same atomic update
 mechanism as settings. Pasted PNGs stay in `workspace/images/`.
+
+The model button and footer show the selected model and reasoning effort.
+Automatic choices use the latest matching Harness data, then the active
+Codex profile on the computer running the Session. Displaying those values
+leaves automatic selection in place. The context pie shows the last reported
+token count and the percentage used when the window size is known. A tilde
+marks an estimate based on visible text.
 
 The model picker shares a toolbar with permissions, context usage, the queue,
 related Sessions and the send arrow. Each icon has a tooltip and accessible

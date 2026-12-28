@@ -189,6 +189,7 @@ impl Route {
         let mut bytes = 0;
         loop {
             let Event::Transcript {
+                runtime,
                 messages,
                 older,
                 busy,
@@ -223,6 +224,7 @@ impl Route {
             };
             if before.is_none() {
                 blocker = busy.map(|b| b.blocker(key.harness));
+                t.runtime = runtime.unwrap_or_default();
             }
             let mut turns = Vec::new();
             for message in messages {
@@ -384,6 +386,7 @@ fn pack(paths: &[std::path::PathBuf]) -> Result<Vec<interlinked_host::protocol::
 }
 
 pub struct Computer {
+    pub codex_default: Option<crate::models::Choice>,
     pub host: Host,
     pub os: String,
     pub home: String,
@@ -413,6 +416,7 @@ impl Computer {
 
     fn new(host: Host) -> Self {
         Self {
+            codex_default: None,
             host,
             os: String::new(),
             home: String::new(),
@@ -437,6 +441,7 @@ impl Computer {
 
     fn apply(&mut self, data: Event) -> Result<bool> {
         let Event::Catalog {
+            codex_default,
             transfers,
             presence,
             jobs,
@@ -450,10 +455,12 @@ impl Computer {
             bail!("Expected a session list");
         };
         let capabilities_changed = !self.online()
+            || self.codex_default != codex_default
             || self.transfers != transfers
             || self.jobs != jobs
             || self.presence != presence
             || self.providers != available;
+        self.codex_default = codex_default;
         self.presence = presence;
         self.transfers = transfers;
         self.jobs = jobs;
@@ -1092,6 +1099,7 @@ pub fn demo(s: &mut App) {
         };
         let mut c = Computer::new(host);
         c.apply(Event::Catalog {
+            codex_default: None,
             transfers: true,
             presence: true,
             jobs: true,
@@ -1220,6 +1228,7 @@ mod tests {
             updated: 10,
         };
         Event::Catalog {
+            codex_default: None,
             transfers: true,
             presence: true,
             jobs: true,

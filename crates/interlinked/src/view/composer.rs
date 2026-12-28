@@ -10,7 +10,7 @@ use crate::state::{App, OpenSession};
 
 use super::{
     glyphs, harness_mark,
-    panels::{action, meter},
+    panels::{action, context_label},
     transcript::COLUMN_WIDTH,
 };
 use crate::workspace::{Mode, Panel};
@@ -84,7 +84,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         .as_deref()
         .and_then(crate::computers::split)
         .map(|(name, _)| name);
-    let choice = s.choice(key);
+    let choice = s.display_choice(open);
     let harness = choice.id.harness;
     let blocker = s.resume_blocker(key, harness);
     let switching = !s.work.local(key) && harness != s.pairs.active(key);
@@ -421,9 +421,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 .key("send-turn"),
         );
     }
-    let hint = if !c.status.is_empty() {
-        c.status.clone()
-    } else if c.paused && !c.record.queue.is_empty() {
+    let hint = if c.paused && !c.record.queue.is_empty() {
         "Queue paused".into()
     } else if let Some(hint) = crate::remote::continuity::hint(s, key) {
         hint
@@ -436,6 +434,8 @@ pub fn view(s: &App, k: &'static Kit) -> El {
     };
     let title = if choice.id.slug.is_empty() {
         format!("{} · Default", harness.label())
+    } else if harness == agent_history_lib::Harness::Codex && s.choice(key).id.slug.is_empty() {
+        choice.id.slug.clone()
     } else {
         s.models.title(&choice.id)
     };
@@ -521,21 +521,12 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 .on_press(|s: &mut App| s.panel = Some(Panel::Permissions(false))),
             );
         {
-            let usage = c.record.usage.get(&harness);
-            let percent = usage.and_then(|usage| usage.percent());
-            let help = usage
-                .map(|usage| format!("Context · {}", meter(usage)))
-                .unwrap_or_else(|| "Context usage and compaction".into());
+            let usage = context_label(s, key, harness);
+            let help = format!("Context · {}", usage.detail);
             controls = controls.child(
-                tool(
-                    k,
-                    &glyphs::CONTEXT,
-                    &help,
-                    percent.map(|p| format!("{p}%")),
-                    percent.is_some_and(|p| p >= 90),
-                )
-                .key("context")
-                .on_press(|s: &mut App| s.panel = Some(Panel::Context)),
+                tool(k, &glyphs::CONTEXT, &help, Some(usage.short), usage.warning)
+                    .key("context")
+                    .on_press(|s: &mut App| s.panel = Some(Panel::Context)),
             );
         }
         let count = c.record.queue.len() + c.record.stashes.len();
@@ -572,7 +563,13 @@ pub fn view(s: &App, k: &'static Kit) -> El {
             .child(text(hint).font(k.ty.small).color(k.c.text_faint).truncate())
             .child(actions),
     );
-    centered(body.child(controls).key("composer")).pb(8.0)
+    centered(
+        col()
+            .w_full()
+            .children(super::progress::view(s, open, c, k))
+            .child(body.child(controls).key("composer")),
+    )
+    .pb(8.0)
 }
 
 fn tool(k: &Kit, glyph: &'static rune::Icon, label: &str, value: Option<String>, warn: bool) -> El {

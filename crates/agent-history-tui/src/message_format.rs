@@ -602,7 +602,7 @@ mod tests {
                 turn(Role::User, vec![text("Warmup")]),
                 turn(Role::Assistant, vec![text("Final assistant summary")]),
             ],
-            usage: None,
+            ..Default::default()
         };
 
         let preview = first_nonempty_text(&transcript).expect("preview");
@@ -623,7 +623,7 @@ mod tests {
         call.finish(Some("out".into()), false);
         let transcript = Transcript {
             turns: vec![turn(Role::Assistant, vec![Part::ToolCall(call)])],
-            usage: None,
+            ..Default::default()
         };
 
         let (_, hidden) = render_message_lines(&transcript, false, false);

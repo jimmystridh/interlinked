@@ -129,6 +129,10 @@ impl Acp<'_> {
                     let u=&params["update"];
                     match u["sessionUpdate"].as_str(){
                         Some("agent_message_chunk")=>if let Some(text)=u["content"]["text"].as_str(){(self.ui.emit)(Update::Delta(text.into()));},
+                        Some("agent_thought_chunk")=>self.ui.working("Thinking"),
+                        Some("usage_update")=>if let Some(used)=u["used"].as_u64(){
+                            (self.ui.emit)(Update::Usage(crate::workspace::ContextUsage{used,limit:u["size"].as_u64()}));
+                        },
                         Some("tool_call"|"tool_call_update")=>if let Some(title)=u["title"].as_str(){self.ui.working(title);},
                         _=>{}
                     }

@@ -25,6 +25,21 @@ pub(crate) fn app_output(result: &Value) -> Option<String> {
 pub struct Transcript {
     pub turns: Vec<Turn>,
     pub usage: Option<TokenUsage>,
+    #[serde(skip)]
+    pub runtime: SessionRuntime,
+}
+
+/// Latest native Session state. Context occupancy is distinct from lifetime usage.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionRuntime {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub context_tokens: Option<u64>,
+    pub context_window: Option<u64>,
+    pub started_ms: Option<i64>,
+    pub duration_ms: Option<i64>,
+    pub stopped: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]

@@ -10,11 +10,26 @@ use crate::runner::{self, Approval, Channel, Reply, Update};
 use crate::state::App;
 use crate::workers::Message;
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct WorkTime {
+    pub started_ms: i64,
+    pub finish: Option<(i64, Outcome)>,
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub enum Outcome {
+    Completed,
+    Stopped,
+    Failed,
+}
+
 #[derive(Default)]
 pub struct Composer {
     pub choice: Option<crate::models::Choice>,
     pub draft: TextEdit,
     pub status: String,
+    pub steps: VecDeque<(i64, String)>,
+    pub show_steps: bool,
     pub approvals: VecDeque<Approval>,
     pub(crate) changes: HashMap<String, String>,
     pub answer_input: TextEdit,
@@ -225,6 +240,7 @@ impl App {
     }
 
     pub(crate) fn dispatch(&mut self, key: &SessionKey, queued: bool, compact: bool) {
+        let started_ms = self.now_ms();
         if !self.can_send(key) || self.running(key) {
             return;
         }
@@ -436,6 +452,12 @@ impl App {
             }
         }
         c.record.job_goal = c.goal_turn;
+        c.record.work_time = Some(WorkTime {
+            started_ms,
+            finish: None,
+        });
+        c.steps.clear();
+        c.show_steps = false;
         c.record.active = (!compact && !c.goal_turn).then(|| draft.clone());
         c.error = None;
         c.pending = None;
@@ -451,6 +473,9 @@ impl App {
                 transcript.unwrap_or(&Transcript::default()),
                 draft.display(),
             ));
+            if let Some(p) = &mut c.preview {
+                p.started_ms = started_ms;
+            }
             if let (Some(p), Some(phone)) = (&mut c.preview, &draft.phone) {
                 p.message_id.clone_from(&phone.id);
                 if !phone.attachments.is_empty() {
@@ -584,6 +609,9 @@ impl App {
                     .as_ref()
                     .map_or_else(String::new, |d| d.display()),
             ));
+            if let (Some(clock), Some(p)) = (&c.record.work_time, &mut c.preview) {
+                p.started_ms = clock.started_ms;
+            }
             let generation = c.generation;
             let out = self.workers.outbox();
             let emit = move |update| {
@@ -682,6 +710,7 @@ impl App {
     }
 
     pub fn turn_update(&mut self, key: SessionKey, generation: u64, update: Update) -> bool {
+        let now = self.now_ms();
         let Some(composer) = self
             .composers
             .get_mut(&key)
@@ -705,6 +734,7 @@ impl App {
                 composer.approvals.clear();
                 composer.changes.clear();
                 composer.status = "Following turn…".into();
+                composer.steps.clear();
             }
             Update::Bound(id) => {
                 let Some(choice) = composer.choice.clone() else {
@@ -779,7 +809,15 @@ impl App {
                 }
                 self.save_draft(&key);
             }
-            Update::Working(status) => composer.status = status,
+            Update::Working(status) => {
+                if composer.status != status {
+                    if composer.steps.len() == 8 {
+                        composer.steps.pop_front();
+                    }
+                    composer.steps.push_back((now, status.clone()));
+                }
+                composer.status = status;
+            }
             Update::Delta(delta) => {
                 if let Some(preview) = &mut composer.preview {
                     if preview.final_text {
@@ -828,6 +866,16 @@ impl App {
                 }
             }
             Update::Finished(result) => {
+                if let Some(time) = &mut composer.record.work_time {
+                    let outcome = if stopped {
+                        Outcome::Stopped
+                    } else if result.is_err() {
+                        Outcome::Failed
+                    } else {
+                        Outcome::Completed
+                    };
+                    time.finish = Some((now.saturating_sub(time.started_ms).max(0), outcome));
+                }
                 composer.record.job = None;
                 composer.record.job_goal = false;
                 composer.cancel = None;

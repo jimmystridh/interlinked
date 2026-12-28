@@ -39,6 +39,7 @@ const SEMANTIC_INTERVAL: Duration = Duration::from_secs(120);
 const SEARCH_HITS: usize = 50;
 
 pub enum Message {
+    CodexDefault(crate::models::Choice),
     Browser(Box<crate::browser::Event>),
     PullUpdate(Box<crate::pr_watch::Update>),
     Source(Box<crate::source::ResultEvent>),
@@ -336,6 +337,13 @@ impl Workers {
             follow: true,
         };
         if background {
+            let home = roots.codex_home.clone();
+            let outbox = workers.outbox();
+            thread::spawn(move || {
+                if let Some(choice) = crate::models::Choice::configured_codex(&home) {
+                    outbox.send(Message::CodexDefault(choice));
+                }
+            });
             let (send, first_live) = mpsc::channel();
             workers.spawn_catalog(scope, catalog_requests, send);
             workers.spawn_index(first_live);

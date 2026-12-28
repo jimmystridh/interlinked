@@ -29,6 +29,7 @@ pub(crate) struct ClaudeParser {
     session_file: PathBuf,
     header: ClaudeHeader,
     current_model: Option<String>,
+    runtime: crate::transcript::SessionRuntime,
     seen_usage: HashSet<String>,
     stream: Option<(String, String)>,
     line_no: usize,
@@ -41,6 +42,7 @@ impl ClaudeParser {
             session_file: session_file.to_path_buf(),
             header: ClaudeHeader::default(),
             current_model: None,
+            runtime: Default::default(),
             seen_usage: HashSet::new(),
             stream: None,
             line_no: 0,
@@ -76,7 +78,12 @@ impl ClaudeParser {
                 self.flush_stream();
                 return;
             }
+            "system" if v["subtype"] == "turn_duration" => {
+                self.runtime.duration_ms = v["durationMs"].as_i64().filter(|ms| *ms >= 0);
+                return;
+            }
             "system" if v.get("subtype").and_then(Value::as_str) == Some("compact_boundary") => {
+                self.runtime.context_tokens = None;
                 let key = self.line_key(&v);
                 self.builder.push(
                     &key,
@@ -114,7 +121,10 @@ impl ClaudeParser {
 
     pub fn finish(mut self) -> (ClaudeHeader, Transcript) {
         self.flush_stream();
-        (self.header, self.builder.finish())
+        let mut transcript = self.builder.finish();
+        self.runtime.model = self.current_model;
+        transcript.runtime = self.runtime;
+        (self.header, transcript)
     }
 
     fn read_header(&mut self, v: &Value) {
@@ -183,6 +193,15 @@ impl ClaudeParser {
             if !model.is_empty() && !model.starts_with('<') {
                 self.current_model = Some(model.to_string());
             }
+        }
+        if role == Role::User
+            && (message["content"].is_string()
+                || message["content"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|item| item["type"] == "text")))
+        {
+            self.runtime.started_ms = line_timestamp(v);
+            self.runtime.duration_ms = None;
         }
         self.read_usage(message);
 
@@ -331,6 +350,13 @@ impl ClaudeParser {
             }
         }
         let field = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
+        let used = field("input_tokens")
+            + field("cache_creation_input_tokens")
+            + field("cache_read_input_tokens");
+        if used > 0 {
+            self.runtime.context_tokens = Some(used);
+            self.runtime.context_window = usage["context_window"].as_u64();
+        }
         self.builder.add_usage(TokenUsage {
             input: field("input_tokens") + field("cache_creation_input_tokens"),
             output: field("output_tokens"),
@@ -396,6 +422,18 @@ mod tests {
             parser.feed(line);
         }
         parser.finish().1
+    }
+
+    #[test]
+    fn latest_claude_input_includes_cached_tokens_and_preserves_turn_time() {
+        let t = parse(&[
+            r#"{"type":"assistant","message":{"role":"assistant","model":"sonnet","usage":{"input_tokens":9000},"content":"first"}}"#,
+            r#"{"type":"assistant","message":{"role":"assistant","model":"opus","usage":{"input_tokens":2,"cache_creation_input_tokens":3,"cache_read_input_tokens":700},"content":"second"}}"#,
+            r#"{"type":"system","subtype":"turn_duration","durationMs":12345}"#,
+        ]);
+        assert_eq!(t.runtime.model.as_deref(), Some("opus"));
+        assert_eq!(t.runtime.context_tokens, Some(705));
+        assert_eq!(t.runtime.duration_ms, Some(12_345));
     }
 
     #[test]

@@ -113,6 +113,13 @@ fn setup(s: &mut App, waker: rune::Waker) {
 
 fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let changed = s.drain();
+    let active = s.open.as_ref().is_some_and(|open| {
+        s.running(&open.key) || view::progress::external_activity(s, open).is_some()
+    });
+    let clock_changed = active && clock.floor() != s.clock.floor();
+    if active {
+        tx.wake_after(Duration::from_secs(1));
+    }
     let ticked = s.tick(clock);
     if s.poll_source(clock) || s.watches.active {
         tx.wake_after(Duration::from_secs(5));
@@ -128,7 +135,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             (ms - s.now_ms()).clamp(1, 60_000) as u64
         ));
     }
-    changed || ticked
+    changed || ticked || clock_changed
 }
 
 fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {

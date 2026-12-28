@@ -92,6 +92,7 @@ pub struct OpenSession {
     pub meta: ConversationMeta,
     pub generation: u64,
     pub transcript: Option<Arc<Transcript>>,
+    pub visible_tokens: u64,
     pub blocks: Vec<Block>,
     pub error: Option<String>,
     /// Blocks whose open/closed state differs from their default.
@@ -103,6 +104,21 @@ pub struct OpenSession {
 }
 
 impl OpenSession {
+    pub fn set_transcript(&mut self, transcript: Arc<Transcript>) {
+        self.blocks = blocks::blocks(&transcript);
+        let bytes = transcript
+            .turns
+            .iter()
+            .flat_map(|t| &t.parts)
+            .map(|p| match p {
+                Part::Text { text, .. } => text.len(),
+                _ => 0,
+            })
+            .sum::<usize>();
+        self.visible_tokens = bytes.div_ceil(4) as u64;
+        self.transcript = Some(transcript);
+    }
+
     pub fn is_expanded(&self, block: &Block) -> bool {
         let default = match (&block.kind, &self.transcript) {
             (BlockKind::Edit(index), Some(transcript)) => transcript.turns[block.turn].parts
@@ -509,8 +525,7 @@ impl App {
         if let Some(open) = &mut self.open {
             match crate::handoff::read(&history, &open.meta, open.peer.as_ref()) {
                 Ok(transcript) => {
-                    open.blocks = blocks::blocks(&transcript);
-                    open.transcript = Some(Arc::new(transcript));
+                    open.set_transcript(Arc::new(transcript));
                 }
                 Err(error) => open.error = Some(error.to_string()),
             }
@@ -688,6 +703,10 @@ impl App {
                 self.receive_suggestions(key, request, rows);
                 true
             }
+            Message::CodexDefault(choice) => {
+                self.models.codex_default = Some(choice);
+                true
+            }
             Message::Models { harness, result } => {
                 self.received_models(harness, result);
                 true
@@ -781,8 +800,7 @@ impl App {
                 if change == TailChange::Unchanged {
                     return false;
                 }
-                open.blocks = blocks::blocks(&transcript);
-                open.transcript = Some(transcript);
+                open.set_transcript(transcript);
                 startup_trace!("Transcript received ({} blocks)", open.blocks.len());
                 open.error = None;
                 if open
@@ -1347,6 +1365,7 @@ impl App {
             meta,
             generation,
             transcript: local.then(|| Arc::new(Transcript::default())),
+            visible_tokens: 0,
             blocks: Vec::new(),
             error: None,
             toggled: HashSet::new(),

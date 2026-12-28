@@ -27,7 +27,7 @@ pub(crate) struct CodexParser {
     items: TranscriptBuilder,
     legacy: TranscriptBuilder,
     header: CodexHeader,
-    model: Option<String>,
+    runtime: crate::transcript::SessionRuntime,
     usage: Option<TokenUsage>,
     line_no: usize,
 }
@@ -38,7 +38,7 @@ impl CodexParser {
             items: TranscriptBuilder::new(),
             legacy: TranscriptBuilder::new(),
             header: CodexHeader::default(),
-            model: None,
+            runtime: Default::default(),
             usage: None,
             line_no: 0,
         }
@@ -65,9 +65,35 @@ impl CodexParser {
             ("turn_context", _) => {
                 if let Some(model) = payload.get("model").and_then(Value::as_str) {
                     if !model.is_empty() {
-                        self.model = Some(model.to_string());
+                        self.runtime.model = Some(model.to_string());
                     }
                 }
+                self.runtime.effort = payload["effort"]
+                    .as_str()
+                    .or_else(|| {
+                        payload["collaboration_mode"]["settings"]["reasoning_effort"].as_str()
+                    })
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+            }
+            ("event_msg", "task_started" | "turn_started") => {
+                self.runtime.started_ms =
+                    timestamp_ms.or_else(|| payload["started_at"].as_i64()?.checked_mul(1000));
+                self.runtime.duration_ms = None;
+                self.runtime.stopped = false;
+                if let Some(window) = payload["model_context_window"].as_u64() {
+                    self.runtime.context_window = Some(window);
+                }
+            }
+            ("event_msg", "task_complete" | "turn_complete" | "turn_aborted") => {
+                self.runtime.stopped = payload_type == "turn_aborted";
+                self.runtime.duration_ms = payload["duration_ms"]
+                    .as_i64()
+                    .or_else(|| timestamp_ms?.checked_sub(self.runtime.started_ms?))
+                    .filter(|ms| *ms >= 0);
+            }
+            ("compacted", _) | ("event_msg", "context_compacted") => {
+                self.runtime.context_tokens = None
             }
             ("event_msg", "item_completed") => {
                 let turn = payload.get("turn_id").and_then(Value::as_str).unwrap_or("");
@@ -95,13 +121,15 @@ impl CodexParser {
         if let Some(usage) = self.usage {
             builder.set_usage(usage);
         }
-        (self.header, builder.finish())
+        let mut transcript = builder.finish();
+        transcript.runtime = self.runtime;
+        (self.header, transcript)
     }
 
     fn meta(&self, role: Role, timestamp_ms: Option<i64>) -> TurnMeta {
         TurnMeta {
             model: (role == Role::Assistant)
-                .then(|| self.model.clone())
+                .then(|| self.runtime.model.clone())
                 .flatten(),
             timestamp_ms,
         }
@@ -128,6 +156,13 @@ impl CodexParser {
     }
 
     fn read_token_count(&mut self, payload: &Value) {
+        let info = &payload["info"];
+        if let Some(used) = info["last_token_usage"]["total_tokens"].as_u64() {
+            self.runtime.context_tokens = Some(used);
+        }
+        if let Some(limit) = info["model_context_window"].as_u64() {
+            self.runtime.context_window = Some(limit);
+        }
         let Some(total) = payload
             .get("info")
             .and_then(|info| info.get("total_token_usage"))
@@ -748,6 +783,30 @@ mod tests {
             parser.feed(line);
         }
         parser.finish().1
+    }
+
+    #[test]
+    fn current_context_and_last_turn_are_separate_from_lifetime_usage() {
+        let t = parse(&[
+            r#"{"type":"event_msg","payload":{"type":"task_started","started_at":1000}}"#,
+            r#"{"type":"turn_context","payload":{"model":"gpt-6.3-astra","effort":"xhigh"}}"#,
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"model_context_window":258400,"last_token_usage":{"total_tokens":61341},"total_token_usage":{"total_tokens":2000000}}}}"#,
+            r#"{"type":"event_msg","payload":{"type":"task_complete","duration_ms":392303}}"#,
+        ]);
+        assert_eq!(t.runtime.model.as_deref(), Some("gpt-6.3-astra"));
+        assert_eq!(t.runtime.effort.as_deref(), Some("xhigh"));
+        assert_eq!(t.runtime.context_tokens, Some(61_341));
+        assert_eq!(t.runtime.context_window, Some(258_400));
+        assert_eq!(t.runtime.started_ms, Some(1_000_000));
+        assert_eq!(t.runtime.duration_ms, Some(392_303));
+        let next = parse(&[
+            r#"{"type":"event_msg","payload":{"type":"task_complete","duration_ms":100}}"#,
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":1000}}}}"#,
+            r#"{"type":"compacted","payload":{}}"#,
+            r#"{"type":"event_msg","payload":{"type":"task_started","started_at":5000}}"#,
+        ]);
+        assert_eq!(next.runtime.context_tokens, None);
+        assert_eq!(next.runtime.duration_ms, None);
     }
 
     #[test]

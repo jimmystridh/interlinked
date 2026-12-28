@@ -72,7 +72,21 @@ pub const SCENES: &[Scene] = &[
         s.toggle_split(false);
         open(s, "Fix flaky webhook");
     }),
-    ("codex", |s| open(s, "Fix flaky webhook")),
+    ("codex", |s| {
+        open(s, "Fix flaky webhook");
+        let session = s.open.as_mut().unwrap();
+        session.generation = 0;
+        let transcript = std::sync::Arc::make_mut(session.transcript.as_mut().unwrap());
+        if let Some(turn) = transcript.turns.iter_mut().rfind(|t| t.model.is_some()) {
+            turn.model = Some("gpt-6.3-astra".into());
+        }
+        let runtime = &mut transcript.runtime;
+        runtime.model = Some("gpt-6.3-astra".into());
+        runtime.effort = Some("xhigh".into());
+        runtime.context_tokens = Some(61_341);
+        runtime.context_window = Some(258_400);
+        runtime.duration_ms = Some(392_303);
+    }),
     ("session-in-use", |s| {
         open(s, "Fix flaky webhook");
         let key = s.selected.clone().unwrap();
@@ -359,7 +373,12 @@ pub const SCENES: &[Scene] = &[
             "How should we handle a 429 response?".into(),
         );
         preview.reply = "I'll check whether the client respects the `Retry-After` header.".into();
+        preview.started_ms = s.now_ms() - 73_000;
         let c = s.composers.get_mut(&session.key).unwrap();
+        c.steps
+            .push_back((preview.started_ms + 1_000, "Thinking".into()));
+        c.steps
+            .push_back((preview.started_ms + 10_000, "Reading client.rs".into()));
         c.preview = Some(preview);
         c.status = "Responding".into();
         c.cancel = Some(tokio::sync::watch::channel(false).0);

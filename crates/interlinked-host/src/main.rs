@@ -80,8 +80,9 @@ fn sessions(history: &AgentHistory, archived: bool) -> Vec<Session> {
     sessions
 }
 
-fn list(history: &AgentHistory) -> Event {
+fn list(history: &AgentHistory, roots: &HistoryRoots) -> Event {
     Event::Catalog {
+        codex_default: Choice::configured_codex(&roots.codex_home),
         transfers: true,
         jobs: true,
         archived: sessions(history, true),
@@ -151,6 +152,7 @@ fn page(
     }
     messages.reverse();
     Event::Transcript {
+        runtime: before.is_none().then(|| t.runtime.clone()),
         messages,
         older: (end > 0).then_some(end),
         busy,
@@ -419,7 +421,7 @@ fn serve() -> Result<()> {
         Request::AccountLimits => send(Event::AccountLimits(interlinked_host::usage::quotas(
             &roots,
         ))),
-        Request::List => send(list(&history)),
+        Request::List => send(list(&history, &roots)),
         Request::Transfer(operation) => {
             send(Event::Transfer(transfer::execute(&roots, operation)?))
         }

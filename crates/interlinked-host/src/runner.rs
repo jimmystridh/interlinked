@@ -467,9 +467,18 @@ async fn codex(mut req: Request, ui: &Channel) -> Result<()> {
                 NotificationPayload::ItemStarted(item) => {
                     if let ThreadItem::Other(raw) = item.item {
                         match raw.kind() {
-                            Some("commandExecution") => ui.working("Running command"),
+                            Some("commandExecution") => {
+                                let action = raw.fields.get("commandActions").and_then(|a| a.get(0));
+                                match action.and_then(|a| a["type"].as_str()) {
+                                    Some("read") => ui.working(&file_activity("Reading", action.and_then(|a| a["path"].as_str()))),
+                                    Some("search") => ui.working("Searching files"),
+                                    Some("listFiles") => ui.working("Listing files"),
+                                    _ => ui.working("Running command"),
+                                }
+                            }
                             Some("fileChange") => {
-                                ui.working("Editing files");
+                                let path = raw.fields.get("changes").and_then(|a| a.get(0)) .and_then(|v| v["path"].as_str());
+                                ui.working(&file_activity("Editing", path));
                                 if let (Some(id), Some(changes)) = (raw.id(), raw.fields.get("changes").and_then(|v| v.as_array())) {
                                     if !changes.is_empty() {
                                         (ui.emit)(Update::FileChange {
@@ -479,14 +488,24 @@ async fn codex(mut req: Request, ui: &Channel) -> Result<()> {
                                     }
                                 }
                             }
-                            Some("mcpToolCall") => ui.working("Using tool"),
+                            Some("mcpToolCall" | "dynamicToolCall") => {
+                                let tool = raw.fields.get("tool").and_then(|v| v.as_str()).unwrap_or("tool");
+                                ui.working(&format!("Using {tool}"));
+                            }
+                            Some("webSearch") => ui.working("Searching the web"),
+                            Some("collabAgentToolCall") => ui.working("Coordinating agents"),
+                            Some("contextCompaction") => ui.working("Compacting context…"),
                             Some("reasoning") => ui.working("Thinking"),
                             _ => {}
                         }
                     }
                 }
                 NotificationPayload::ItemCompleted(item) => {
-                    if let ThreadItem::AgentMessage(message) = item.item {
+                    if let ThreadItem::Other(raw) = &item.item {
+                        if matches!(raw.kind(), Some("commandExecution" | "fileChange" | "mcpToolCall" | "dynamicToolCall" | "webSearch" | "collabAgentToolCall")) {
+                            ui.working("Working");
+                        }
+                    } else if let ThreadItem::AgentMessage(message) = item.item {
                         if message.delivery.as_ref().and_then(|v|v.as_str())==Some("async") {
                             if let Some(batch) = message.questions.filter(|q| !q.is_empty()) {
                                 let ui=ui.clone();
@@ -509,6 +528,14 @@ async fn codex(mut req: Request, ui: &Channel) -> Result<()> {
     }.await;
     let _ = timeout(INTERRUPT_WAIT, client.close()).await;
     result
+}
+
+fn file_activity(verb: &str, path: Option<&str>) -> String {
+    let name = path
+        .and_then(|p| p.rsplit(['/', '\\']).next())
+        .filter(|s| !s.is_empty() && !s.contains(char::is_control))
+        .unwrap_or("files");
+    format!("{verb} {name}")
 }
 
 async fn codex_input(
@@ -746,7 +773,18 @@ async fn claude_turn(
                     part.session_id == id,
                     "Claude Code stream belongs to a different session"
                 );
+                let block = &part.event["content_block"];
+                match block["type"].as_str() {
+                    Some("thinking" | "redacted_thinking") => ui.working("Thinking"),
+                    Some("tool_use") => {
+                        if let Some(name) = block["name"].as_str() {
+                            ui.working(&format!("Using {name}"));
+                        }
+                    }
+                    _ => {}
+                }
                 if let Some(usage) = claude_usage(&part.event["message"]["usage"]) {
+                    ui.working("Working");
                     measured = true;
                     (ui.emit)(Update::Usage(usage));
                 }
@@ -760,7 +798,16 @@ async fn claude_turn(
                     (ui.emit)(Update::Text(text));
                 }
                 for tool in message.tool_uses() {
-                    ui.working(&format!("Using {}", tool.name));
+                    let path = tool.input["file_path"].as_str();
+                    match tool.name.as_str() {
+                        "Read" => ui.working(&file_activity("Reading", path)),
+                        "Write" | "Edit" | "MultiEdit" => {
+                            ui.working(&file_activity("Editing", path))
+                        }
+                        "Bash" => ui.working("Running command"),
+                        "Grep" | "Glob" => ui.working("Searching files"),
+                        _ => ui.working(&format!("Using {}", tool.name)),
+                    }
                 }
             }
             ClaudeMessage::Result(result) => {
@@ -1188,6 +1235,7 @@ mod tests {
                 }],
             }],
             usage: None,
+            ..Default::default()
         };
         let source = crate::catalog::SessionKey {
             harness: Harness::Claude,

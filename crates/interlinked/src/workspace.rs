@@ -49,6 +49,8 @@ pub struct Relation {
 #[serde(default)]
 pub struct Record {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_time: Option<crate::conversation::WorkTime>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reading: Option<crate::remote::reader::Progress>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pulls: Vec<crate::pr_watch::Link>,

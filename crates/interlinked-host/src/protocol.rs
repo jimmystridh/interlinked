@@ -554,6 +554,8 @@ pub enum Event {
         checked: Vec<(SessionKey, Option<Busy>)>,
     },
     Catalog {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        codex_default: Option<Choice>,
         #[serde(default)]
         transfers: bool,
         #[serde(default)]
@@ -568,6 +570,8 @@ pub enum Event {
         sessions: Vec<Session>,
     },
     Transcript {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runtime: Option<agent_history_lib::transcript::SessionRuntime>,
         messages: Vec<Message>,
         older: Option<usize>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

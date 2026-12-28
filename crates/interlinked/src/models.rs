@@ -82,6 +82,7 @@ impl Picker {
 }
 
 pub struct Models {
+    pub codex_default: Option<Choice>,
     pub remote: HashMap<(uuid::Uuid, Harness), RemoteModels>,
     data: HashMap<Harness, Vec<Model>>,
     preferences: Preferences,
@@ -94,6 +95,7 @@ pub struct Models {
 impl Models {
     pub fn load(settings: &Settings, demo: bool) -> Self {
         let mut models = Self {
+            codex_default: None,
             remote: HashMap::new(),
             data: HashMap::new(),
             selections: settings
@@ -430,6 +432,58 @@ impl Models {
 }
 
 impl App {
+    /// Resolve labels only. Leaving the request unset still lets the CLI choose.
+    pub fn display_choice(&self, open: &crate::state::OpenSession) -> Choice {
+        let mut choice = self.choice(&open.key);
+        let active = self.pairs.active(&open.key);
+        let configured = if choice.id.harness != Harness::Codex {
+            None
+        } else if let Some((host, _)) = open.meta.path.as_deref().and_then(crate::computers::split)
+        {
+            self.computers
+                .hosts
+                .get(host)
+                .and_then(|c| c.codex_default.as_ref())
+        } else {
+            self.models.codex_default.as_ref()
+        };
+        let native = open
+            .transcript
+            .as_deref()
+            .filter(|_| active == choice.id.harness);
+        let latest = native
+            .and_then(|t| {
+                t.runtime
+                    .model
+                    .as_ref()
+                    .or_else(|| t.turns.iter().rev().find_map(|turn| turn.model.as_ref()))
+            })
+            .or_else(|| {
+                open.meta
+                    .model
+                    .as_ref()
+                    .filter(|_| choice.id.harness == open.meta.harness)
+            });
+        if choice.id.slug.is_empty() {
+            choice.id.slug = latest
+                .cloned()
+                .or_else(|| configured?.model())
+                .unwrap_or_default();
+        }
+        if choice.effort.is_none() {
+            choice.effort = native
+                .filter(|_| latest == Some(&choice.id.slug))
+                .and_then(|t| t.runtime.effort.clone())
+                .or_else(|| {
+                    configured
+                        .filter(|c| c.id.slug.is_empty() || c.id == choice.id)?
+                        .effort
+                        .clone()
+                });
+        }
+        choice
+    }
+
     pub fn choice(&self, key: &SessionKey) -> Choice {
         self.composers
             .get(key)
