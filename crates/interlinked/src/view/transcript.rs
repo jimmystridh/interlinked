@@ -7,7 +7,7 @@ use agent_history_lib::{EditChange, FileEdit, Part, ToolCall, ToolKind, ToolStat
 use rune::{
     col, el, icon, memo, row, text, Cursor, El, GrowthSpec, ScrollSpec, Spring, Transition,
 };
-use rune_kit::{Kit, Markdown, Spinner};
+use rune_kit::{ControlSize, CopyButton, Kit, Markdown, Spinner};
 use rune_theme_opencode::icons;
 
 use crate::blocks::{self, Block, BlockKind};
@@ -139,6 +139,10 @@ fn block_row(s: &App, i: usize, k: &'static Kit, second: bool) -> El {
             turn.timestamp_ms,
             turn.model.clone(),
             s.composers.contains_key(&open.key),
+            s.copied_message(&open.key).filter(|id| {
+                *id == block.key
+                    || (matches!(block.kind, BlockKind::SubAgent(_)) && id.starts_with("child/"))
+            }),
         ),
         open.key.row_key(),
         block.revision,
@@ -160,18 +164,8 @@ fn block_row(s: &App, i: usize, k: &'static Kit, second: bool) -> El {
             cwd: open.meta.path.as_deref(),
         };
         let content = ctx.block(block, expanded);
-        let message = match block.kind {
-            BlockKind::User => Some(crate::state::block_text(open, block)),
-            BlockKind::Prose(j) => ctx.part(block, j).and_then(|p| {
-                if let Part::Text { text, .. } = p {
-                    Some(text.clone())
-                } else {
-                    None
-                }
-            }),
-            _ => None,
-        };
-        let content = if let Some(message) = message {
+        let content = if matches!(block.kind, BlockKind::User | BlockKind::Prose(_)) {
+            let message = crate::state::transcript_text(transcript, block);
             let key = open.key.clone();
             let writable = s.composers.contains_key(&key);
             let rewind = (writable
@@ -279,6 +273,68 @@ fn child_version(open: &OpenSession, transcript: &Transcript, block: &Block) -> 
     }
 }
 
+pub(super) fn user_message(
+    s: &App,
+    open: &OpenSession,
+    id: &str,
+    source: String,
+    body: El,
+    k: &Kit,
+) -> El {
+    let bubble = row().w_full().justify_end().pt(6.0).child(
+        col()
+            .max_w(COLUMN_WIDTH * 0.8)
+            .shrink()
+            .px(14.0)
+            .py(10.0)
+            .radius(k.radius.lg)
+            .fill(k.c.surface_raised_base)
+            .border(1.0, k.c.border_weak)
+            .child(body),
+    );
+    col()
+        .w_full()
+        .pb(10.)
+        .child(bubble)
+        .children(copy_row(s, open, id, source, k).map(El::justify_end))
+}
+
+pub(super) fn reply_message(
+    s: &App,
+    open: &OpenSession,
+    id: &str,
+    source: &str,
+    k: &'static Kit,
+) -> El {
+    col()
+        .w_full()
+        .pb(8.)
+        .child(
+            crate::visual::reply(s, open, source, k)
+                .key(format!("md/{id}"))
+                .w_full(),
+        )
+        .children(copy_row(s, open, id, source.to_owned(), k))
+}
+
+fn copy_row(s: &App, open: &OpenSession, id: &str, source: String, k: &Kit) -> Option<El> {
+    if source.trim().is_empty() {
+        return None;
+    }
+    let session = open.key.clone();
+    let message_id = id.to_owned();
+    let button = CopyButton::new(source)
+        .label("Copy message")
+        .help("Copy message as Markdown")
+        .copied_help("Copied")
+        .control_size(ControlSize::Small)
+        .copied(s.copied_message(&session) == Some(id))
+        .on_copy(move |s: &mut App, tx| s.confirm_copy(session.clone(), message_id.clone(), tx))
+        .build(k)
+        .key(format!("copy-message/{id}"));
+    Some(row().w_full().pt(2.).child(button))
+}
+
 /// What a block is drawn from: the Transcript it belongs to (the open one,
 /// or a Child Session's), and the prefix its toggle keys carry.
 struct Ctx<'a> {
@@ -323,10 +379,9 @@ impl Ctx<'_> {
                     }),
             ),
             BlockKind::Prose(index) => match self.part(block, *index) {
-                Some(Part::Text { text, .. }) => crate::visual::reply(self.app, self.open, text, k)
-                    .key(format!("md/{}", block.key))
-                    .w_full()
-                    .pb(14.0),
+                Some(Part::Text { text, .. }) => {
+                    reply_message(self.app, self.open, &self.toggle_key(&block.key), text, k)
+                }
                 _ => el(),
             },
             BlockKind::Thinking(index) => match self.part(block, *index) {
@@ -386,16 +441,13 @@ impl Ctx<'_> {
                     .selectable(true),
             );
         }
-        row().w_full().justify_end().pt(6.0).pb(18.0).child(
-            col()
-                .max_w(COLUMN_WIDTH * 0.8)
-                .shrink()
-                .px(14.0)
-                .py(10.0)
-                .radius(k.radius.lg)
-                .fill(k.c.surface_raised_base)
-                .border(1.0, k.c.border_weak)
-                .child(body),
+        user_message(
+            self.app,
+            self.open,
+            &self.toggle_key(&block.key),
+            crate::state::transcript_text(self.transcript, block),
+            body,
+            k,
         )
     }
 
@@ -882,6 +934,75 @@ pub fn diff_markdown(edit: &FileEdit, with_path: bool, cwd: Option<&str>) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_message_preserves_markdown_and_confirms_only_the_clicked_message() {
+        use agent_history_lib::{Role, Turn};
+
+        const PROMPT: &str = "Check [this link](https://example.org).";
+        const REPLY: &str = "**Result**\n\n```rust\nlet n = 1;\n```\n";
+        let board = rune::clipboard::memory();
+        let mut rt = rune::App::new(crate::spec(|| crate::demo_app(false)))
+            .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        rt.use_clipboard(&board);
+        rt.update(|s, _| {
+            crate::scenes::open(s, "Fix flaky webhook");
+            let open = s.open.as_mut().unwrap();
+            open.generation = 0;
+            let mut transcript = Transcript::default();
+            for (key, role, text) in [
+                ("prompt", Role::User, PROMPT),
+                ("reply", Role::Assistant, REPLY),
+            ] {
+                transcript.turns.push(Turn {
+                    key: key.into(),
+                    role,
+                    timestamp_ms: None,
+                    model: None,
+                    parts: vec![Part::Text {
+                        key: key.into(),
+                        text: text.into(),
+                    }],
+                });
+            }
+            transcript.turns[0].parts.push(Part::Notice {
+                key: "notice".into(),
+                text: "Not part of the prompt".into(),
+            });
+            let mut preview = crate::conversation::Preview::new(&transcript, "Continue".into());
+            preview.message_id = "live".into();
+            preview.reply = "Still `working`".into();
+            s.composers.get_mut(&open.key).unwrap().preview = Some(preview);
+            open.set_transcript(transcript.into());
+        });
+        rt.frame(0.);
+        rt.settle_all();
+        rt.frame(0.);
+        let confirmed = |rt: &rune::Runtime<App>| {
+            rt.elements()
+                .into_iter()
+                .filter(|e| e.label.as_deref() == Some("Copied"))
+                .filter_map(|e| e.key)
+                .collect::<Vec<_>>()
+        };
+        for (key, expected) in [
+            ("copy-message/turn/prompt", PROMPT),
+            ("copy-message/part/reply", REPLY),
+            ("copy-message/preview/live/prompt", "Continue"),
+            ("copy-message/preview/live/reply", "Still `working`"),
+        ] {
+            rt.click(key);
+            rt.frame(0.);
+            assert_eq!(
+                board.text().as_deref().map(String::as_str),
+                Some(expected),
+                "{key}"
+            );
+            assert_eq!(confirmed(&rt), [key]);
+        }
+        rt.frame(CopyButton::DEFAULT_DURATION + 0.1);
+        assert!(confirmed(&rt).is_empty());
+    }
 
     #[test]
     fn diff_fences_outrun_backticks_in_the_content() {

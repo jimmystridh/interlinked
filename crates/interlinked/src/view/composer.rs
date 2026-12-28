@@ -12,7 +12,7 @@ use crate::state::{App, OpenSession};
 use super::{
     glyphs, harness_mark,
     panels::{action, context_label},
-    transcript::COLUMN_WIDTH,
+    transcript::{self, COLUMN_WIDTH},
 };
 use crate::workspace::{Mode, Panel};
 use rune_theme_opencode::icons;
@@ -905,40 +905,40 @@ fn approval(
     body.child(buttons)
 }
 
-pub fn pending<'a>(s: &'a App, open: &OpenSession) -> Option<(&'a str, &'a str)> {
+pub fn pending<'a>(s: &'a App, open: &OpenSession) -> Option<(&'a str, &'a str, &'a str)> {
     let preview = s.composers.get(&open.key)?.preview.as_ref()?;
     let (prompt, reply) = preview.pending(open.transcript.as_ref()?);
-    (!prompt.is_empty() || !reply.is_empty()).then_some((prompt, reply))
+    (!prompt.is_empty() || !reply.is_empty()).then_some((&preview.message_id, prompt, reply))
 }
 
 pub fn preview(s: &App, open: &OpenSession, k: &'static Kit) -> El {
-    let Some((prompt, reply)) = pending(s, open) else {
+    let Some((id, prompt, reply)) = pending(s, open) else {
         return el();
     };
-    let mut parts = col().w_full().gap(14.0);
+    let mut parts = col().w_full();
     if !prompt.is_empty() {
-        parts = parts.child(
-            row().w_full().justify_end().child(
-                col()
-                    .max_w(COLUMN_WIDTH * 0.8)
-                    .shrink()
-                    .px(14.0)
-                    .py(10.0)
-                    .radius(k.radius.lg)
-                    .fill(k.c.surface_raised_base)
-                    .border(1.0, k.c.border_weak)
-                    .child(
-                        text(prompt.to_owned())
-                            .font(k.ty.body)
-                            .color(k.c.text_base)
-                            .wrap_anywhere()
-                            .selectable(true),
-                    ),
-            ),
-        );
+        let body = text(prompt.to_owned())
+            .font(k.ty.body)
+            .color(k.c.text_base)
+            .wrap_anywhere()
+            .selectable(true);
+        parts = parts.child(transcript::user_message(
+            s,
+            open,
+            &format!("preview/{id}/prompt"),
+            prompt.to_owned(),
+            body,
+            k,
+        ));
     }
     if !reply.is_empty() {
-        parts = parts.child(crate::visual::reply(s, open, reply, k));
+        parts = parts.child(transcript::reply_message(
+            s,
+            open,
+            &format!("preview/{id}/reply"),
+            reply,
+            k,
+        ));
     }
     centered(parts).key("turn-preview")
 }

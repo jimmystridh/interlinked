@@ -297,6 +297,7 @@ pub struct App {
     pub(crate) pending_select: Option<Selection>,
     pub(crate) pending_notification: Option<(String, f64)>,
     pub(crate) reveal_row: Option<String>,
+    copied_message: Option<(SessionKey, String, rune_kit::CopyButtonState)>,
 }
 
 impl App {
@@ -482,6 +483,7 @@ impl App {
             pending_select: None,
             pending_notification: None,
             reveal_row: None,
+            copied_message: None,
         }
     }
 
@@ -1286,10 +1288,34 @@ impl App {
         }
     }
 
+    pub(crate) fn copied_message(&self, session: &SessionKey) -> Option<&str> {
+        let (key, message, _) = self.copied_message.as_ref()?;
+        (key == session).then_some(message)
+    }
+
+    pub(crate) fn confirm_copy(
+        &mut self,
+        session: SessionKey,
+        message_id: String,
+        tx: &mut rune::Tx,
+    ) {
+        let mut feedback = rune_kit::CopyButtonState::new();
+        feedback.trigger_tx(rune_kit::CopyButton::DEFAULT_DURATION, tx);
+        self.copied_message = Some((session, message_id, feedback));
+    }
+
     /// Re-sorts the sidebar if it has been idle long enough. Returns whether rows moved.
     pub fn tick(&mut self, clock: f64) -> bool {
         self.clock = clock;
         let mut changed = self.wake_due() | self.poll_pulls();
+        if self
+            .copied_message
+            .as_mut()
+            .is_some_and(|(_, _, feedback)| feedback.poll(clock))
+        {
+            self.copied_message = None;
+            changed = true;
+        }
         let now = self.now_ms();
         if self.scope == SessionScope::Live && self.catalog.refresh_time(now) {
             for (key, c) in &self.composers {
@@ -2202,6 +2228,7 @@ pub(crate) fn transcript_text(transcript: &Transcript, block: &Block) -> String 
         BlockKind::User => turn
             .parts
             .iter()
+            .filter(|part| matches!(part, Part::Text { .. } | Part::Answer { .. }))
             .map(part_text)
             .collect::<Vec<_>>()
             .join("\n\n"),
