@@ -422,6 +422,10 @@ pub struct Attachment {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
+    ProjectFolder {
+        cwd: String,
+        create: bool,
+    },
     Source {
         cwd: String,
         request: Box<crate::source::Request>,
@@ -537,6 +541,7 @@ impl Busy {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Event {
+    ProjectFolder(bool),
     Source(Box<crate::source::Response>),
     ProjectTools(Box<crate::mcp::catalog::Catalog>),
     Rewind(crate::rewind::Preview),

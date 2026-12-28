@@ -653,6 +653,10 @@ impl App {
                 self.dashboard.apply(update);
                 matches!(self.panel, Some(crate::workspace::Panel::Usage))
             }
+            Message::ProjectFolder(id, result) => {
+                self.checked_folder(id, result);
+                true
+            }
             Message::Picture(path, result) => {
                 self.pictures.finish(path, result);
                 true

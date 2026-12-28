@@ -1,6 +1,25 @@
 use crate::catalog::SessionKey;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+
+pub fn project_folder(path: &std::path::Path, create: bool) -> anyhow::Result<bool> {
+    anyhow::ensure!(path.is_absolute(), "Enter an absolute project folder");
+    match path.metadata() {
+        Ok(meta) => anyhow::ensure!(meta.is_dir(), "{} is not a folder", path.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !create {
+                return Ok(false);
+            }
+            std::fs::create_dir_all(path)?;
+            anyhow::ensure!(
+                path.metadata()?.is_dir(),
+                "Could not create the project folder"
+            );
+        }
+        Err(e) => return Err(e.into()),
+    }
+    Ok(true)
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mode {
     ReadOnly,
@@ -98,5 +117,22 @@ pub struct ContextUsage {
 impl ContextUsage {
     pub fn percent(&self) -> Option<u64> {
         self.used.saturating_mul(100).checked_div(self.limit?)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_missing_project_needs_confirmation_and_must_be_a_directory() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("new/inner");
+        assert!(!project_folder(&path, false).unwrap());
+        assert!(!path.exists());
+        assert!(project_folder(&path, true).unwrap());
+        assert!(project_folder(&path, false).unwrap());
+        let file = path.join("file");
+        std::fs::write(&file, "existing").unwrap();
+        assert!(project_folder(&file, true).is_err());
+        assert!(project_folder(&file.join("child"), true).is_err());
     }
 }

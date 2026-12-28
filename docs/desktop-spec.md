@@ -200,7 +200,9 @@ See [MCP tools and sign-in](interactive-tools.md) for per-Harness support.
 
 ### Drafts, accounts and related work
 
-⌘N opens a local draft in a chosen directory. A draft can be discarded
+⌘N opens a draft after checking the chosen directory on its owning computer.
+Missing directories require confirmation before creating the hierarchy.
+Declining returns to the path field. A file or failed creation blocks the draft. A draft can be discarded
 without modifying any Harness history. Once the first turn finishes and
 the corresponding native Session appears, the app moves the draft, queue
 and relationship to that ID. A failed resume never creates a new Session.

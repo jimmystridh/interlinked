@@ -77,6 +77,43 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
     let (heading, contents) = match panel {
         Panel::Source(w) => return source::view(s, w, k, layer),
         Panel::Rewind(edit) => ("Edit from here", rewind::view(edit, k)),
+        Panel::CheckFolder {
+            path,
+            dest,
+            missing,
+            ..
+        } => {
+            let mut body = col().w_full().gap(12.).child(note(
+                k,
+                format!("{} · {}", dest.as_deref().unwrap_or("This Mac"), path),
+            ));
+            if *missing {
+                body = body
+                    .child(note(
+                        k,
+                        "This folder doesn’t exist. Create it and any missing parent folders?",
+                    ))
+                    .child(
+                        line()
+                            .justify_end()
+                            .child(action(k, "Choose another folder", |s| {
+                                s.confirm_folder(false)
+                            }))
+                            .child(
+                                submit(k, "Create folder", |s| s.confirm_folder(true))
+                                    .key("create-folder"),
+                            ),
+                    );
+            }
+            (
+                if *missing {
+                    "Create project folder?"
+                } else {
+                    "Checking project folder…"
+                },
+                body,
+            )
+        }
         Panel::New { path, harness } => ("New session", new_session(s, k, path, *harness)),
         Panel::Jira => ("Jira Cloud", jira::view(s, k)),
         Panel::Voice => ("Voice", activity::voice(s, k)),

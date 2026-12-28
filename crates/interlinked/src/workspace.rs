@@ -134,6 +134,13 @@ impl Record {
 }
 
 pub enum Panel {
+    CheckFolder {
+        path: String,
+        harness: Harness,
+        dest: Option<String>,
+        id: u64,
+        missing: bool,
+    },
     Source(Box<crate::source::Window>),
     Rewind(Box<crate::rewind::Editor>),
     Goal(crate::goal::Editor),
@@ -147,7 +154,10 @@ pub enum Panel {
     Mcp(Box<crate::mcp::Manager>),
     Remote,
     Providers,
-    New { path: TextEdit, harness: Harness },
+    New {
+        path: TextEdit,
+        harness: Harness,
+    },
     Permissions(bool),
     PermissionDefaults(bool),
     Queue,
@@ -400,27 +410,138 @@ impl App {
                 );
                 return;
             }
-            let location = host.host.location(&path);
-            let choice = self
-                .models
-                .default_choice(&location)
-                .filter(|c| c.id.harness == *harness)
-                .unwrap_or_else(|| Choice::default_for(*harness));
-            self.create_local(location, choice, None, None, None, String::new());
-            return;
-        }
-        if !Path::new(&path).is_absolute()
-            || (self.demo.is_some() && !self.demo_path(Path::new(&path)))
-        {
+        } else if !Path::new(&path).is_absolute() || !self.demo_path(Path::new(&path)) {
             self.toast("Choose an absolute project folder", None, true);
             return;
         }
+        self.check_new_folder(path, *harness, self.computers.new_on.clone(), false);
+    }
+
+    fn check_new_folder(
+        &mut self,
+        path: String,
+        harness: Harness,
+        dest: Option<String>,
+        create: bool,
+    ) {
+        let id = crate::native::id();
+        self.panel = Some(Panel::CheckFolder {
+            path: path.clone(),
+            harness,
+            dest: dest.clone(),
+            id,
+            missing: false,
+        });
+        if let Some(demo) = self.demo.as_ref() {
+            let result = if dest.is_some() {
+                Ok(true)
+            } else if self.demo_path(Path::new(&path))
+                && Path::new(&path)
+                    .ancestors()
+                    .find(|p| p.exists())
+                    .and_then(|p| p.canonicalize().ok())
+                    .is_some_and(|p| p.starts_with(demo.path().canonicalize().unwrap_or_default()))
+            {
+                interlinked_host::workspace::project_folder(Path::new(&path), create)
+                    .map_err(|e| e.to_string())
+            } else {
+                Err("Choose a folder inside the demo".to_owned())
+            };
+            self.checked_folder(id, result);
+            return;
+        }
+        let out = self.workers.outbox();
+        std::thread::spawn(move || {
+            use interlinked_host::protocol::{Event, Request};
+            let result = if let Some(dest) = dest {
+                crate::computers::ssh::fetch(&dest, Request::ProjectFolder { cwd: path, create })
+                    .and_then(|response| match response {
+                        Event::ProjectFolder(ok) => Ok(ok),
+                        _ => anyhow::bail!(
+                            "Update the Interlinked helper on this computer to check folders"
+                        ),
+                    })
+            } else {
+                interlinked_host::workspace::project_folder(Path::new(&path), create)
+            };
+            out.send(crate::workers::Message::ProjectFolder(
+                id,
+                result.map_err(|e| e.to_string()),
+            ));
+        });
+    }
+
+    pub fn confirm_folder(&mut self, create: bool) {
+        let Some(Panel::CheckFolder {
+            path,
+            harness,
+            dest,
+            missing,
+            ..
+        }) = &self.panel
+        else {
+            return;
+        };
+        if create && *missing {
+            self.check_new_folder(path.clone(), *harness, dest.clone(), true);
+        } else if !create {
+            let mut path = TextEdit::new(path);
+            path.focused = true;
+            self.panel = Some(Panel::New {
+                path,
+                harness: *harness,
+            });
+        }
+    }
+
+    pub fn checked_folder(&mut self, token: u64, result: Result<bool, String>) {
+        let Some(Panel::CheckFolder {
+            path,
+            harness,
+            dest,
+            id,
+            missing,
+        }) = &mut self.panel
+        else {
+            return;
+        };
+        if *id != token || *missing {
+            return;
+        }
+        match result {
+            Err(message) => {
+                self.confirm_folder(false);
+                self.toast("Couldn’t open project folder", Some(message), true);
+                return;
+            }
+            Ok(false) => {
+                *missing = true;
+                return;
+            }
+            Ok(true) => {}
+        }
+        let harness = *harness;
+        let location = if let Some(dest) = dest {
+            let Some(host) = self
+                .computers
+                .hosts
+                .get(dest)
+                .filter(|c| c.online() && c.providers.contains(&harness))
+            else {
+                self.confirm_folder(false);
+                self.toast("Computer unavailable", None, true);
+                return;
+            };
+            host.host.location(path)
+        } else {
+            path.clone()
+        };
         let choice = self
             .models
-            .default_choice(self.project_folder(&path))
-            .filter(|c| c.id.harness == *harness)
-            .unwrap_or_else(|| Choice::default_for(*harness));
-        self.create_local(path, choice, None, None, None, String::new());
+            .default_choice(self.project_folder(&location))
+            .filter(|c| c.id.harness == harness)
+            .unwrap_or_else(|| Choice::default_for(harness));
+        self.create_local(location, choice, None, None, None, String::new());
     }
 
     pub fn demo_path(&self, path: &Path) -> bool {
@@ -729,6 +850,34 @@ mod tests {
         scenes::open(&mut s, "Fix flaky webhook");
         s
     }
+    #[test]
+    fn refusing_a_missing_directory_keeps_the_new_session_unstarted() {
+        let mut s = app();
+        let before = s.selected.clone();
+        let folder = s.demo.as_ref().unwrap().path().join("fresh/nested");
+        s.panel = Some(Panel::New {
+            path: TextEdit::new(folder.to_str().unwrap()),
+            harness: Harness::Codex,
+        });
+        s.start_new();
+        let Some(Panel::CheckFolder {
+            missing: true, id, ..
+        }) = s.panel
+        else {
+            panic!("no confirmation")
+        };
+        s.confirm_folder(false);
+        s.checked_folder(id, Ok(true));
+        assert_eq!(s.selected, before);
+        assert!(!folder.exists());
+        assert!(matches!(s.panel, Some(Panel::New { .. })));
+        s.start_new();
+        s.confirm_folder(true);
+        assert!(folder.is_dir());
+        assert_ne!(s.selected, before);
+        assert!(s.work.local(s.selected.as_ref().unwrap()));
+    }
+
     #[test]
     fn permission_defaults_apply_only_to_new_sessions_and_persist_per_profile() {
         let mut s = app();

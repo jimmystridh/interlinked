@@ -421,6 +421,9 @@ fn serve() -> Result<()> {
         Request::AccountLimits => send(Event::AccountLimits(interlinked_host::usage::quotas(
             &roots,
         ))),
+        Request::ProjectFolder { cwd, create } => send(Event::ProjectFolder(
+            interlinked_host::workspace::project_folder(std::path::Path::new(&cwd), create)?,
+        )),
         Request::List => send(list(&history, &roots)),
         Request::Transfer(operation) => {
             send(Event::Transfer(transfer::execute(&roots, operation)?))

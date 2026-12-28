@@ -54,6 +54,8 @@ computer running the previous version before reconnecting.
 ## Start a session
 
 Press **⌘N** or click **+** beside Search. Choose a working folder and agent.
+If the folder is missing, choose **Create folder** to create it and any
+missing parents on that computer. Declining returns you to the path field.
 The new row is a local draft until you send the first message. To use a
 particular model for new sessions in this project, select it in the composer,
 then open the picker again and choose **Manage**. This saves the model,

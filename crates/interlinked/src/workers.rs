@@ -93,6 +93,7 @@ pub enum Message {
         rows: Vec<crate::compose::Suggestion>,
     },
     StorageError(String),
+    ProjectFolder(u64, Result<bool, String>),
     Background(bool, Result<(), String>),
     Models {
         harness: agent_history_lib::Harness,
