@@ -132,7 +132,7 @@ impl Pending {
             Prompt::Command | Prompt::Once => "command",
             Prompt::Permissions => "permission",
             Prompt::FileChange(_) => "file-change",
-            Prompt::Url => "mcp-elicitation",
+            Prompt::McpConfirmation => "mcp-elicitation",
             Prompt::Form | Prompt::Question { .. } => "user_input",
         }
     }
@@ -152,8 +152,13 @@ impl Pending {
                 "question":if self.detail.trim().is_empty() {"Enter an answer"} else {self.detail.trim()},
                 "options":options,"allowCustomAnswer":!self.id.starts_with("rewind-"),"required":true}]});
         }
+        let accept = if self.prompt == Prompt::McpConfirmation {
+            "Confirm"
+        } else {
+            "Allow once"
+        };
         let mut options = vec![
-            json!({"decision":"accept","label":"Allow once"}),
+            json!({"decision":"accept","label":accept}),
             json!({"decision":"decline","label":"Decline"}),
         ];
         if matches!(

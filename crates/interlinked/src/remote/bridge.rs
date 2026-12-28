@@ -1175,7 +1175,7 @@ pub(super) fn answer(app: &mut App, key: &SessionKey, cmd: &Value) -> Result<()>
                     | Prompt::FileChange(_)
                     | Prompt::Command
                     | Prompt::Permissions
-                    | Prompt::Url
+                    | Prompt::McpConfirmation
             ) =>
         {
             Reply::Allow

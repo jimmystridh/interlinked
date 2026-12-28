@@ -890,7 +890,7 @@ fn approval(
         ));
     } else {
         let label = match request.prompt {
-            Prompt::Url => "Confirm",
+            Prompt::McpConfirmation => "Confirm",
             Prompt::Permissions => "Allow for turn",
             _ => "Allow once",
         };
@@ -948,4 +948,48 @@ pub fn preview(s: &App, open: &OpenSession, k: &'static Kit) -> El {
         ));
     }
     centered(parts).key("turn-preview")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_confirmation_is_clickable_without_editing_the_draft() {
+        let mut rt = rune::App::new(crate::spec(|| {
+            let mut s = crate::demo_app(false);
+            crate::scenes::open(&mut s, "Fix flaky webhook");
+            s
+        }))
+        .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        let key = rt.state.selected.clone().unwrap();
+        rt.state.insert_text(&key, "Keep this draft");
+        let (answer, mut response) = tokio::sync::oneshot::channel();
+        let c = rt.state.composers.get_mut(&key).unwrap();
+        c.cancel = Some(tokio::sync::watch::channel(false).0);
+        c.approvals.push_back(Approval {
+            id: 8,
+            title: "Request from cua_repl".into(),
+            detail: "Allow Computer Use to use \"Översikt\"?".into(),
+            prompt: Prompt::McpConfirmation,
+            answer,
+        });
+        for _ in 0..15 {
+            rt.frame(1. / 60.);
+        }
+        for key in ["answer", "Submit", "Allow for session"] {
+            assert!(rt.presented(key).is_none());
+        }
+        assert!(rt.presented("Decline").is_some());
+        assert_eq!(
+            response.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        );
+        let [x, y, w, h] = rt.to_window(rt.presented("Confirm").unwrap().0);
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.pointer_up(x + w / 2., y + h / 2.);
+        rt.frame(1. / 60.);
+        assert_eq!(response.try_recv(), Ok(Reply::Allow));
+        assert_eq!(rt.state.composers[&key].draft.text, "Keep this draft");
+    }
 }

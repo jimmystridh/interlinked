@@ -238,6 +238,55 @@ async fn client(url: String) -> String {
 }
 
 #[test]
+fn phone_mcp_confirmation_has_no_text_input_or_session_grant() {
+    let mut app = fixture();
+    let key = app.selected.clone().unwrap();
+    let (answer, mut response) = oneshot::channel();
+    app.composers
+        .get_mut(&key)
+        .unwrap()
+        .approvals
+        .push_back(Approval {
+            id: 8,
+            title: "Request from cua_repl".into(),
+            detail: "Allow Computer Use to use Översikt?".into(),
+            prompt: Prompt::McpConfirmation,
+            answer,
+        });
+    let row = bridge::row(&app, app.catalog.live().get(&key).unwrap());
+    let id = row.pending.as_ref().unwrap().id.clone();
+    let snapshot = wire::thread(Uuid::nil(), row, &Default::default(), None, None).unwrap();
+    let req = snapshot["projection"]["turnItems"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    assert_eq!(req["type"], "approval_request");
+    assert_eq!(req["requestKind"], "mcp-elicitation");
+    assert_eq!(
+        req["options"],
+        json!([
+            {"decision":"accept","label":"Confirm"}, {"decision":"decline","label":"Decline"}
+        ])
+    );
+    assert!(bridge::answer(
+        &mut app,
+        &key,
+        &json!({"requestId":id,"decision":"acceptForSession"})
+    )
+    .is_err());
+    assert!(bridge::answer(
+        &mut app,
+        &key,
+        &json!({"requestId":id,"answers":{"answer":"{}"}})
+    )
+    .is_err());
+    assert!(response.try_recv().is_err());
+    bridge::answer(&mut app, &key, &json!({"requestId":id,"decision":"accept"})).unwrap();
+    assert_eq!(response.try_recv(), Ok(Reply::Allow));
+}
+
+#[test]
 fn remote_decisions_are_scoped_to_the_current_request_and_never_raise_the_mode() {
     let mut app = fixture();
     let key = app.selected.clone().unwrap();

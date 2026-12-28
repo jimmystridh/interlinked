@@ -94,10 +94,12 @@ A star appears as a pin in T3.
 
 Codex can also ask questions or request permissions for the turn or session.
 File approvals include the proposed diff when Codex supplies one.
-Session grants go to the current Codex runtime. Each send reopens the thread,
-so do not rely on grants carrying over to later turns. MCP forms take a JSON
-object matching the displayed schema. For a URL request, review and visit the
-address yourself before confirming. Withdrawn requests disappear automatically.
+Session grants last at most as long as the current Codex runtime. MCP requests
+with no fields, such as a Computer Use permission request, show **Confirm** and
+**Decline** on the Mac and paired phone. Confirming sends an empty object to
+the requesting server. Forms with fields still take a JSON object matching the
+displayed schema. For a URL request, review and visit the address yourself
+before confirming. Withdrawn requests disappear automatically.
 
 ### Sessions open elsewhere
 

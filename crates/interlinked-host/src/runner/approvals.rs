@@ -23,7 +23,9 @@ pub enum Prompt {
         options: Vec<QuestionOption>,
     },
     Form,
-    Url,
+    // Older SSH helpers and job journals use this tag for a yes/no MCP request.
+    #[serde(rename = "Url")]
+    McpConfirmation,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -81,6 +83,30 @@ pub struct Approval {
     pub answer: oneshot::Sender<Reply>,
 }
 
+fn confirmation_only(schema: &Value) -> bool {
+    let Some(fields) = schema.as_object() else {
+        return false;
+    };
+    schema["type"] == "object"
+        && schema["properties"]
+            .as_object()
+            .is_some_and(|p| p.is_empty())
+        && fields.iter().all(|(key, value)| match key.as_str() {
+            "type" | "properties" => true,
+            "required" => value.as_array().is_some_and(|a| a.is_empty()),
+            "additionalProperties" => value.is_boolean(),
+            "$schema" => value.is_string(),
+            _ => false,
+        })
+}
+
+// Older workers appended the pretty-printed schema to the message and expect a JSON answer.
+fn legacy_confirmation(detail: &str) -> Option<&str> {
+    let start = detail.rfind("\n{")?;
+    let schema = serde_json::from_str(&detail[start + 1..]).ok()?;
+    confirmation_only(&schema).then_some(&detail[..start])
+}
+
 struct Withdraw<'a>(&'a Channel, u64);
 
 impl Drop for Withdraw<'_> {
@@ -91,7 +117,7 @@ impl Drop for Withdraw<'_> {
 
 impl Channel {
     pub async fn ask(&self, prompt: Prompt, title: String, detail: String) -> Reply {
-        self.ask_observer(prompt, title, detail)
+        self.request_reply(prompt, title, detail)
             .await
             .unwrap_or_default()
     }
@@ -103,6 +129,21 @@ impl Channel {
         title: String,
         detail: String,
     ) -> Option<Reply> {
+        if prompt == Prompt::Form {
+            if let Some(message) = legacy_confirmation(&detail) {
+                let reply = self
+                    .request_reply(Prompt::McpConfirmation, title, message.into())
+                    .await?;
+                return Some(match reply {
+                    Reply::Allow => Reply::Answer("{}".into()),
+                    _ => Reply::Decline,
+                });
+            }
+        }
+        self.request_reply(prompt, title, detail).await
+    }
+
+    async fn request_reply(&self, prompt: Prompt, title: String, detail: String) -> Option<Reply> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let (answer, response) = oneshot::channel();
@@ -255,6 +296,14 @@ impl Channel {
             ApprovalRequest::Elicitation(req) if req.thread_id == thread => {
                 let title = format!("Request from {}", req.server_name);
                 let content = match req.mode.as_str() {
+                    "form" if req.requested_schema.as_ref().is_some_and(confirmation_only) => {
+                        if self.ask(Prompt::McpConfirmation, title, req.message).await
+                            != Reply::Allow
+                        {
+                            return decline;
+                        }
+                        Some(json!({}))
+                    }
                     "form" => {
                         let schema = req.requested_schema.unwrap_or_default();
                         let detail = format!("{}\n{}", req.message, pretty(&schema));
@@ -270,7 +319,7 @@ impl Channel {
                     "url" => {
                         let Some(url) = req.url else { return decline };
                         let detail = format!("{}\n\n{}", req.message, url);
-                        if self.ask(Prompt::Url, title, detail).await != Reply::Allow {
+                        if self.ask(Prompt::McpConfirmation, title, detail).await != Reply::Allow {
                             return decline;
                         }
                         None
@@ -389,6 +438,112 @@ mod tests {
         assert_ne!(a.id, b.id);
         b.answer.send(Reply::Decline).unwrap();
         assert_eq!(second.await.unwrap(), ApprovalResponse::Decline);
+    }
+
+    fn mcp_form(schema: Value) -> ApprovalRequest {
+        ApprovalRequest::Elicitation(serde_json::from_value(json!({
+            "threadId":"t","serverName":"cua_repl","message":"Allow Computer Use to use \"Översikt\"?",
+            "mode":"form","requestedSchema":schema
+        })).unwrap())
+    }
+
+    #[tokio::test]
+    async fn empty_mcp_form_needs_explicit_confirmation_and_returns_an_empty_object() {
+        for reply in [
+            Reply::Allow,
+            Reply::Decline,
+            Reply::Session,
+            Reply::Answer("{}".into()),
+        ] {
+            let (events, mut rx) = mpsc::unbounded_channel();
+            let (ui, _stop) = Channel::new(move |update| {
+                let _ = events.send(update);
+            });
+            let request = mcp_form(json!({"properties":{}, "type":"object"}));
+            let task = tokio::spawn(async move { ui.review("t", request).await });
+            let Some(Update::Approval(a)) = rx.recv().await else {
+                panic!()
+            };
+            assert_eq!(a.title, "Request from cua_repl");
+            assert_eq!(a.detail, "Allow Computer Use to use \"Översikt\"?");
+            assert_eq!(a.prompt.notice(), "Approval needed");
+            assert!(!task.is_finished());
+            let expected = if reply == Reply::Allow {
+                ApprovalResponse::Elicitation {
+                    action: ElicitationAction::Accept,
+                    content: Some(json!({})),
+                    meta: None,
+                }
+            } else {
+                ApprovalResponse::Decline
+            };
+            a.answer.send(reply).unwrap();
+            assert_eq!(task.await.unwrap(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn replayed_empty_mcp_forms_only_send_json_on_confirmation() {
+        let message = "Line 1\n{example}\nAllow access?";
+        let schema =
+            json!({"properties":{}, "required":[], "type":"object", "additionalProperties":false});
+        let detail = format!("{message}\n{}", pretty(&schema));
+        for decision in [Some(Reply::Allow), Some(Reply::Decline), None] {
+            let expected = match decision {
+                Some(Reply::Allow) => Some(Reply::Answer("{}".into())),
+                Some(_) => Some(Reply::Decline),
+                None => None,
+            };
+            let decision = std::sync::Mutex::new(decision);
+            let (ui, _stop) = Channel::new(move |update| {
+                if let Update::Approval(a) = update {
+                    assert_eq!(a.prompt, Prompt::McpConfirmation);
+                    assert_eq!(a.detail, message);
+                    if let Some(reply) = decision.lock().unwrap().take() {
+                        a.answer.send(reply).unwrap();
+                    }
+                }
+            });
+            assert_eq!(
+                ui.ask_observer(Prompt::Form, "MCP".into(), detail.clone())
+                    .await,
+                expected
+            );
+        }
+        assert_eq!(json!(Prompt::McpConfirmation), "Url");
+    }
+
+    #[tokio::test]
+    async fn mcp_forms_with_fields_or_constraints_still_need_input() {
+        let (ui, _stop) = Channel::new(|update| {
+            if let Update::Approval(a) = update {
+                assert_eq!(a.prompt, Prompt::Form);
+                assert!(a.detail.contains("properties"));
+                a.answer
+                    .send(Reply::Answer(r#"{"name":"Sam"}"#.into()))
+                    .unwrap();
+            }
+        });
+        for schema in [
+            json!({"type":"object","properties":{"name":{"type":"string"}}}),
+            json!({"type":"object","properties":{}, "required":["name"]}),
+            json!({"type":"object","properties":{}, "minProperties":1}),
+            json!({"type":"object","properties":{}, "additionalProperties":{"type":"string"}}),
+            json!({"type":"object","properties":{}, "allOf":[]}),
+        ] {
+            assert_eq!(
+                legacy_confirmation(&format!("Allow?\n{}", pretty(&schema))),
+                None
+            );
+            assert_eq!(
+                ui.review("t", mcp_form(schema)).await,
+                ApprovalResponse::Elicitation {
+                    action: ElicitationAction::Accept,
+                    content: Some(json!({"name":"Sam"})),
+                    meta: None,
+                }
+            );
+        }
     }
 
     #[tokio::test]
