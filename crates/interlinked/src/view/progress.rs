@@ -1,4 +1,4 @@
-use agent_history_lib::{Activity, Role, ToolStatus};
+use agent_history_lib::{Activity, Role, ToolCall, ToolKind, ToolStatus};
 use rune::{col, icon, row, text, Cursor, El};
 use rune_kit::{Kit, Spinner};
 use rune_theme_opencode::icons;
@@ -24,18 +24,46 @@ pub(crate) fn external_activity(s: &App, open: &OpenSession) -> Option<Activity>
     .then_some(owner.activity)
 }
 
-fn external_step(open: &OpenSession) -> Option<String> {
-    let last = open.transcript.as_ref()?.turns.last()?;
-    if last.role != Role::Assistant {
-        return None;
-    }
-    let call = last
-        .parts
+fn recent_tools(open: &OpenSession) -> impl Iterator<Item = &ToolCall> {
+    open.transcript
         .iter()
-        .rev()
+        .flat_map(|t| t.turns.iter().rev())
+        .take_while(|t| t.role == Role::Assistant)
+        .flat_map(|turn| turn.parts.iter().rev())
         .filter_map(|p| p.as_tool_call())
-        .find(|c| c.status == ToolStatus::Running)?;
-    Some(format!("Using {}", call.name))
+        .take(32)
+}
+
+fn tool_activity(call: &ToolCall) -> String {
+    if let Some(cmd) = call
+        .command()
+        .or_else(|| (call.kind == ToolKind::Command).then(|| call.target.clone()))
+    {
+        let verb = if call.status == ToolStatus::Running {
+            "Running"
+        } else {
+            "Ran"
+        };
+        return interlinked_host::runner::command_activity(verb, Some(&cmd));
+    }
+    let verb = crate::blocks::tool_verb(call);
+    let target = if call.target.is_empty() {
+        &call.name
+    } else {
+        &call.target
+    };
+    format!("{verb} · {target}")
+}
+
+fn current_action(c: &Composer) -> String {
+    if c.status == "Working" {
+        if let Some((_, last)) = c.steps.back() {
+            if let Some((_, detail)) = last.split_once(" · ") {
+                return format!("Working · Last step: {detail}");
+            }
+        }
+    }
+    c.status.clone()
 }
 
 struct Progress {
@@ -70,9 +98,12 @@ fn progress(s: &App, open: &OpenSession, c: &Composer) -> Option<Progress> {
         } else if waiting {
             "Waiting for input".into()
         } else if local && !c.status.is_empty() {
-            c.status.clone()
+            current_action(c)
         } else {
-            external_step(open).unwrap_or_else(|| "Working".into())
+            recent_tools(open)
+                .find(|call| call.status == ToolStatus::Running)
+                .map(tool_activity)
+                .unwrap_or_else(|| "Working".into())
         };
         return Some(Progress {
             elapsed: start.map(|start| duration(s.now_ms().saturating_sub(start))),
@@ -133,7 +164,7 @@ pub fn view(s: &App, open: &OpenSession, c: &Composer, k: &'static Kit) -> Optio
         .key("turn-progress")
         .child(indicator)
         .child(
-            text(state.label)
+            text(state.label.split_whitespace().collect::<Vec<_>>().join(" "))
                 .font(k.ty.small_medium)
                 .color(if state.outcome.is_some() {
                     k.c.text_muted
@@ -144,7 +175,11 @@ pub fn view(s: &App, open: &OpenSession, c: &Composer, k: &'static Kit) -> Optio
                 .shrink()
                 .min_w(0.),
         );
-    let expandable = state.local && !c.steps.is_empty();
+    let expandable = if state.local {
+        !c.steps.is_empty()
+    } else {
+        recent_tools(open).next().is_some()
+    };
     if expandable {
         let key = open.key.clone();
         let chevron = if c.show_steps {
@@ -172,31 +207,52 @@ pub fn view(s: &App, open: &OpenSession, c: &Composer, k: &'static Kit) -> Optio
     }
     let mut body = col().w_full().pb(4.).child(bar);
     if expandable && c.show_steps {
-        let start = c
-            .record
-            .work_time
-            .as_ref()
-            .map(|w| w.started_ms)
-            .or_else(|| c.preview.as_ref().map(|p| p.started_ms));
-        for (at, step) in c.steps.iter().rev().take(5) {
+        let start = if state.local {
+            c.record
+                .work_time
+                .as_ref()
+                .map(|w| w.started_ms)
+                .or_else(|| c.preview.as_ref().map(|p| p.started_ms))
+        } else {
+            open.transcript.as_ref().and_then(|t| t.runtime.started_ms)
+        };
+        let mut log = col()
+            .w_full()
+            .max_h(205.)
+            .scroll(rune::ScrollSpec::default());
+        let steps: Vec<_> = if state.local {
+            c.steps
+                .iter()
+                .rev()
+                .map(|(at, step)| (Some(*at), step.clone()))
+                .collect()
+        } else {
+            recent_tools(open)
+                .map(|call| (call.started_ms, tool_activity(call)))
+                .collect()
+        };
+        for (at, step) in steps {
             let mut item = row().w_full().px(27.).py(2.).gap(8.);
-            if let Some(start) = start {
+            if let (Some(at), Some(start)) = (at, start) {
                 item = item.child(
                     text(duration(at.saturating_sub(start)))
                         .font(k.ty.small)
                         .color(k.c.text_muted),
                 );
             }
-            body = body.child(
+            log = log.child(
                 item.child(
-                    text(step.clone())
+                    text(step)
                         .font(k.ty.small)
                         .color(k.c.text_muted)
-                        .truncate()
-                        .shrink(),
+                        .wrap_anywhere()
+                        .selectable(true)
+                        .shrink()
+                        .min_w(0.),
                 ),
             );
         }
+        body = body.child(log);
     }
     Some(body)
 }
@@ -215,6 +271,32 @@ mod tests {
     fn current(s: &App) -> Option<Progress> {
         let open = s.open.as_ref()?;
         progress(s, open, &s.composers[&open.key])
+    }
+
+    #[test]
+    fn summary_deltas_update_one_row_and_completed_commands_keep_their_context() {
+        use crate::runner::Update;
+        let mut s = crate::demo_app(false);
+        crate::scenes::open(&mut s, "Fix flaky webhook");
+        let key = s.selected.clone().unwrap();
+        s.insert_text(&key, "check");
+        s.send_prompt(&key);
+        for update in [
+            "Thinking",
+            "Thinking · Checking",
+            "Thinking · Checking tests",
+            "Running · cargo test",
+            "Working",
+        ] {
+            s.turn_update(key.clone(), 1, Update::Working(update.into()));
+        }
+        let steps = &s.composers[&key].steps;
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].1, "Thinking · Checking tests");
+        assert_eq!(
+            current(&s).unwrap().label,
+            "Working · Last step: cargo test"
+        );
     }
 
     #[test]

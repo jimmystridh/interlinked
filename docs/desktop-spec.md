@@ -219,6 +219,8 @@ restart, failure or Stop. Interrupted sends are available for review.
 `workspace/drafts.json` stores these states using the same atomic update
 mechanism as settings. Pasted PNGs stay in `workspace/images/`.
 
+The progress row shows commands, filenames and Harness-provided reasoning
+summaries when available. Opening it reveals up to 32 recent actions.
 The model button and footer show the selected model and reasoning effort.
 Automatic choices use the latest matching Harness data, then the active
 Codex profile on the computer running the Session. Displaying those values

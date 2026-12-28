@@ -434,6 +434,7 @@ async fn codex(mut req: Request, ui: &Channel) -> Result<()> {
         if !req.new_session {(ui.emit)(Update::Bound(thread.id.clone()));}
         ui.working("Working");
         let mut events = turn.stream()?;
+        let mut summary=String::new();
         let mut questions = tokio::task::JoinSet::<Option<String>>::new();
         loop {
             let event = tokio::select! {
@@ -459,6 +460,14 @@ async fn codex(mut req: Request, ui: &Channel) -> Result<()> {
                 event = events.next() => event.context("Codex disconnected before completing the turn")??,
             };
             match event.payload {
+                NotificationPayload::Known(raw)|NotificationPayload::Unknown(raw) if event.method=="item/reasoning/summaryTextDelta"=>{
+                    if let Some(delta)=raw.params.get("delta").and_then(|v|v.as_str()){
+                        if summary.len()<1800 {
+                            summary.extend(delta.chars().take(1800-summary.len()));
+                            if summary.ends_with([' ','.','\n']) || summary.len()==delta.len(){ui.working(&format!("Thinking · {}",summary.trim().trim_matches('*')));}
+                        }
+                    }
+                }
                 NotificationPayload::ThreadTokenUsageUpdated(u) => (ui.emit)(Update::Usage(ContextUsage {
                     used: u.token_usage.last.total_tokens,
                     limit: u.token_usage.model_context_window,
@@ -469,12 +478,13 @@ async fn codex(mut req: Request, ui: &Channel) -> Result<()> {
                         match raw.kind() {
                             Some("commandExecution") => {
                                 let action = raw.fields.get("commandActions").and_then(|a| a.get(0));
-                                match action.and_then(|a| a["type"].as_str()) {
-                                    Some("read") => ui.working(&file_activity("Reading", action.and_then(|a| a["path"].as_str()))),
-                                    Some("search") => ui.working("Searching files"),
-                                    Some("listFiles") => ui.working("Listing files"),
-                                    _ => ui.working("Running command"),
-                                }
+                                let label=match action.and_then(|a| a["type"].as_str()) {
+                                    Some("read")=>file_activity("Reading",action.and_then(|a|a["path"].as_str())),
+                                    Some("search")=>"Searching files".into(),
+                                    Some("listFiles")=>"Listing files".into(),
+                                    _=>"Running".into(),
+                                };
+                                ui.working(&command_activity(&label,raw.fields.get("command").and_then(|s|s.as_str())));
                             }
                             Some("fileChange") => {
                                 let path = raw.fields.get("changes").and_then(|a| a.get(0)) .and_then(|v| v["path"].as_str());
@@ -495,13 +505,18 @@ async fn codex(mut req: Request, ui: &Channel) -> Result<()> {
                             Some("webSearch") => ui.working("Searching the web"),
                             Some("collabAgentToolCall") => ui.working("Coordinating agents"),
                             Some("contextCompaction") => ui.working("Compacting context…"),
-                            Some("reasoning") => ui.working("Thinking"),
+                            Some("reasoning") => {summary.clear();ui.working("Thinking");},
                             _ => {}
                         }
                     }
                 }
                 NotificationPayload::ItemCompleted(item) => {
                     if let ThreadItem::Other(raw) = &item.item {
+                        if raw.kind()==Some("reasoning"){
+                            let provided=raw.fields.get("summary").and_then(|v|v.as_array()).into_iter().flatten().filter_map(|v|v.as_str()).collect::<Vec<_>>().join(" ");
+                            let summary=if provided.is_empty(){summary.as_str()}else{provided.as_str()};
+                            if !summary.trim().is_empty(){ui.working(&format!("Thinking · {}",summary.trim().trim_matches('*').chars().take(1800).collect::<String>()));}
+                        }
                         if matches!(raw.kind(), Some("commandExecution" | "fileChange" | "mcpToolCall" | "dynamicToolCall" | "webSearch" | "collabAgentToolCall")) {
                             ui.working("Working");
                         }
@@ -528,6 +543,52 @@ async fn codex(mut req: Request, ui: &Channel) -> Result<()> {
     }.await;
     let _ = timeout(INTERRUPT_WAIT, client.close()).await;
     result
+}
+
+pub fn command_activity(label: &str, command: Option<&str>) -> String {
+    let command = command.unwrap_or_default().trim();
+    if command.is_empty() {
+        return if label == "Running" {
+            "Running command".to_owned()
+        } else {
+            label.to_owned()
+        };
+    }
+    let lower = command.to_ascii_lowercase();
+    if [
+        "password",
+        "secret",
+        "bearer ",
+        "authorization:",
+        "api_key",
+        "api-key",
+        "access_token",
+        "token=",
+        "--token ",
+        "private key",
+        "ghp_",
+        "sk-proj-",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+    {
+        return format!("{label} · command hidden");
+    }
+    let mut command = command.chars().take(1500).collect::<String>();
+    if let Some((shell, body)) = command.split_once(" -lc ") {
+        if matches!(
+            shell.rsplit('/').next(),
+            Some("zsh" | "bash" | "sh" | "fish")
+        ) {
+            command = body
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+                .or_else(|| body.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+                .unwrap_or(body)
+                .to_string();
+        }
+    }
+    format!("{label} · {command}")
 }
 
 fn file_activity(verb: &str, path: Option<&str>) -> String {
@@ -804,7 +865,9 @@ async fn claude_turn(
                         "Write" | "Edit" | "MultiEdit" => {
                             ui.working(&file_activity("Editing", path))
                         }
-                        "Bash" => ui.working("Running command"),
+                        "Bash" => {
+                            ui.working(&command_activity("Running", tool.input["command"].as_str()))
+                        }
                         "Grep" | "Glob" => ui.working("Searching files"),
                         _ => ui.working(&format!("Using {}", tool.name)),
                     }
@@ -1587,6 +1650,7 @@ mod tests {
         });
         let mut bound = None;
         let mut streamed = false;
+        let mut activity = Vec::new();
         let mut asked = false;
         let mut edit = None;
         let mut change = None;
@@ -1595,6 +1659,7 @@ mod tests {
             match update {
                 Update::Bound(id) => bound = Some(id),
                 Update::Delta(text) => streamed = text == "Hi",
+                Update::Working(status) => activity.push(status),
                 Update::Text(text) => answer = Some(text),
                 Update::FileChange {
                     item_id,
@@ -1636,6 +1701,16 @@ mod tests {
         if !stop_at_approval {
             assert!(streamed);
             if harness == Harness::Codex {
+                assert!(
+                    activity
+                        .iter()
+                        .any(|a| a == "Thinking · Checking the build."),
+                    "{activity:?}"
+                );
+                assert!(
+                    activity.iter().any(|a| a == "Running · cargo check"),
+                    "{activity:?}"
+                );
                 assert_eq!(edit.as_deref(), Some("edit-1"));
                 assert_eq!(edit, change);
             }
@@ -1650,6 +1725,22 @@ mod tests {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
         (read("args"), messages)
+    }
+
+    #[test]
+    fn command_activity_hides_credentials_and_keeps_command_arguments() {
+        assert_eq!(
+            command_activity("Running", Some("/bin/zsh -lc 'cargo test'")),
+            "Running · cargo test"
+        );
+        assert_eq!(
+            command_activity("Running", Some("wc -lc file")),
+            "Running · wc -lc file"
+        );
+        assert_eq!(
+            command_activity("Running", Some("tool --token example")),
+            "Running · command hidden"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

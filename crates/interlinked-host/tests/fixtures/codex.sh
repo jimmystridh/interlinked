@@ -33,6 +33,9 @@ while IFS= read -r line; do
             continue
         fi
         if [ -f steer ]; then continue; fi
+        echo '{"method":"item/started","params":{"threadId":"session-1","turnId":"turn-1","startedAtMs":1,"item":{"id":"r","type":"reasoning","summary":[]}}}'
+        echo '{"method":"item/reasoning/summaryTextDelta","params":{"threadId":"session-1","turnId":"turn-1","itemId":"r","summaryIndex":0,"delta":"Checking the build."}}'
+        echo '{"method":"item/started","params":{"threadId":"session-1","turnId":"turn-1","startedAtMs":2,"item":{"id":"command-1","type":"commandExecution","command":"cargo check"}}}'
         echo '{"id":"check","method":"item/commandExecution/requestApproval","params":{"threadId":"session-1","turnId":"turn-1","itemId":"command-1","command":"example"}}' ;;
       *'"id":"check"'*)
         if [ ! -f wait-for-stop ]; then

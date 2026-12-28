@@ -810,11 +810,21 @@ impl App {
                 self.save_draft(&key);
             }
             Update::Working(status) => {
-                if composer.status != status {
-                    if composer.steps.len() == 8 {
-                        composer.steps.pop_front();
+                if composer.status != status && status != "Working" {
+                    if status.starts_with("Thinking · ")
+                        && composer.status.starts_with("Thinking")
+                        && composer
+                            .steps
+                            .back()
+                            .is_some_and(|(_, s)| s.starts_with("Thinking"))
+                    {
+                        composer.steps.back_mut().unwrap().1.clone_from(&status);
+                    } else {
+                        if composer.steps.len() >= 32 {
+                            composer.steps.pop_front();
+                        }
+                        composer.steps.push_back((now, status.clone()));
                     }
-                    composer.steps.push_back((now, status.clone()));
                 }
                 composer.status = status;
             }
