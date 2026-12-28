@@ -345,6 +345,9 @@ mod tests {
         for i in 0..18 {
             append_reply(app, &format!("Additional paragraph {i} for scrolling"));
         }
+        // The original tail may still deliver a shorter snapshot after the fixture grows.
+        let open = app.open.as_mut().expect("a session is open");
+        open.generation = app.workers.open(false, open.meta.locator(), None);
         app.read_selected_now();
     }
 
