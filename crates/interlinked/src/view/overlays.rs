@@ -573,6 +573,18 @@ fn settings_dialog(
             .on_pick(|s: &mut App, i, _| s.set_theme(Theme::ALL[i]))
             .build(k)
             .key("settings-theme");
+    let models = crate::followup::Model::ALL;
+    let suggestions = SegmentedControl::new(
+        &models.map(|m| m.label()),
+        models.iter().position(|m| *m == s.followups.model),
+    )
+    .label("Follow-up suggestions")
+    .width(None)
+    .help(2, "Match the Session’s provider")
+    .help(3, "Use Apple Intelligence on this Mac")
+    .on_pick(move |s: &mut App, i, _| s.choose_follow_up(models[i]))
+    .build(k)
+    .key("settings-follow-ups");
     let index = match &s.index {
         IndexStatus::Starting => "Starting…".to_string(),
         IndexStatus::Building(progress) => {
@@ -614,6 +626,19 @@ fn settings_dialog(
                         .build(k)
                         .key("sidebar-labels"),
                 ),
+        )
+        .child(section("Follow-up suggestions"))
+        .child(suggestions)
+        .child(
+            text(s.followups.detail())
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap(),
+        )
+        .children(
+            s.followups
+                .status
+                .map(|status| text(status).font(k.ty.small).color(k.c.text_muted).wrap()),
         )
         .child(
             row()

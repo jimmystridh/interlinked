@@ -55,6 +55,7 @@ pub struct Composer {
     pub answer_input: TextEdit,
     pub error: Option<String>,
     pub preview: Option<Preview>,
+    pub follow_up: crate::followup::FollowUp,
     pub cancel: Option<watch::Sender<bool>>,
     pub record: crate::workspace::Record,
     pub paused: bool,
@@ -237,6 +238,7 @@ impl Composer {
     }
 
     pub fn reset_edit(&mut self) {
+        self.follow_up.edited();
         self.draft = TextEdit::new(&self.record.draft.text);
         self.draft.focused = true;
         self.request += 1;
@@ -245,6 +247,7 @@ impl Composer {
 
     pub fn stop(&mut self) {
         if let Some(cancel) = &self.cancel {
+            self.follow_up = Default::default();
             cancel.send_replace(true);
             self.approvals.clear();
             self.answer_input = TextEdit::default();
@@ -646,12 +649,18 @@ impl App {
         c.pending = None;
         c.choice = Some(choice.clone());
         c.generation += 1;
+        c.follow_up = Default::default();
         if !compact {
             let transcript = self
                 .open
                 .as_ref()
                 .filter(|o| o.key == *key)
                 .and_then(|o| o.transcript.as_deref());
+            if let Some(t) = transcript
+                .filter(|_| !c.goal_turn && self.followups.model != crate::followup::Model::Off)
+            {
+                c.follow_up = crate::followup::FollowUp::begin(t, &draft);
+            }
             c.preview = Some(Preview::new(
                 transcript.unwrap_or(&Transcript::default()),
                 draft.display(),
@@ -829,6 +838,7 @@ impl App {
             let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
             c.turn_commands = (choice.id.harness != Harness::Antigravity).then_some(sender);
             c.generation += 1;
+            c.follow_up = Default::default();
             c.record.turn_mode.get_or_insert(c.record.mode);
             c.disconnected = true;
             c.rejoining = true;
@@ -964,6 +974,7 @@ impl App {
             Update::Settled => {
                 composer.record.parent_replied = true;
                 composer.record.accepted = None;
+                self.request_suggestion(&key, harness);
                 self.save_draft(&key);
             }
             Update::Review(review) => {
@@ -1312,12 +1323,16 @@ impl App {
                 };
                 if result.is_ok() && !stopped {
                     composer.restore_buffer(false);
+                    if !historical {
+                        self.request_suggestion(&key, harness);
+                    }
                     self.accept_session(&key);
                     if let Some(title) = alert.filter(|_| self.service.alerts) {
                         let detail = self.catalog.any(&key).map(|e| e.title.clone());
                         self.session_toast(&key, title, detail, false);
                     }
                 } else if let Some(error) = result.err().filter(|_| !stopped) {
+                    composer.follow_up = Default::default();
                     composer.error = Some(error.clone());
                     self.set_snooze(&key, None);
                     self.session_toast(&key, "Couldn't continue session", Some(error), true);

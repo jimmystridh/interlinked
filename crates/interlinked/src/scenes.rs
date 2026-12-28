@@ -103,6 +103,15 @@ pub const SCENES: &[Scene] = &[
                 rune::TextEdit::new("Add a regression test for duplicate webhook deliveries.");
         }
     }),
+    ("suggested-prompt", |s| {
+        open(s, "Fix flaky webhook");
+        if let Some(c) = s.selected.as_ref().and_then(|key| s.composers.get_mut(key)) {
+            c.follow_up = crate::followup::FollowUp::Ready(
+                uuid::Uuid::nil(),
+                "Add a regression test for duplicate webhook deliveries.".into(),
+            );
+        }
+    }),
     ("models", |s| {
         if s.demo.is_none() {
             return;

@@ -6,6 +6,7 @@ set -euo pipefail
 crate_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 workspace_dir="$(cd "$crate_dir/../.." && pwd)"
 profile=release
+arch="$(uname -m)"
 if [[ "${1:-}" == "--debug" ]]; then
   profile=debug
   shift
@@ -16,6 +17,8 @@ if [[ "$profile" == release ]]; then
 fi
 target_dir="${CARGO_TARGET_DIR:-$workspace_dir/target}"
 if [[ "${1:-}" == "--target" ]]; then
+  arch="${2%%-*}"
+  if [[ "$arch" == aarch64 ]]; then arch=arm64; fi
   build_args+=(--target "$2")
   target_dir="$target_dir/$2"
 fi
@@ -27,6 +30,8 @@ app="$target_dir/$profile/bundle/Interlinked.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$target_dir/$profile/interlinked" "$app/Contents/MacOS/"
+xcrun swiftc -O -target "$arch-apple-macosx13.0" "$crate_dir/suggest.swift" \
+  -o "$app/Contents/MacOS/interlinked-suggest"
 cp "$crate_dir/assets/AppIcon.icns" "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

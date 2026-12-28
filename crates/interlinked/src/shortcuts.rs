@@ -921,6 +921,18 @@ impl App {
     }
 }
 
+pub fn suggestion_action(event: &KeyEvent) -> Option<bool> {
+    let mods = event.mods;
+    if mods.ctrl || mods.cmd || mods.shift || mods.alt {
+        return None;
+    }
+    match event.key {
+        Key::Tab => Some(true),
+        Key::Escape => Some(false),
+        _ => None,
+    }
+}
+
 pub fn tab_number(event: &KeyEvent) -> Option<usize> {
     (1..=9)
         .find(|n| Keys::Cmd(char::from_digit(*n, 10).unwrap()).matches(event))

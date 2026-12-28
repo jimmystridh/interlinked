@@ -26,6 +26,7 @@ mod conversation;
 mod dashboard;
 #[cfg(target_os = "macos")]
 mod disk_access;
+mod followup;
 mod goal;
 mod groups;
 mod handoff;

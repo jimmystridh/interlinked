@@ -44,6 +44,8 @@ pub enum Message {
     #[cfg(target_os = "macos")]
     ProjectAccess(u64, Result<(), String>),
     CodexDefault(crate::models::Choice),
+    FollowUp(uuid::Uuid, Result<Option<String>, &'static str>),
+    DeviceModel(u64, &'static str),
     Browser(Box<crate::browser::Event>),
     PullUpdate(Box<crate::pr_watch::Update>),
     Source(Box<crate::source::ResultEvent>),

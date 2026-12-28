@@ -203,6 +203,7 @@ impl App {
         let Some(c) = self.composers.get_mut(key) else {
             return;
         };
+        c.follow_up.edited();
         c.request += 1;
         c.suggestions.clear();
         c.highlight = 0;
@@ -344,6 +345,7 @@ impl App {
         };
         for path in files {
             if path.is_absolute() && !c.record.draft.files.contains(&path) {
+                c.follow_up.edited();
                 c.record.draft.files.push(path);
             }
         }
@@ -492,6 +494,7 @@ impl App {
         }
         c.record.steering = Some(std::mem::take(&mut c.record.draft));
         c.reset_edit();
+        self.track_steering(key);
         self.save_draft(key);
     }
 
@@ -508,7 +511,10 @@ impl App {
             return;
         }
         match c.promote_queued(index) {
-            Ok(()) => self.save_draft(key),
+            Ok(()) => {
+                self.track_steering(key);
+                self.save_draft(key)
+            }
             Err(reason) => self.toast(reason, None, false),
         }
     }

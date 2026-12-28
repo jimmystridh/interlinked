@@ -306,6 +306,9 @@ pub fn view(s: &App, k: &'static Kit) -> El {
             }
             body = body.child(list);
         }
+        if let Some((id, prompt)) = c.suggestion() {
+            body = body.child(suggested_prompt(k, key, id, prompt));
+        }
         let paste = key.clone();
         let change = key.clone();
         let edit = key.clone();
@@ -353,6 +356,12 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                     }
                 })
                 .on_key_preview(move |s: &mut App, event, tx| {
+                    if let Some(accept) = crate::shortcuts::suggestion_action(event) {
+                        if let Some((id, _)) = s.composers.get(&steer).and_then(|c| c.suggestion())
+                        {
+                            return s.use_suggestion(&steer, id, accept);
+                        }
+                    }
                     if !(event.mods.ctrl || event.mods.cmd) {
                         return false;
                     }
@@ -733,6 +742,58 @@ pub fn view(s: &App, k: &'static Kit) -> El {
             .child(body.child(controls).key("composer")),
     )
     .pb(8.0)
+}
+
+fn suggested_prompt(k: &'static Kit, key: &SessionKey, id: uuid::Uuid, prompt: &str) -> El {
+    let accept = key.clone();
+    let dismiss = key.clone();
+    row()
+        .w_full()
+        .center_y()
+        .gap(4.)
+        .child(
+            row()
+                .key("accept-follow-up")
+                .center_y()
+                .gap(9.)
+                .grow(1.)
+                .min_w(0.)
+                .px(8.)
+                .py(6.)
+                .radius(k.radius.md)
+                .fill(k.c.border_focus.alpha(0.08))
+                .hover_fill(k.c.border_focus.alpha(0.16))
+                .cursor(rune::Cursor::Pointer)
+                .help(format!("Add to draft (Tab)\n{prompt}"))
+                .on_press(move |s: &mut App| {
+                    s.use_suggestion(&accept, id, true);
+                })
+                .child(
+                    text("Suggested")
+                        .font(k.ty.small_medium)
+                        .color(k.c.text_muted),
+                )
+                .child(
+                    text(prompt)
+                        .font(k.ty.ui)
+                        .color(k.c.text_base)
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                )
+                .child(text("Tab").font(k.ty.small).color(k.c.text_muted)),
+        )
+        .child(
+            IconButton::new(&icons::CLOSE)
+                .variant(IconButtonVariant::GhostMuted)
+                .label("Dismiss suggestion")
+                .help("Dismiss suggestion (Esc)")
+                .on_press(move |s: &mut App| {
+                    s.use_suggestion(&dismiss, id, false);
+                })
+                .build(k)
+                .key("dismiss-follow-up"),
+        )
 }
 
 fn tool(k: &Kit, glyph: &'static rune::Icon, label: &str, value: Option<String>, warn: bool) -> El {

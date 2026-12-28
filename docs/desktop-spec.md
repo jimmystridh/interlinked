@@ -236,6 +236,37 @@ Local HTTP sign-in delegates OAuth to the selected CLI. **Project skills**
 stores overrides for the exact Working directory on the owning computer.
 See [MCP tools and sign-in](interactive-tools.md) for per-Harness support.
 
+### Follow-up suggestions
+
+After a desktop prompt gets a reply, the Mac can offer one likely next
+message in the empty composer. Click it or press Tab to edit it. Escape or
+the close button dismisses it. Return only sends the actual draft. A
+suggestion stays in memory with its Session and follows a new draft when it
+gets a native ID. Switching Sessions never moves a suggestion into another
+composer. Typing, starting a new turn or changing the preference discards
+outstanding predictions. A waiting parent can offer a suggestion while its
+children finish. Finishing the worker cannot repeat the same suggestion.
+Existing drafts, buffers, queued work and pending requests take precedence.
+Opening history or replaying a saved job never starts a prediction.
+
+Settings → Follow-up suggestions is per Profile. Luna (the default) uses
+`gpt-6-luna` with low effort through ephemeral, read-only Codex exec.
+Haiku uses Claude Code in print mode with tools and Session persistence
+disabled. Both use the Mac Profile’s account even for other Harnesses
+and connected computers. Match chooses Luna for Codex and Haiku for
+Claude Code, skipping other Harnesses. On device uses the bundled
+Foundation Models helper on macOS 26 or later when Apple Intelligence
+is available. Off disables generation. Failures never change the selected
+model or trigger a fallback.
+
+The excerpt contains up to two previous text turns (480 characters each),
+the latest prompt (800) and reply (1,600). It excludes separate thinking,
+Tool and attachment Parts. The generator receives this text on standard
+input in a temporary directory, independently of the Session’s Working
+directory, writer and permission mode. It has a 25-second deadline. Demo
+mode uses a fixed offline reply. The phone and headless hosts do not
+request suggestions.
+
 ### Drafts, accounts and related work
 
 ⌘N opens a draft after checking the chosen directory on its owning computer.

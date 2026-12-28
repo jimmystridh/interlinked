@@ -230,6 +230,7 @@ pub struct App {
     pub live_apps: HashMap<u64, crate::visual::resource::Binding>,
     pub voice: crate::native::Voice,
     pub service: crate::service::Service,
+    pub followups: crate::followup::Preferences,
     #[cfg(target_os = "macos")]
     pub disk_access: crate::disk_access::Access,
     pub dashboard: crate::dashboard::Dashboard,
@@ -403,6 +404,7 @@ impl App {
             live_apps: HashMap::new(),
             voice: crate::native::Voice::load(&settings),
             service: crate::service::Service::load(&settings),
+            followups: crate::followup::Preferences::load(&settings),
             #[cfg(target_os = "macos")]
             disk_access: Default::default(),
             dashboard: crate::dashboard::Dashboard::load(&settings),
@@ -730,6 +732,16 @@ impl App {
             Message::Suggestions { key, request, rows } => {
                 self.receive_suggestions(key, request, rows);
                 true
+            }
+            Message::FollowUp(id, result) => self.receive_suggestion(id, result),
+            Message::DeviceModel(profile, status) => {
+                if profile == self.service.profile
+                    && self.followups.model == crate::followup::Model::OnDevice
+                {
+                    self.followups.status = Some(status);
+                    return true;
+                }
+                false
             }
             Message::CodexDefault(choice) => {
                 self.models.codex_default = Some(choice);
@@ -2085,6 +2097,7 @@ impl App {
     }
 
     pub fn open_settings(&mut self) {
+        self.check_on_device();
         let commands = Harness::all()
             .iter()
             .map(|&harness| {

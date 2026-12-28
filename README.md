@@ -660,6 +660,21 @@ and choose **Load MCP app** to request a visual from a managed server.
 
 ## Work from the composer
 
+After a reply, Interlinked can suggest one next prompt above an empty composer.
+Click it or press **Tab** to put it in your draft. Edit it and press **Return**
+when you’re ready to send. **Esc**, the close button or typing your own message
+dismisses the suggestion.
+
+Choose **Settings → Follow-up suggestions** in each Profile. **Luna** is the
+default. It sends a short excerpt of recent messages to Codex on your Mac,
+including for Claude Code, Antigravity and remote Sessions. **Haiku** sends
+the excerpt to Claude instead. Both use the selected Profile’s CLI account
+and count toward usage. **Match** uses Luna for Codex, Haiku for Claude Code
+and skips other providers. **On device** uses Apple Intelligence when ready
+and keeps prediction on the Mac. **Off** disables suggestions. If a model
+is unavailable, check this setting for its status. Interlinked never switches
+to another provider for a failed suggestion.
+
 | Action | How it works |
 | --- | --- |
 | Queue a follow-up | Press **Return** during a turn. Queued messages run in order after success using the model and permissions selected when they run. Open **Queue** to pause, resume, edit or remove messages. Restarting, stopping or encountering an error pauses delivery. |
