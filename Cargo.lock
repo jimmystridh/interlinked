@@ -965,7 +965,9 @@ dependencies = [
 
 [[package]]
 name = "codex-sdk-rs"
-version = "0.2.0"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "44876e6d80a10632228ac0a75e39f78a4393842824f846901d9876a259d9adbe"
 dependencies = [
  "futures-core",
  "rand",

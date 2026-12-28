@@ -79,7 +79,7 @@ crates/interlinked-host/src/
   runner/session.rs runner/activity.rs Native guards, idle release and job snapshots
   runner/codex.rs Codex app-server routing, approvals and selective unload
   jobs.rs jobs/broker.rs Durable job journals, followers and private worker admission
-  ../../../vendor/codex-sdk-rs/ Pinned SDK with ordered notifications and typed unload (ADR 0007)
+  Cargo.toml            Pinned Codex SDK with ordered notifications and typed unload (ADR 0007)
   catalog.rs models.rs workspace.rs  Session keys and portable turn settings
   mcp.rs providers.rs handoff.rs     Shared provider and context handling
 crates/agent-history-tui/src/   the TUI: app.rs, list_keys.rs, view_keys.rs, session_actions.rs, …

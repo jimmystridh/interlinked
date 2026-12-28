@@ -31,7 +31,3 @@ accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "140be42cbb9
 inherits = "release"
 opt-level = 1
 strip = "symbols"
-
-# Same pinned revision as the host, with an ordered event tap and selective unload.
-[patch."https://github.com/jimmystridh/codex-sdk-rs"]
-codex-sdk-rs = { path = "vendor/codex-sdk-rs" }

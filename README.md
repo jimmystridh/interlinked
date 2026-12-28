@@ -805,9 +805,11 @@ session before continuing it.
 
 ## What runs and where
 
-- [codex-sdk-rs](https://github.com/jimmystridh/codex-sdk-rs) starts the local
+- [codex-sdk-rs 0.2.1](https://crates.io/crates/codex-sdk-rs/0.2.1) starts the local
   Codex app server on stdio, resumes the selected thread and starts a turn
   with workspace-write sandboxing and on-request approvals by default.
+  Its observer keeps following child turns after the parent replies. Each
+  Session can release its own thread while other Sessions keep working.
 - [claude-agents-sdk](https://github.com/jimmystridh/claude-agents-sdk)
   starts Claude Code with the selected session ID, the Claude Code system
   prompt, the selected permission mode and user, project and local settings.

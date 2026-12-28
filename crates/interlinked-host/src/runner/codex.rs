@@ -2,6 +2,7 @@
 use super::*;
 use codex_sdk_rs::{
     ApprovalDecision, ApprovalRequest, ApprovalResponse, AsyncThread, Notification,
+    ThreadUnsubscribeStatus,
 };
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::{Mutex, Weak};
@@ -254,7 +255,7 @@ impl Server {
         client
             .observe(move |event| table.lock().unwrap().observe(event))
             .await?;
-        let pid = client.process_id().await?;
+        let pid = client.process_id().await;
         let share = probe
             && matches!(
                 timeout(
@@ -291,8 +292,10 @@ impl Server {
             .insert(thread.into(), tx);
         let result = timeout(INTERRUPT_WAIT, async {
             match self.client.unsubscribe_thread(thread).await {
-                Ok(true) => rx.await.is_ok(),
-                Ok(false) => true,
+                Ok(ThreadUnsubscribeStatus::Unsubscribed) => rx.await.is_ok(),
+                Ok(ThreadUnsubscribeStatus::NotLoaded | ThreadUnsubscribeStatus::NotSubscribed) => {
+                    true
+                }
                 Err(_) => false,
             }
         })

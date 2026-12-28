@@ -36,11 +36,13 @@ idle deadline. Only Claude supplies its continuation.
 
 The test `late_child_turn_is_absent_from_codex_global_queue` demonstrates
 why reading just the root stream and then the global queue fails at
-`10be9d6`. The SDK routes turn events away from that queue. A repository-local
-[patch](../../vendor/codex-sdk-rs/INTERLINKED.md) observes the original reader,
-captures request ownership in wire order and exposes process identity,
-interrupt and unsubscribe. Remove the patch when the pinned SDK supplies
-these operations. No component reads the CLI's stdout beside the SDK.
+`10be9d6`. The SDK routes turn events away from that queue. The host pins
+[codex-sdk-rs 0.2.1](https://github.com/jimmystridh/codex-sdk-rs/blob/v0.2.1/COMPATIBILITY.md#notification-routing)
+and registers one observer before admitting work. The SDK delivers child
+events and registers approval ownership in wire order on the original reader.
+Decisions run asynchronously. The same client exposes process identity,
+targeted interruption and typed unsubscription. No other component reads
+the CLI's stdout.
 
 Pool compatible app-servers within the host process. Disable sharing for
 per-Session MCP configuration and when the CLI cannot acknowledge an
