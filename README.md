@@ -157,9 +157,14 @@ Check or stop these links in **Activity**.
 ## Preview a website
 
 Open **Session browser** from the command palette or type
-`/browser localhost:3000`. Localhost links in a transcript open in an
-isolated WebKit window. For a remote session, Interlinked tunnels the
-preview from that computer over SSH.
+`/browser localhost:3000`. Click a localhost link in a transcript to open
+it in an isolated WebKit window. **⌘-click** a web link in the transcript
+or the Session browser to open it in your Mac’s default browser.
+
+Remote localhost links still reach the selected session’s computer over SSH.
+Keep Interlinked running while you use the link. For the default browser,
+the tunnel closes when the computer disconnects or one hour after the last
+⌘-click for that computer and port. ⌘-click again to reconnect.
 
 - **+ Tab** opens another tab for the same session. Use the size menu to
   check phone and tablet widths. **Profile…** on macOS 14 or later opens

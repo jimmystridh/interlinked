@@ -219,8 +219,10 @@ static NSMutableDictionary<NSNumber *,ILBrowser *> *tabs;
     }];
 }
 - (NSURL *)displayURL {
-    NSURL *url=self.web.URL ?: self.start;
-    if (!self.tunnel) return url;
+    return [self originalURL:self.web.URL ?: self.start];
+}
+- (NSURL *)originalURL:(NSURL *)url {
+    if (!self.tunnel || !sameOrigin(self.start,url)) return url;
     NSURLComponents *c=[NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:YES];
     c.host=self.original.host;
     c.port=self.original.port;
@@ -271,6 +273,14 @@ static NSMutableDictionary<NSNumber *,ILBrowser *> *tabs;
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action
         decisionHandler:(void (^)(WKNavigationActionPolicy))handler {
     NSURL *url=action.request.URL;
+    if (action.navigationType==WKNavigationTypeLinkActivated &&
+        (action.modifierFlags & NSEventModifierFlagCommand)) {
+        handler(WKNavigationActionPolicyCancel);
+        if (!action.shouldPerformDownload && webURL(url)) {
+            [self emit:"browser-external" value:@{@"url":[self originalURL:url].absoluteString}];
+        }
+        return;
+    }
     BOOL main=action.targetFrame.mainFrame;
     BOOL allow=action.targetFrame && !action.shouldPerformDownload && webURL(url);
     if(main && self.phoneSite && !sameOrigin(self.phoneSite,url))[self stopPhone];

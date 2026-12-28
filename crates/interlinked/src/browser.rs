@@ -48,6 +48,18 @@ mod native {
 pub struct Browser {
     windows: HashMap<u64, Window>,
     replies: HashMap<u64, (u64, mpsc::Sender<String>)>,
+    system_links: Vec<Url>,
+    forwards: HashMap<(Uuid, u16), SystemForward>,
+}
+
+// Unlike a WebKit tab, the default browser doesn't report when a tab closes.
+const FORWARD_LIFETIME: Duration = Duration::from_secs(60 * 60);
+struct SystemForward {
+    id: u64,
+    destination: String,
+    until: Instant,
+    waiting: Vec<Url>,
+    ready: Option<(u16, Tunnel)>,
 }
 
 struct Window {
@@ -79,6 +91,7 @@ impl Drop for Grant {
 type Launch = (String, Option<Tunnel>);
 pub enum Event {
     Open(u64, Result<Launch>),
+    Forwarded(u64, Result<(u16, Tunnel)>),
     Enabled(u64, Uuid, Result<Grant>),
     Agent {
         window: u64,
@@ -90,6 +103,38 @@ pub enum Event {
     Expired(u64),
 }
 impl Browser {
+    /// Returns a request ID only when this computer and port need a new forward.
+    fn queue_forward(&mut self, host: &computers::Host, port: u16, url: Url) -> Option<u64> {
+        let target = (host.id, port);
+        let now = Instant::now();
+        let until = now + FORWARD_LIFETIME;
+        if let Some(fwd) = self.forwards.get_mut(&target) {
+            if fwd.destination == host.destination
+                && now < fwd.until
+                && fwd
+                    .ready
+                    .as_mut()
+                    .is_none_or(|(_, tunnel)| matches!(tunnel.0.try_wait(), Ok(None)))
+            {
+                fwd.until = until;
+                fwd.waiting.push(url);
+                return None;
+            }
+        }
+        let id = crate::native::id();
+        self.forwards.insert(
+            target,
+            SystemForward {
+                id,
+                destination: host.destination.clone(),
+                until,
+                waiting: vec![url],
+                ready: None,
+            },
+        );
+        Some(id)
+    }
+
     pub fn access(&self, key: &SessionKey) -> Option<Access> {
         self.windows.values().find_map(|w| {
             w.grant
@@ -188,21 +233,26 @@ fn forward(destination: &str, reverse: bool, port: u16, to: u16) -> Result<Tunne
     }
     Ok(child)
 }
+fn preview_forward(destination: &str, remote_port: u16) -> Result<(u16, Tunnel)> {
+    let port = listen()?.local_addr()?.port();
+    Ok((port, forward(destination, false, port, remote_port)?))
+}
+
+fn forwarded_url(mut url: Url, port: u16) -> Result<Url> {
+    url.set_host(Some("127.0.0.1"))?;
+    url.set_port(Some(port))
+        .map_err(|_| anyhow::anyhow!("Invalid preview port"))?;
+    Ok(url)
+}
+
 fn launch(address: &str, dest: Option<&str>) -> Result<Launch> {
     let mut url = parse_address(address)?;
     let mut tunnel = None;
     let original = url.to_string();
     if let Some(dest) = dest.filter(|_| loopback_url(&original)) {
-        let port = listen()?.local_addr()?.port();
-        tunnel = Some(forward(
-            dest,
-            false,
-            port,
-            url.port_or_known_default().unwrap(),
-        )?);
-        url.set_host(Some("127.0.0.1"))?;
-        url.set_port(Some(port))
-            .map_err(|_| anyhow::anyhow!("Invalid preview port"))?;
+        let (port, child) = preview_forward(dest, url.port_or_known_default().unwrap())?;
+        tunnel = Some(child);
+        url = forwarded_url(url, port)?;
     }
     let spec =
         json!({"url":url.as_str(),"original":original,"remote":dest,"tunnel":tunnel.is_some()});
@@ -283,6 +333,66 @@ struct Capture {
 }
 
 impl App {
+    pub fn open_remote_link(&mut self, key: &SessionKey, address: &str) {
+        if let Err(e) = self.queue_remote_link(key, address) {
+            self.toast("Couldn't open the remote link", Some(e.to_string()), true);
+        }
+    }
+
+    fn queue_remote_link(&mut self, key: &SessionKey, address: &str) -> Result<()> {
+        ensure!(
+            self.demo.is_none(),
+            "Remote previews are disabled in demo mode"
+        );
+        let url = parse_address(address)?;
+        ensure!(loopback_url(url.as_str()), "Expected a loopback URL");
+        let host = self
+            .session_route(key)?
+            .context("Remote session unavailable")?
+            .host;
+        let port = url.port_or_known_default().context("Missing port")?;
+        if let Some(id) = self.browser.queue_forward(&host, port, url) {
+            let out = self.workers.outbox();
+            thread::spawn(move || {
+                post(
+                    &out,
+                    Event::Forwarded(id, preview_forward(&host.destination, port)),
+                );
+            });
+        }
+        Ok(())
+    }
+
+    pub fn poll_system_links(&mut self, tx: &mut rune::Tx) {
+        let now = Instant::now();
+        let browser = &mut self.browser;
+        browser.forwards.retain(|(host, _), fwd| {
+            if now >= fwd.until
+                || !self
+                    .computers
+                    .hosts
+                    .get(&fwd.destination)
+                    .is_some_and(|c| c.host.id == *host && c.online())
+            {
+                return false;
+            }
+            tx.wake_after(fwd.until - now);
+            if let Some((port, _)) = fwd.ready {
+                browser.system_links.extend(
+                    fwd.waiting
+                        .drain(..)
+                        .filter_map(|url| forwarded_url(url, port).ok()),
+                );
+            }
+            true
+        });
+        for url in std::mem::take(&mut browser.system_links) {
+            if let Err(error) = tx.open_url(url.as_str()) {
+                self.toast("Couldn't open the link", Some(error.to_string()), true);
+            }
+        }
+    }
+
     pub fn end_browser_streams(&mut self) {
         for id in self.remote.streams.ids() {
             native::command(id, 0, r#"{"stopPhone":true}"#);
@@ -367,6 +477,24 @@ impl App {
 
     pub fn browser_event(&mut self, event: Event) {
         match event {
+            Event::Forwarded(id, result) => {
+                let Some((&target, fwd)) =
+                    self.browser.forwards.iter_mut().find(|(_, f)| f.id == id)
+                else {
+                    return;
+                };
+                match result {
+                    Ok(ready) => fwd.ready = Some(ready),
+                    Err(error) => {
+                        self.browser.forwards.remove(&target);
+                        self.toast(
+                            "Couldn't open the remote link",
+                            Some(error.to_string()),
+                            true,
+                        );
+                    }
+                }
+            }
             Event::Open(id, result) => {
                 let Some(w) = self.browser.windows.get_mut(&id) else {
                     return;
@@ -442,6 +570,18 @@ impl App {
         let key = w.key.clone();
         let destination = w.destination.clone();
         match kind {
+            "browser-external" => {
+                if let Some(address) = serde_json::from_str::<Value>(value)
+                    .ok()
+                    .and_then(|v| parse_address(v["url"].as_str()?).ok())
+                {
+                    if destination.is_some() && loopback_url(address.as_str()) {
+                        self.open_remote_link(&key, address.as_str());
+                    } else {
+                        self.browser.system_links.push(address);
+                    }
+                }
+            }
             "browser-phone" => {
                 let url = serde_json::from_str::<Value>(value).unwrap_or_default()["url"]
                     .as_str()
@@ -551,6 +691,83 @@ fn save_capture(root: &std::path::Path, c: &Capture, remote: bool) -> Result<std
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_click_in_webkit_opens_only_the_requested_web_address() {
+        let mut rt = rune::App::new(crate::spec(|| crate::demo_app(false)))
+            .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        rt.update(|s, tx| {
+            crate::scenes::open(s, "Fix flaky webhook");
+            let key = s.selected.clone().unwrap();
+            s.browser.windows.insert(
+                42,
+                Window {
+                    key,
+                    destination: None,
+                    tunnel: None,
+                    grant: None,
+                    pending: None,
+                },
+            );
+            for url in [
+                "file:///tmp/file",
+                "https://user@example.com",
+                "https://example.com/doc?id=3#name",
+            ] {
+                s.browser_native(42, "browser-external", &json!({"url":url}).to_string());
+            }
+            s.poll_system_links(tx);
+            s.poll_system_links(tx);
+        });
+        assert_eq!(
+            rt.take_url_requests(),
+            ["https://example.com/doc?id=3#name"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_links_reuse_only_the_correct_live_forward_and_stop_on_disconnect() {
+        let mut rt = rune::App::new(crate::spec(|| crate::demo_app(false)))
+            .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        rt.update(|s, tx| {
+            computers::demo(s);
+            let linux = &s.computers.hosts["dev-linux"].host;
+            let windows = &s.computers.hosts["office-pc"].host;
+            let url = Url::parse("http://localhost:3000/a?q=b%20c#x").unwrap();
+            let id = s.browser.queue_forward(linux, 3000, url.clone()).unwrap();
+            assert!(s
+                .browser
+                .queue_forward(linux, 3000, url.join("/b").unwrap())
+                .is_none());
+            let other = s.browser.queue_forward(windows, 3000, url.clone()).unwrap();
+            assert_ne!(id, other);
+            s.poll_system_links(tx);
+            // Stand in for a live SSH process without contacting a computer.
+            let child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+            s.browser_event(Event::Forwarded(id, Ok((41001, Tunnel(child)))));
+            s.browser_event(Event::Forwarded(other, Err(anyhow::anyhow!("offline"))));
+            let linux = &s.computers.hosts["dev-linux"].host;
+            assert!(s
+                .browser
+                .queue_forward(linux, 3000, url.join("/c").unwrap())
+                .is_none());
+            s.poll_system_links(tx);
+            assert_eq!(s.browser.forwards.len(), 1);
+            s.computers.hosts.get_mut("dev-linux").unwrap().connected = false;
+            s.poll_system_links(tx);
+            assert!(s.browser.forwards.is_empty());
+        });
+        assert_eq!(
+            rt.take_url_requests(),
+            [
+                "http://127.0.0.1:41001/a?q=b%20c#x",
+                "http://127.0.0.1:41001/b",
+                "http://127.0.0.1:41001/c",
+            ]
+        );
+    }
+
     #[test]
     fn only_session_local_addresses_are_tunnelled() {
         for value in [

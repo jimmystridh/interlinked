@@ -162,9 +162,19 @@ fn percent_decode(text: &str) -> String {
 impl App {
     /// Follows a link clicked in the open Transcript.
     pub fn follow_link(&mut self, link: &str, tx: &mut Tx) {
-        if self.selected.as_ref().is_some_and(|key| self.is_ssh(key))
-            && !(link.starts_with("https://") || link.starts_with("http://"))
-        {
+        let link = link.trim();
+        let remote = self.selected.as_ref().filter(|key| self.is_ssh(key));
+        if crate::browser::loopback_url(link) {
+            if !tx.mods().cmd {
+                self.open_browser(link);
+                return;
+            }
+            if let Some(key) = remote.cloned() {
+                self.open_remote_link(&key, link);
+                return;
+            }
+        }
+        if remote.is_some() && !(link.starts_with("https://") || link.starts_with("http://")) {
             self.toast("Open this path on the remote computer", None, true);
             return;
         }
@@ -172,10 +182,6 @@ impl App {
             .selected_entry()
             .and_then(|entry| entry.meta.path.clone())
             .map(PathBuf::from);
-        if self.demo.is_none() && crate::browser::loopback_url(link) {
-            self.open_browser(link);
-            return;
-        }
         let opened = match resolve(link, cwd.as_deref()) {
             LinkTarget::Web(url) => tx.open_url(&url).map_err(|error| error.to_string()),
             LinkTarget::Open(path) => tx.open_path(&path).map_err(|error| error.to_string()),
@@ -278,6 +284,55 @@ mod tests {
                 resolve(&binary.display().to_string(), None),
                 LinkTarget::Reveal(binary)
             );
+        }
+    }
+
+    #[test]
+    fn command_click_on_a_transcript_link_bypasses_the_session_browser() {
+        const URL: &str = "http://localhost:5173/details?q=one%20two#status";
+        for cmd in [true, false] {
+            let mut rt = rune::App::new(crate::spec(|| crate::demo_app(false)))
+                .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+            rt.update(|s, _| {
+                crate::scenes::open(s, "Fix flaky webhook");
+                let open = s.open.as_mut().unwrap();
+                open.generation = 0;
+                let mut t = agent_history_lib::Transcript::default();
+                t.turns.push(agent_history_lib::Turn {
+                    key: "web".into(),
+                    role: agent_history_lib::Role::Assistant,
+                    model: None,
+                    timestamp_ms: None,
+                    parts: vec![agent_history_lib::Part::Text {
+                        key: "link".into(),
+                        text: format!("[View details]({URL})"),
+                    }],
+                });
+                open.set_transcript(t.into());
+            });
+            rt.frame(0.);
+            rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods {
+                cmd,
+                logo: cmd,
+                ..Default::default()
+            }));
+            for _ in 0..15 {
+                rt.frame(1. / 60.);
+            }
+            let (x, y) = rt.find(URL).unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1. / 60.);
+            if cmd {
+                assert_eq!(rt.take_url_requests(), [URL]);
+            } else {
+                assert!(rt.take_url_requests().is_empty());
+                assert_eq!(
+                    rt.state.toasts.last().unwrap().title,
+                    "Open the browser in a live Mac session"
+                );
+            }
         }
     }
 

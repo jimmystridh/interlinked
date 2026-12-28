@@ -294,6 +294,11 @@ fn markdown(open: &OpenSession, source: &str, k: &'static Kit) -> El {
     Markdown::new(source.to_owned())
         .wrap_anywhere(true)
         .selectable(true)
+        .link_help(|link| {
+            crate::browser::loopback_url(link)
+                .then(|| format!("{link}\n⌘-click to open in your default browser"))
+        })
+        .link_help_key(())
         .on_link_tx(move |s: &mut App, link: &str, tx: &mut rune::Tx| {
             s.select(key.clone());
             s.follow_link(link, tx)
