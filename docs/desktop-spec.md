@@ -578,6 +578,9 @@ It ignores missing directories, refreshes the catalog when access improves
 and keeps results in memory only. SSH failures never prompt for Mac access.
 
 Activity contains the opt-in notification switch, Voice and Jira Cloud.
+While Interlinked is frontmost, alerts appear only inside the app. macOS
+notifications resume when another app becomes active. If Interlinked
+becomes active before delivery, macOS stays silent and shows no banner.
 Clicking an alert reveals the Session, including a pending approval.
 The app waits for its catalog during startup, clears conflicting filters
 and opens the relevant group. ⌥⌘A cycles through pending requests. Dictation is an explicit action,

@@ -153,7 +153,7 @@ impl App {
         if !self.live.watching.remove(key) && self.native_blocker(key).is_some() {
             self.live.watching.insert(key.clone());
             self.toast("Watching for availability",Some(if self.service.alerts {
-                "You’ll get a Mac notification when the session is free."
+                "You’ll get an alert here, or a Mac notification while using another app."
             } else {
                 "An alert will appear here. Enable Mac notifications in Activity for desktop alerts."
             }.into()),false);

@@ -1157,6 +1157,10 @@ impl App {
                 if result.is_ok() && !stopped {
                     composer.restore_buffer(false);
                     self.accept_session(&key);
+                    if let Some(title) = alert.filter(|_| self.service.alerts) {
+                        let detail = self.catalog.any(&key).map(|e| e.title.clone());
+                        self.session_toast(&key, title, detail, false);
+                    }
                 } else if let Some(error) = result.err().filter(|_| !stopped) {
                     composer.error = Some(error.clone());
                     self.set_snooze(&key, None);
@@ -1844,6 +1848,35 @@ mod tests {
         let composer = &rt.state.composers[&key];
         assert_eq!(composer.preview.as_ref().unwrap().prompt, "first\nsecond");
         assert!(composer.draft.text.is_empty());
+    }
+
+    #[test]
+    fn completion_alert_links_to_its_session_without_duplicating_failures() {
+        for (alerts, failure, expected) in [
+            (true, false, Some("Turn complete")),
+            (false, false, None),
+            (true, true, Some("Couldn't continue session")),
+        ] {
+            let mut s = session();
+            s.service.alerts = alerts;
+            let key = s.selected.clone().unwrap();
+            s.insert_text(&key, "Check the tests");
+            s.send_prompt(&key);
+            scenes::open(&mut s, "Fix flaky webhook");
+            let outcome = if failure {
+                Err("offline".into())
+            } else {
+                Ok(())
+            };
+            assert!(s.turn_update(key.clone(), 1, Update::Finished(outcome)));
+            let titles = s
+                .toasts
+                .iter()
+                .filter(|toast| toast.session.as_ref() == Some(&key))
+                .map(|toast| toast.title.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(titles, expected.as_slice());
+        }
     }
 
     #[test]

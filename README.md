@@ -588,8 +588,10 @@ access on SSH computers are configured separately.
 
 Use **Activity → Enable alerts** in the bundled Mac app to request permission
 for notifications about approvals, completed queues, failures, goal status
-and snooze reminders. Click a banner to open the named session and review
-any pending request. Disable alerts in Activity.
+and snooze reminders. While Interlinked is frontmost, alerts appear only
+in the app. When you switch to another app, macOS notifications resume.
+Click an alert to open the named session and review any pending request.
+Disable alerts in Activity.
 
 Even with alerts off, sessions waiting for you turn violet in the sidebar.
 A shield means **Approval needed** and a question mark means **Answer needed**.

@@ -24,7 +24,8 @@ void interlinked_browser_event(uint64_t id, const char *event, NSString *message
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
        willPresentNotification:(UNNotification *)notification
          withCompletionHandler:(void (^)(UNNotificationPresentationOptions))done {
-    done(UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionSound);
+    // Interlinked may have become active between scheduling and delivery.
+    done(UNNotificationPresentationOptionNone);
 }
 
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
@@ -128,7 +129,7 @@ void interlinked_authorize(uint64_t profile) {
 }
 
 void interlinked_notify(uint64_t profile, const char *session, const char *title, const char *body) {
-    if (!bundled()) return;
+    if (!bundled() || NSApp.isActive) return;
     UNMutableNotificationContent *content = [UNMutableNotificationContent new];
     content.title = @(title);
     content.body = @(body);
