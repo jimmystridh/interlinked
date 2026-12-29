@@ -45,6 +45,7 @@ fn scopes(terminal: bool, source: bool, manage: bool) -> Vec<&'static str> {
 
 struct Credentials {
     store: Store,
+    mobile_attempts: u8,
     pairing: Option<([u8; 32], i64)>,
     tickets: Vec<([u8; 32], i64)>,
     media: Vec<([u8; 32], i64)>,
@@ -78,7 +79,19 @@ pub(super) async fn serve(
         .await
         .with_context(|| format!("Cannot listen on {addr}"))?;
     let addr = listener.local_addr()?;
-    let code = (store.grant.is_none() && store.bootstrap.is_none()).then(secret);
+    let managed = store.pair_mobile || store.grant.as_ref().is_some_and(|g| g.mobile);
+    let site = tokio::select! {
+        _=&mut stop=>return Ok(()),
+        result=super::mobile::prepare(managed)=>result?,
+    };
+    let domain = site.as_ref().map(|s| s.domain.clone());
+    let code = (store.grant.is_none() && store.bootstrap.is_none()).then(|| {
+        if managed {
+            format!("{:012}", Uuid::new_v4().as_u128() % 1_000_000_000_000)
+        } else {
+            secret()
+        }
+    });
     let pairing = store
         .bootstrap
         .as_ref()
@@ -101,6 +114,7 @@ pub(super) async fn serve(
         addr,
         tunnels: Arc::new(tokio::sync::Semaphore::new(32)),
         credentials: Mutex::new(Credentials {
+            mobile_attempts: 5,
             store,
             pairing,
             tickets: vec![],
@@ -142,15 +156,14 @@ pub(super) async fn serve(
         .with_state(host.clone());
     #[cfg(test)]
     let app = super::mobile::assets(app);
-    let domain = if cfg!(test) {
-        None
-    } else {
-        super::mobile::domain()?
-    };
-    let mobile = super::mobile::serve(app.clone(), domain.clone());
+    let mobile = super::mobile::serve(app.clone(), site);
     let app = app.layer(middleware::from_fn_with_state(host.clone(), boundary));
     desktop.post(move |s| {
         s.remote.address = Some(addr);
+        s.remote.mobile_url = domain.as_ref().map(|name| format!("https://{name}"));
+        if managed {
+            s.remote.mobile_code = code.clone();
+        }
         let url = code.map(|c| match domain {
             Some(name) => format!("https://{name}/#token={c}"),
             None => format!("http://{addr}/#token={c}"),
@@ -276,6 +289,13 @@ async fn exchange(
         return denied();
     }
     let mut auth = host.credentials.lock().await;
+    let mobile = auth.store.pair_mobile;
+    if mobile {
+        if auth.mobile_attempts == 0 {
+            return denied();
+        }
+        auth.mobile_attempts -= 1;
+    }
     if auth
         .pairing
         .is_none_or(|(key, until)| until <= now() || key != digest(&form.subject_token))
@@ -284,6 +304,7 @@ async fn exchange(
     }
     let token = secret();
     let grant = Grant {
+        mobile,
         manage: false,
         source: host.source,
         terminal: host.terminal,
@@ -296,6 +317,7 @@ async fn exchange(
         .desktop
         .request(move |app| {
             let store = Store {
+                pair_mobile: false,
                 bootstrap: None,
                 environment,
                 grant: Some(grant),
@@ -311,6 +333,7 @@ async fn exchange(
     auth.pairing = None;
     host.desktop.post(|s| {
         s.remote.qr = None;
+        s.remote.mobile_code = None;
         s.remote.paired = true;
         s.toast("Phone paired", None, false);
         true

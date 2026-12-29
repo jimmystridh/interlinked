@@ -2,30 +2,26 @@
 
 The installable web app runs on the computer that owns your Profile. The Mac can also show Sessions from shared SSH computers. For access while the Mac sleeps, run a [direct host](direct-hosts.md) on each computer and install its own URL. Each origin keeps its credentials and local drafts separate.
 
-## Enable HTTPS
+## Pair with your Mac
+
+1. Connect the Mac and phone to the same tailnet. Open **Settings → T3 Remote → Pair Interlinked Mobile** in Interlinked. If T3 is already paired, the Mac leaves that connection alone. To switch clients, use **Disconnect and forget phone** first. Each Profile supports a single paired client.
+2. Scan the QR code with the phone camera. To use the browser directly, tap **Pair this device**.
+3. For an installed app, choose **Share → Add to Home Screen** before pairing. Launch Interlinked from the Home Screen, enter the 12-digit code shown on the Mac and tap **Pair this device**. The code works once and expires in five minutes. After five failed attempts, cancel and restart pairing.
+
+Interlinked finds the Mac’s Tailscale DNS name and starts a private HTTPS address on port 8443. Enable HTTPS certificates in your tailnet’s DNS settings if prompted. Existing routes on that port block pairing. Interlinked runs Tailscale Serve while the listener is active and starts it again when the paired Profile reopens. Keep Interlinked running and the Mac awake. The address appears in **T3 Remote**.
+
+The grant lasts 30 days. Enable optional Files and Git, Terminal or agent settings only as needed. Terminal grants unrestricted shell access as the host user. Changing a grant can interrupt live shells. To revoke access, choose **Disconnect and forget phone** on the Mac. **Remove local pairing and drafts** clears the phone’s browser data separately.
+
+## Manual HTTPS for standalone hosts
 
 Use a dedicated Tailscale HTTPS origin. Anyone who controls content on the same origin could read the phone credential. Check `tailscale serve status` first. Leave any existing site or Funnel configuration alone and use a separate host if necessary. Only allow trusted devices to reach the service. Never expose it with Funnel.
 
 1. Find the computer's full DNS name in Tailscale. For example, use `desk.example.ts.net` without a scheme, port or trailing dot. Enable HTTPS for the tailnet if needed.
-2. Start the new Interlinked build with the name set in its environment. For a Mac development checkout, quit the existing instance and run the following command.
+2. Set `INTERLINKED_MOBILE_DOMAIN=desk.example.ts.net` in the environment of the direct host service running `interlinked --serve`. Restart the service.
+3. On the host, run [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) with `tailscale serve 3775`. Keep it running while using the app. It forwards to `127.0.0.1:3775` and must preserve the Host header.
+4. Run `interlinked --pair` in another shell. Open the HTTPS address from Serve, install the app and paste the printed pairing link into it. Only the code is sent to the HTTPS origin. The listener runs during pairing and while the grant is valid.
 
-   ```sh
-   INTERLINKED_MOBILE_DOMAIN=desk.example.ts.net cargo run -p interlinked
-   ```
-
-   On a direct host, set the same variable in the environment of the process running `interlinked --serve`. Restart the service after changing it. Keep the variable set on subsequent launches, including background services.
-3. On the same computer, run [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) in another terminal. Keep it running while using the app.
-
-   ```sh
-   tailscale serve 3775
-   ```
-
-   The proxy targets `127.0.0.1:3775`. It must preserve the Host header. Interlinked checks that host and browser origin. A 403 usually means the configured name differs from the HTTPS URL. The listener only runs during pairing or while a grant is valid. An unavailable backend before pairing is expected.
-4. On the Mac choose **Settings → T3 Remote → Pair phone**. On a standalone host run `interlinked --pair` in a second shell. The existing grant allows **one** paired client per Profile. To keep T3 paired, try the PWA on a different host or Profile. Forgetting the current phone revokes its access.
-5. On the phone, open the HTTPS root from Serve and install it using **Share → Add to Home Screen**. Launch the installed app and paste the pairing link from the QR code or command output. Use the phone's QR scanner to **copy** the link. The app extracts the code and sends it only to the current HTTPS origin. A link expires after five minutes and works once. Opening the Mac QR link directly in a browser pre-fills the code for browser-only use.
-6. Select **Pair this device**. The host grants Session access for 30 days. Enable optional Files and Git, Terminal or agent settings only as needed. Terminal grants unrestricted shell access as the host user. Changing a grant can interrupt live shells.
-
-To disable access, forget the phone on the Mac or run `interlinked --forget-phone` on a direct host. Stop the foreground Serve command with Ctrl+C. Remove the environment variable to return to the original T3 listener alone. Use **Remove local pairing and drafts** in the PWA to clear browser data separately.
+To revoke access, run `interlinked --forget-phone`, stop Serve and remove the environment variable.
 
 ## Working from the phone
 

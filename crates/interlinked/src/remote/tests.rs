@@ -13,6 +13,10 @@ pub(super) fn fixture() -> App {
 }
 
 pub(super) fn start(app: &mut App, ip: Ipv4Addr) -> String {
+    start_client(app, ip, false)
+}
+
+pub(super) fn start_client(app: &mut App, ip: Ipv4Addr, mobile: bool) -> String {
     let source = app.remote.source;
     let terminal = app.remote.terminal;
     let run = Uuid::new_v4();
@@ -29,6 +33,7 @@ pub(super) fn start(app: &mut App, ip: Ipv4Addr) -> String {
         ..Default::default()
     };
     let mut store = Store::load(&app.roots.data_dir).unwrap();
+    store.pair_mobile = mobile;
     let code = secret();
     if source || terminal {
         store.bootstrap = Some(direct::Pairing {

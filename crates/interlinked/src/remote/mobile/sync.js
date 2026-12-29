@@ -40,16 +40,24 @@ export async function http(path, options = {}) {
 }
 
 export async function pair(code) {
-  const token = code.trim().split("#token=").at(-1);
-  if (!/^[a-f0-9]{64}$/.test(token))
-    throw Error("Paste the complete pairing link or code.");
+  const token = code.trim().split("#token=").at(-1).replaceAll(" ", "");
+  if (!/^[a-f0-9]{64}$/.test(token) && !/^[0-9]{12}$/.test(token))
+    throw Error("Enter the 12-digit code or paste the pairing link.");
   const body = new URLSearchParams({
     grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
     subject_token: token,
     subject_token_type: "urn:t3:params:oauth:token-type:environment-bootstrap",
     requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
   });
-  const result = await http("/oauth/token", { method: "POST", body });
+  const result = await http("/oauth/token", { method: "POST", body }).catch(
+    (error) => {
+      if (error.status === 401)
+        throw Error(
+          "Check the pairing code. If it expired or you tried five times, start pairing again on your computer.",
+        );
+      throw error;
+    },
+  );
   localStorage.access = result.access_token;
 }
 

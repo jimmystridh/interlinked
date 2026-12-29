@@ -10,6 +10,101 @@ use axum::{
 use std::net::SocketAddr;
 
 pub(super) const PORT: u16 = 3775;
+const HTTPS_PORT: &str = "8443";
+
+fn authority(status: &serde_json::Value) -> Result<String> {
+    let name = status["Self"]["DNSName"]
+        .as_str()
+        .unwrap_or_default()
+        .trim_end_matches('.');
+    ensure!(
+        status["BackendState"] == "Running" && valid_name(name),
+        "Connect Tailscale and enable MagicDNS, then try again."
+    );
+    ensure!(
+        status["CertDomains"]
+            .as_array()
+            .is_some_and(|domains| domains.iter().any(|d| d == name)),
+        "Enable HTTPS certificates in your tailnet’s DNS settings, then try again."
+    );
+    Ok(format!("{name}:{HTTPS_PORT}"))
+}
+
+fn port_busy(config: &serde_json::Value) -> bool {
+    !config["TCP"][HTTPS_PORT].is_null()
+        || config["AllowFunnel"].as_object().is_some_and(|routes| {
+            routes
+                .iter()
+                .any(|(host, on)| host.ends_with(":8443") && on == true)
+        })
+        || ["Foreground", "Services"].iter().any(|key| {
+            config[*key]
+                .as_object()
+                .is_some_and(|entries| entries.values().any(port_busy))
+        })
+}
+
+async fn inspect(args: &[&str]) -> Result<serde_json::Value> {
+    let mut command = tokio::process::Command::from(super::tailscale_command()?);
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        command.args(args).kill_on_drop(true).output(),
+    )
+    .await??;
+    ensure!(
+        output.status.success(),
+        "Could not check Tailscale. Open Tailscale and check your connection."
+    );
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+pub(super) struct Proxy {
+    pub authority: String,
+    child: tokio::process::Child,
+}
+
+impl Proxy {
+    pub async fn start() -> Result<Self> {
+        use std::process::Stdio;
+        let authority = authority(&inspect(&["status", "--json"]).await?)?;
+        let config = inspect(&["serve", "status", "--json"]).await?;
+        ensure!(
+            !port_busy(&config),
+            "Tailscale port 8443 is already in use. Existing routes were left alone."
+        );
+        let mut command = tokio::process::Command::from(super::tailscale_command()?);
+        let mut child = command
+            .args([
+                "serve",
+                &format!("--https={HTTPS_PORT}"),
+                &format!("http://127.0.0.1:{PORT}"),
+            ])
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        for _ in 0..20 {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            ensure!(
+                child.try_wait()?.is_none(),
+                "Could not start Tailscale Serve. Check HTTPS permissions and update Tailscale."
+            );
+            let state = inspect(&["serve", "status", "--json"]).await?;
+            if has_proxy(&state, &authority) {
+                return Ok(Self { authority, child });
+            }
+        }
+        anyhow::bail!("Tailscale did not confirm the private HTTPS address. Check Tailscale Serve permissions.")
+    }
+}
+
+fn has_proxy(config: &serde_json::Value, authority: &str) -> bool {
+    config["Web"][authority]["Handlers"]["/"]["Proxy"] == format!("http://127.0.0.1:{PORT}")
+        || config["Foreground"]
+            .as_object()
+            .is_some_and(|entries| entries.values().any(|v| has_proxy(v, authority)))
+}
 
 fn valid_name(name: &str) -> bool {
     name.ends_with(".ts.net")
@@ -125,22 +220,74 @@ pub(super) fn assets(api: Router) -> Router {
     router
 }
 
-pub(super) async fn serve(api: Router, domain: Option<String>) -> Result<()> {
-    let Some(domain) = domain else {
+pub(super) struct Site {
+    pub domain: String,
+    listener: tokio::net::TcpListener,
+    proxy: Option<Proxy>,
+}
+
+pub(super) async fn prepare(managed: bool) -> Result<Option<Site>> {
+    if cfg!(test) {
+        return Ok(None);
+    }
+    let manual = if managed { None } else { domain()? };
+    if !managed && manual.is_none() {
+        return Ok(None);
+    }
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, PORT)).await?;
+    let (domain, proxy) = if let Some(name) = manual {
+        (name, None)
+    } else {
+        let proxy = Proxy::start().await?;
+        (proxy.authority.clone(), Some(proxy))
+    };
+    Ok(Some(Site {
+        domain,
+        listener,
+        proxy,
+    }))
+}
+
+pub(super) async fn serve(api: Router, site: Option<Site>) -> Result<()> {
+    let Some(Site {
+        domain,
+        listener,
+        mut proxy,
+    }) = site
+    else {
         return std::future::pending().await;
     };
-    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, PORT)).await?;
-    axum::serve(
+    let server = axum::serve(
         listener,
         routes(api, domain).into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await?;
-    Ok(())
+    );
+    tokio::select! {
+        result=server=>Ok(result?),
+        _=async {if let Some(proxy)=&mut proxy{let _=proxy.child.wait().await;}else{std::future::pending::<()>().await}}=>anyhow::bail!("Tailscale Serve stopped. Reconnect to restore mobile access."),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn managed_site_checks_certificate_and_respects_existing_routes() {
+        use serde_json::json;
+        let mut status =
+            json!({"BackendState":"Running","Self":{"DNSName":"desk.private.ts.net."}});
+        assert!(authority(&status).is_err());
+        status["CertDomains"] = json!(["desk.private.ts.net"]);
+        let host = authority(&status).unwrap();
+        assert_eq!(host, "desk.private.ts.net:8443");
+        let config = json!({"Foreground":{"test":{"TCP":{"8443":{"HTTPS":true}},"Web":{(host.clone()):{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3775"}}}}}}});
+        assert!(port_busy(&config));
+        assert!(has_proxy(&config, &host));
+        assert!(!has_proxy(&config, "another.ts.net:8443"));
+        assert!(port_busy(
+            &json!({"AllowFunnel":{"desk.private.ts.net:8443":true}})
+        ));
+        assert!(!port_busy(&json!({"TCP":{"443":{"HTTPS":true}}})));
+    }
     #[tokio::test]
     async fn only_the_configured_https_origin_can_use_the_proxy() {
         let name = "desk.private.ts.net";
@@ -191,10 +338,11 @@ mod tests {
     #[test]
     #[ignore = "Requires Node, Playwright and a local Chromium browser"]
     fn browser_pairs_sends_and_recovers() {
-        use super::super::tests::{fixture, pump, start};
+        use super::super::tests::{fixture, pump, start_client};
         let mut app = fixture();
         let selected = app.selected.clone().unwrap();
-        let url = start(&mut app, std::net::Ipv4Addr::LOCALHOST);
+        let url = start_client(&mut app, std::net::Ipv4Addr::LOCALHOST, true);
+        assert_eq!(app.remote.mobile_code.as_ref().unwrap().len(), 12);
         let status = pump(&mut app, move || {
             std::process::Command::new("node")
                 .arg("tests/mobile.cjs")
@@ -203,6 +351,14 @@ mod tests {
                 .unwrap()
         });
         assert!(status.success());
+        assert!(app.remote.mobile_code.is_none());
+        assert!(
+            super::super::Store::load(&app.roots.data_dir)
+                .unwrap()
+                .grant
+                .unwrap()
+                .mobile
+        );
         assert_eq!(app.composers[&selected].generation, 1);
     }
 }

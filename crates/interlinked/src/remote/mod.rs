@@ -47,6 +47,8 @@ const FILE: &str = "t3-remote.json";
 #[derive(Serialize, Deserialize)]
 struct Grant {
     #[serde(default)]
+    mobile: bool,
+    #[serde(default)]
     manage: bool,
     #[serde(default)]
     source: bool,
@@ -59,6 +61,8 @@ struct Grant {
 
 #[derive(Serialize, Deserialize)]
 struct Store {
+    #[serde(skip)]
+    pair_mobile: bool,
     #[serde(skip)]
     bootstrap: Option<direct::Pairing>,
     environment: Uuid,
@@ -74,6 +78,7 @@ impl Store {
         match std::fs::read(dir.join(FILE)) {
             Ok(data) => Ok(serde_json::from_slice(&data)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self {
+                pair_mobile: false,
                 bootstrap: None,
                 environment: Uuid::new_v4(),
                 grant: None,
@@ -93,6 +98,8 @@ impl Store {
 
 #[derive(Default)]
 pub struct Remote {
+    pub mobile_url: Option<String>,
+    pub mobile_code: Option<String>,
     pub source: bool,
     pub manage: bool,
     pub(crate) streams: stream::Tabs,
@@ -253,6 +260,14 @@ impl Remote {
 
 impl App {
     pub fn start_remote(&mut self, pairing: bool) {
+        self.start_phone(pairing, false);
+    }
+
+    pub fn pair_mobile(&mut self) {
+        self.start_phone(true, true);
+    }
+
+    fn start_phone(&mut self, pairing: bool, mobile: bool) {
         if self.demo.is_some() || self.remote.started() {
             return;
         }
@@ -264,6 +279,7 @@ impl App {
             }
         };
         store.grant = store.grant.filter(|g| g.expires > Utc::now().timestamp());
+        store.pair_mobile = mobile && store.grant.is_none();
         self.listen(store, pairing);
     }
 
