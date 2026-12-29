@@ -41,6 +41,10 @@ while IFS= read -r line; do
       *'"type":"user"'*)
         if [ -f reuse ]; then
             printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
+            # A tool result larger than the SDK default must still allow the turn to finish.
+            printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"large","content":"'
+            head -c 1250000 /dev/zero | tr "\000" x
+            printf '"}]}}\n'
             printf '{"type":"result","subtype":"success","duration_ms":42,"duration_api_ms":40,"is_error":false,"num_turns":1,"session_id":"%s","result":"Done"}\n' "$session"
             printf '{"type":"system","subtype":"session_state_changed","session_id":"%s","state":"idle"}\n' "$session"
             if [ -f spontaneous ]; then

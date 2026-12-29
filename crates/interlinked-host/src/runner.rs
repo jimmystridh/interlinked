@@ -646,6 +646,7 @@ async fn open_claude(req: &Request, ui: &Channel) -> Result<ClaudeTurn> {
     let startup_hint = Arc::new(OnceLock::new());
     let hint = Arc::downgrade(&startup_hint);
     let options = ClaudeAgentOptions {
+        max_buffer_size: Some(16 * 1024 * 1024),
         stderr: Some(Arc::new(move |line| {
             if let Some(hint) = hint.upgrade() {
                 if let Some(message) = claude_startup_hint(&line) {
