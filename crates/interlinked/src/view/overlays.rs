@@ -661,10 +661,10 @@ fn settings_dialog(
                         .key("mcp-settings"),
                 )
                 .child(
-                    Button::new(if s.remote.started() {
-                        "T3 Remote · On"
+                    Button::new(if s.remote.paired {
+                        "Phones · On"
                     } else {
-                        "T3 Remote"
+                        "Phones"
                     })
                     .variant(ButtonVariant::Ghost)
                     .on_press(|s: &mut App| {

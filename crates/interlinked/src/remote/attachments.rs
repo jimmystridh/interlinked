@@ -177,30 +177,8 @@ impl Files {
     }
 
     pub async fn asset(&self, p: &Value) -> Result<Value> {
-        ensure!(
-            p["resource"]["_tag"] == "attachment",
-            "Only uploaded attachments are available"
-        );
-        self.mint(self.stored(&p["resource"]["attachmentId"]).await?, false)
+        self.mint(self.stored(&p["attachmentId"]).await?, false)
             .await
-    }
-
-    pub async fn remove(&self, attachment_id: &Value) -> Result<Value> {
-        let key = id(attachment_id)?;
-        let mut tickets = self.tickets.lock().await;
-        tickets.retain(|_, t| t.metadata["id"] != key);
-        let path = self.dir.join(key);
-        tokio::task::spawn_blocking(move || -> Result<()> {
-            if path.join(".retained").exists() {
-                return Ok(());
-            }
-            if path.is_dir() {
-                fs::remove_dir_all(path)?;
-            }
-            Ok(())
-        })
-        .await??;
-        Ok(Value::Null)
     }
 
     pub async fn retain(&self, message: &Value) -> Result<()> {

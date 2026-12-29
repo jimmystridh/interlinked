@@ -111,7 +111,7 @@ fn setup(s: &mut App, waker: rune::Waker) {
     s.workers.set_waker(waker);
     s.setup_native();
     s.restore_computers();
-    s.start_remote(false);
+    s.start_remote();
 }
 
 fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {

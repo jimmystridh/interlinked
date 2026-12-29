@@ -43,7 +43,7 @@ pub fn execute(
                 Path::new(cwd).canonicalize()? == repo.root.canonicalize()?,
                 "Use a session at the Git checkout root"
             );
-            Response::Mobile(mobile::execute(&repo, history, call)?)
+            Response::Mobile(mobile::execute(&repo, call)?)
         }
         Request::Git(r) => Response::Git(git::execute(&repo, r)?),
         Request::Review(r) => Response::Review(review::execute(&repo, r)?),

@@ -245,7 +245,7 @@ impl App {
         if clock >= self.live.next_remote {
             self.live.next_remote = clock + 10.;
             if self.remote.paired && !self.remote.started() {
-                self.start_remote(false);
+                self.start_remote();
             }
             if self
                 .computers

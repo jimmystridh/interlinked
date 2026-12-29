@@ -327,12 +327,14 @@ fn dispatch_review(app: &mut App, review: &Review) -> Result<String> {
     let launch = matches!(review.action, Action::Launch { .. });
     command["commandId"] = json!(format!("external-{}", review.id));
     if launch {
+        command["type"] = json!("thread.create");
+        command["threadId"] = json!(Uuid::new_v4());
         command["initialMessage"] = json!({"text":review.prompt});
     } else {
         command["text"] = json!(review.prompt);
     }
     let hash = super::digest(&command.to_string());
-    bridge::execute(app, &command, launch, hash)
+    bridge::execute(app, &command, hash)
 }
 
 fn evaluate(app: &mut App, call: Call) -> Result<Job> {

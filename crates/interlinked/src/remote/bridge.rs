@@ -39,7 +39,7 @@ fn computer_group(app: &App, entry: &Entry) -> Option<ComputerGroup> {
     let name = if duplicate {
         let mut label = format!("{system} · {destination}");
         if label.len() > 80 {
-            // T3 caps group names at 80 characters. SSH destinations are ASCII.
+            // SSH destinations are ASCII.
             label.truncate(68);
             label.push_str(&format!("… {}", &id.simple().to_string()[..8]));
         }
@@ -56,32 +56,29 @@ fn computer_group(app: &App, entry: &Entry) -> Option<ComputerGroup> {
 pub(super) struct Row {
     pub reviews: Vec<crate::runner::Review>,
     pub background: usize,
-    pub root: Option<String>,
-    pub branch: Option<String>,
     pub id: String,
     pub parent: Option<String>,
-    pub fork_run: Option<String>,
     pub fresh: bool,
     pub queue: VecDeque<Draft>,
     pub held: bool,
     pub uploads: Vec<super::Upload>,
     pub group: Option<ComputerGroup>,
     pub pinned: bool,
-    pub order: Option<String>,
     pub computer: Option<ComputerGroup>,
     pub entry: Entry,
     pub choice: Choice,
     pub mode: Mode,
     pub snooze: Option<i64>,
     pub visited: Option<i64>,
-    pub opened: Option<i64>,
-    pub notice: Option<super::controls::Notice>,
+    pub notice: Option<super::rewind::Notice>,
     pub running: bool,
     pub external: Option<agent_history_lib::Activity>,
     pub run: Option<String>,
     pub started: Option<i64>,
     pub error: Option<String>,
     pub pending: Option<Pending>,
+    /// Unsent text shared with the desktop's message box.
+    pub draft: String,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -186,12 +183,9 @@ pub(super) fn row(app: &App, entry: &Entry) -> Row {
         background: composer
             .and_then(|c| c.agents.as_ref())
             .map_or(0, |a| a.running.len()),
-        root: record.and_then(|r| r.phone_root.clone()),
-        branch: record.and_then(|r| r.phone_branch.clone()),
         fresh: record
             .and_then(|r| r.active.as_ref()?.phone.as_ref())
             .is_some_and(|p| p.fresh_context),
-        fork_run: record.and_then(|r| r.fork_run.clone()),
         parent: record
             .and_then(|r| r.relation.as_ref())
             .filter(|r| {
@@ -213,10 +207,8 @@ pub(super) fn row(app: &App, entry: &Entry) -> Row {
             .or_else(|| computer_group(app, entry)),
         computer: computer_group(app, entry),
         pinned: app.is_starred(&key),
-        order: record.and_then(|r| r.order.clone()),
-        notice: app.remote.controls.notice(&id),
+        notice: app.remote.rewinds.notice(&id),
         visited: record.and_then(|r| r.reading.as_ref()?.visited),
-        opened: record.and_then(|r| r.reading.as_ref()?.opened()),
         id,
         entry: entry.clone(),
         choice,
@@ -231,7 +223,8 @@ pub(super) fn row(app: &App, entry: &Entry) -> Row {
         error: composer.and_then(|c| c.error.clone()),
         pending: pending
             .or_else(|| super::continuity::pending(app, &key))
-            .or_else(|| app.remote.controls.question(&thread_id(app, &key))),
+            .or_else(|| app.remote.rewinds.question(&thread_id(app, &key))),
+        draft: String::new(),
     }
 }
 
@@ -289,29 +282,21 @@ fn shared_rows(app: &App) -> Vec<Row> {
 pub(super) enum Read {
     Page(Option<usize>),
     Item(String),
-    Diff { from: usize, to: usize },
     Family,
-    Seed,
-    Citation,
     Fork(Value),
-    Reader(Option<String>),
 }
 
 impl Desktop {
-    pub async fn config(&self, env: Uuid) -> Result<Value> {
+    pub async fn config(&self) -> Result<Value> {
         self.request(move |app| {
             let providers = PROVIDERS.map(|h| {
                 wire::provider(
                     h,
                     available_models(app, h, false),
-                    app.remote.started_ms,
                     app.models.errors.contains_key(&h),
                 )
             });
-            let mut config = wire::config(env, providers);
-            config["settings"]["enablePreviewTunnel"] = Value::Bool(app.remote.terminal);
-            super::preferences::configure(app, &mut config)?;
-            Ok(config)
+            Ok(wire::config(providers))
         })
         .await
     }
@@ -459,9 +444,8 @@ impl Desktop {
                     .collect())
             })
             .await?;
-        let run = self.run;
         Ok(tokio::task::spawn_blocking(move || {
-            let mut snapshot = wire::shell(run, rows);
+            let mut snapshot = wire::shell(rows);
             snapshot["threads"] = snapshot["archivedThreads"].take();
             snapshot
         })
@@ -475,8 +459,7 @@ impl Desktop {
                 Ok(shared_rows(app))
             })
             .await?;
-        let run = self.run;
-        Ok(tokio::task::spawn_blocking(move || wire::shell(run, rows)).await?)
+        Ok(tokio::task::spawn_blocking(move || wire::shell(rows)).await?)
     }
 
     pub async fn thread(&self, id: String, cursor: Option<usize>) -> Result<Value> {
@@ -530,6 +513,10 @@ impl Desktop {
                 {
                     info.uploads.clone_from(&record.uploads);
                     info.queue.clone_from(&record.queue);
+                    info.draft = app
+                        .composers
+                        .get(&key)
+                        .map_or_else(|| record.draft.text.clone(), |c| c.draft.text.clone());
                 }
                 super::continuity::project(app, &key, &mut info);
                 let peer = app.paired_locator(&key).or_else(|| {
@@ -621,7 +608,6 @@ impl Desktop {
                         parent_call = Some(call.key.clone());
                         info.id = id;
                         info.parent = Some(root);
-                        info.fork_run = None;
                         info.entry.title = if call.target.trim().is_empty() {
                             "Subagent".into()
                         } else {
@@ -632,7 +618,6 @@ impl Desktop {
                         info.queue.clear();
                         info.uploads.clear();
                         info.pending = None;
-                        info.fork_run = None;
                         info.notice = None;
                         info.error = None;
                         info.external = None;
@@ -645,7 +630,6 @@ impl Desktop {
                 })
             })
             .await?;
-        let run = self.run;
         tokio::task::spawn_blocking(move || {
             let (info, transcript, preview, route, parent_call, related) = load()?;
             let detail = |call: &str| {
@@ -655,132 +639,36 @@ impl Desktop {
                     .detail(parent_call.as_deref(), call)
             };
             match read {
-                Read::Reader(anchor) => Ok(super::reader::document(&info, &transcript, anchor)),
-                Read::Page(cursor) => {
-                    wire::thread(run, info, &transcript, preview.as_ref(), cursor)
-                }
+                Read::Page(cursor) => wire::thread(info, &transcript, preview.as_ref(), cursor),
                 Read::Item(id) => wire::detail(&info, &transcript, &id, detail),
-                Read::Diff { from, to } => {
-                    super::review::diff(&info, &transcript, from, to, detail)
-                }
-                Read::Citation => {
-                    ensure!(!info.entry.meta.archived, "Select a live session");
-                    Ok(super::context::citation(&info, &transcript))
-                }
                 Read::Fork(point) => super::context::seed(&info, &transcript, &point),
-                Read::Seed => Ok(Value::String(handoff::excerpt(
-                    &info.entry.key(),
-                    &transcript,
-                    None,
-                ))),
                 Read::Family => Ok(wire::family(&info, &transcript, &related)),
             }
         })
         .await?
     }
 
-    pub async fn command(&self, command: Value, launch: bool, env: Uuid) -> Result<String> {
+    pub async fn command(&self, mut command: Value) -> Result<String> {
         let hash = digest(&command.to_string());
-        let mut command = command;
-        if command["context"]["version"] == 1
-            && command["context"]["guest"].is_null()
-            && command["context"]["records"]
-                .as_array()
-                .is_some_and(Vec::is_empty)
-        {
-            command["context"] = Value::Null;
-        }
-        if !launch && command["type"] == "message.dispatch" {
-            let text = command["text"].as_str().unwrap_or_default().trim();
-            let mut words = text.split_whitespace();
-            match words.next() {
-                Some("!fork") => {
-                    ensure!(
-                        command["context"].is_null()
-                            && command["attachments"].as_array().is_none_or(Vec::is_empty),
-                        "Send !fork by itself"
-                    );
-                    let point = match words.next() {
-                        None => serde_json::json!({"type":"latest_stable"}),
-                        Some(n) => {
-                            serde_json::json!({"type":"prompt","back":n.parse::<u64>().context("Use !fork or !fork 2")?})
-                        }
-                    };
-                    ensure!(words.next().is_none(), "Use !fork or !fork 2");
-                    let target =
-                        format!("fork-{}", wire::project_id(field(&command, "commandId")?));
-                    command = serde_json::json!({"type":"thread.fork","commandId":command["commandId"],"sourceThreadId":command["threadId"],"targetThreadId":target,"sourcePoint":point,"_notice":command["messageId"],"_text":text});
-                }
-                Some("!fresh") => {
-                    let prompt = text["!fresh".len()..].trim().to_owned();
-                    ensure!(
-                        !prompt.is_empty(),
-                        "Use !fresh followed by your next prompt"
-                    );
-                    command["text"] = Value::String(prompt);
-                    command["freshContext"] = Value::Bool(true);
-                }
-                _ if super::controls::is_control(text) => {
-                    ensure!(command["context"].is_null(), "Send the action by itself")
-                }
-                _ => {}
+        match command["type"].as_str() {
+            Some("thread.fork") => {
+                let id = field(&command, "sourceThreadId")?.to_owned();
+                command["_fork"] = self
+                    .project(id, Read::Fork(command["sourcePoint"].clone()))
+                    .await?;
             }
-        }
-        if !launch && command["type"] == "thread.fork" {
-            let id = field(&command, "sourceThreadId")?.to_owned();
-            command["_fork"] = self
-                .project(id, Read::Fork(command["sourcePoint"].clone()))
-                .await?;
-        } else if launch || command["type"] == "thread.create" {
-            if !command["initialMessage"].is_null() {
-                super::context::expand(self, env, &mut command["initialMessage"]).await?;
+            Some(kind @ ("thread.archive" | "thread.unarchive")) => {
+                let archive = kind == "thread.archive";
+                return self.move_session(command, hash, archive).await;
             }
-        } else if matches!(
-            command["type"].as_str(),
-            Some("message.dispatch" | "queued-run.edit")
-        ) {
-            super::context::expand(self, env, &mut command).await?;
-        }
-        if launch && command["workspaceStrategy"]["type"] == "worktree" {
-            let token = field(&command, "commandId")?.to_owned();
-            let previous = self
-                .request(move |app| {
-                    ensure!(app.remote.source, "Enable phone files and Git first");
-                    Ok(app
-                        .remote
-                        .commands
-                        .0
-                        .iter()
-                        .find(|(k, _, _)| k == &token)
-                        .cloned())
-                })
-                .await?;
-            if let Some((_, old, id)) = previous {
-                ensure!(hash == old, "Command ID already used");
-                return Ok(id);
-            }
-            super::source::launch(self, &mut command).await?;
-        }
-        if command["type"] == "thread.metadata.update" && command["worktreePath"].is_string() {
-            let id = field(&command, "threadId")?.to_owned();
-            let seed = self.project(id, Read::Seed).await?;
-            command["_context"] = seed;
-        }
-        if !launch
-            && matches!(
-                command["type"].as_str(),
-                Some("thread.archive" | "thread.unarchive")
-            )
-        {
-            let archive = command["type"] == "thread.archive";
-            return self.move_session(command, hash, archive).await;
+            _ => {}
         }
         let (send, recv) = tokio::sync::oneshot::channel();
         self.post(move |app| {
             if send.is_closed() {
                 return false;
             }
-            let result = execute(app, &command, launch, hash);
+            let result = execute(app, &command, hash);
             let _ = send.send(result);
             true
         });
@@ -823,10 +711,6 @@ fn choice(app: &App, v: &Value, current: Option<&Choice>) -> Result<Choice> {
 }
 
 fn text(message: &Value) -> Result<String> {
-    ensure!(
-        message["context"].is_null() && message["outputSchema"].is_null(),
-        "Unsupported message context"
-    );
     let prompt = message["text"].as_str().unwrap_or_default();
     ensure!(
         prompt.len() <= 128 * 1024
@@ -984,13 +868,6 @@ pub(super) fn validate_id(app: &App, id: &str) -> Result<()> {
 fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
     validate_id(app, id)?;
     ensure!(
-        cmd["workspaceStrategy"]["type"]
-            .as_str()
-            .is_none_or(|s| matches!(s, "root" | "existing_worktree"))
-            && cmd["reuseExistingThread"] != true,
-        "Select an existing project folder"
-    );
-    ensure!(
         cmd["interactionMode"] == "default",
         "Choose default interaction"
     );
@@ -1005,19 +882,6 @@ fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
         .find(|path| wire::project_id(path) == project)
         .context("Unknown project")?
         .clone();
-    let target = cmd["worktreePath"]
-        .as_str()
-        .or_else(|| cmd["workspaceStrategy"]["worktreePath"].as_str());
-    let root = target.map(|_| cwd.clone());
-    let cwd = if let Some(target) = target {
-        ensure!(
-            app.remote.source && app.remote.checkouts.get(target) == Some(&cwd),
-            "Choose a worktree created in this connection"
-        );
-        target.to_owned()
-    } else {
-        cwd
-    };
     let model = choice(app, &cmd["modelSelection"], None)?;
     if let Some((name, _)) = crate::computers::split(&cwd) {
         ensure!(
@@ -1044,11 +908,6 @@ fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
         choice: Some(model),
         mode,
         remote_id: Some(id.to_owned()),
-        phone_root: root,
-        phone_branch: cmd["branch"]
-            .as_str()
-            .or_else(|| cmd["workspaceStrategy"]["branch"].as_str())
-            .map(str::to_owned),
         ..Default::default()
     };
     app.catalog.live_mut().insert_local(record.entry().unwrap());
@@ -1211,27 +1070,15 @@ pub(super) fn answer(app: &mut App, key: &SessionKey, cmd: &Value) -> Result<()>
     Ok(())
 }
 
-pub(super) fn execute(app: &mut App, cmd: &Value, launch: bool, hash: [u8; 32]) -> Result<String> {
+pub(super) fn execute(app: &mut App, cmd: &Value, hash: [u8; 32]) -> Result<String> {
     let command = field(cmd, "commandId")?;
     if let Some((_, previous, id)) = app.remote.commands.0.iter().find(|(k, _, _)| k == command) {
         ensure!(hash == *previous, "Command ID already used");
         return Ok(id.clone());
     }
-    let kind = if launch {
-        "thread.create"
-    } else {
-        field(cmd, "type")?
-    };
+    let kind = field(cmd, "type")?;
     if kind == "thread.fork" {
         let id = super::context::fork(app, cmd)?;
-        if let Some(message) = cmd["_notice"].as_str() {
-            super::controls::forked(
-                app,
-                field(cmd, "sourceThreadId")?,
-                message,
-                field(cmd, "_text")?,
-            )?;
-        }
         app.remote
             .commands
             .remember(command.to_owned(), hash, id.clone());
@@ -1253,33 +1100,22 @@ pub(super) fn execute(app: &mut App, cmd: &Value, launch: bool, hash: [u8; 32]) 
             return Ok(id.clone());
         }
     }
-    let id = if launch && cmd["threadId"].is_null() {
-        Uuid::new_v4().to_string()
-    } else {
-        field(cmd, "threadId")?.to_owned()
-    };
+    let id = field(cmd, "threadId")?.to_owned();
     let first = cmd.get("initialMessage").filter(|v| !v.is_null());
     let key = if kind == "thread.create" {
         if let Some(message) = first {
             text(message)?;
-            ensure!(
-                !super::controls::is_control(message["text"].as_str().unwrap_or_default()),
-                "Send phone actions in an existing session."
-            );
         }
         create(app, &id, cmd)?
     } else {
         lookup(app, &id)?
     };
-    if !launch && super::controls::dispatch(app, &key, &id, kind, cmd)? {
-        app.remote
-            .commands
-            .remember(command.to_owned(), hash, id.clone());
-        return Ok(id);
+    if kind == "message.dispatch" {
+        app.remote.rewinds.dismiss(&id)?;
     }
     app.ensure_composer(&key);
     ensure!(app.composers.contains_key(&key), "Session unavailable");
-    if !launch && super::continuity::forward(app, &key, cmd)? {
+    if super::continuity::forward(app, &key, cmd)? {
         app.remote
             .commands
             .remember(command.to_owned(), hash, id.clone());
@@ -1312,42 +1148,8 @@ pub(super) fn execute(app: &mut App, cmd: &Value, launch: bool, hash: [u8; 32]) 
             }
         }
         "thread.create" => {}
-        "thread.group.set" => {
-            let current = app.composers[&key].record.group.clone().or_else(|| {
-                app.catalog
-                    .live()
-                    .get(&key)
-                    .and_then(|e| computer_group(app, e))
-            });
-            if let Some(expected) = cmd.get("expectedGroup") {
-                ensure!(
-                    serde_json::from_value::<Option<ComputerGroup>>(expected.clone())? == current,
-                    "Group changed. Refresh first."
-                );
-            }
-            let group: Option<ComputerGroup> =
-                serde_json::from_value(cmd.get("group").context("Missing group")?.clone())?;
-            app.set_group(&key, group)?;
-        }
-        "thread.pin" | "thread.unpin" | "thread.active.reorder" | "thread.pin.reorder" => {
-            if kind == "thread.pin.reorder" {
-                ensure!(app.is_starred(&key), "Pin the session first");
-            }
-            if kind.ends_with("reorder") || cmd.get("orderKey").is_some() {
-                let rank = field(cmd, "orderKey")?;
-                ensure!(
-                    rank.len() <= 128
-                        && !rank.is_empty()
-                        && rank.bytes().all(|b| b.is_ascii_alphanumeric()),
-                    "Invalid order key"
-                );
-                app.composers.get_mut(&key).unwrap().record.order = Some(rank.to_string());
-                app.save_draft(&key);
-                app.rebuild_items();
-            }
-            if matches!(kind, "thread.pin" | "thread.unpin")
-                && app.is_starred(&key) != (kind == "thread.pin")
-            {
+        "thread.pin" | "thread.unpin" => {
+            if app.is_starred(&key) != (kind == "thread.pin") {
                 app.toggle_star(&key);
                 ensure!(
                     app.is_starred(&key) == (kind == "thread.pin"),
@@ -1355,8 +1157,6 @@ pub(super) fn execute(app: &mut App, cmd: &Value, launch: bool, hash: [u8; 32]) 
                 );
             }
         }
-        "thread.metadata.update" => super::source::metadata(app, &key, cmd, &id)?,
-
         "run.interrupt" | "thread.stop" => {
             ensure!(
                 app.running(&key) && (kind == "thread.stop" || cmd["runId"] == run_id(app, &key)),
@@ -1380,7 +1180,23 @@ pub(super) fn execute(app: &mut App, cmd: &Value, launch: bool, hash: [u8; 32]) 
         | "queued-run.start"
         | "queued-run.edit"
         | "queued-message.promote-to-steer" => queue_command(app, &key, kind, cmd)?,
+        "runtime-request.respond" if super::rewind::is_answer(cmd) => {
+            super::rewind::answer(app, &key, &id, cmd)?
+        }
         "runtime-request.respond" => answer(app, &key, cmd)?,
+        "thread.rewind" => super::rewind::review(app, &key, &id, cmd)?,
+        "thread.draft.set" => {
+            let text = cmd["text"].as_str().context("Missing draft")?;
+            ensure!(text.len() <= 128 * 1024, "Draft too long");
+            let c = app.composers.get_mut(&key).unwrap();
+            ensure!(
+                c.record.draft.files.is_empty() && c.record.draft.skills.is_empty(),
+                "Finish the draft with attachments on the host first"
+            );
+            c.draft = rune::TextEdit::new(text);
+            app.save_draft(&key);
+            app.live.sync_soon();
+        }
         "thread.snooze" | "thread.unsnooze" => {
             let until = if kind == "thread.snooze" {
                 Some(DateTime::parse_from_rfc3339(field(cmd, "snoozedUntil")?)?.timestamp_millis())
@@ -1396,7 +1212,6 @@ pub(super) fn execute(app: &mut App, cmd: &Value, launch: bool, hash: [u8; 32]) 
         "thread.runtime-mode.set" => {
             let old = app.composers[&key].record.mode;
             if cmd["runtimeMode"] != wire::mode(old) {
-                ensure!(app.remote.manage, "Enable phone agent settings first.");
                 ensure!(
                     !app.running(&key) && app.composers[&key].record.queue.is_empty(),
                     "Wait for this session and its queue to finish."
@@ -1420,7 +1235,7 @@ pub(super) fn execute(app: &mut App, cmd: &Value, launch: bool, hash: [u8; 32]) 
         "thread.mark-unread" => {
             super::reader::unread(app, &key);
         }
-        _ => bail!("This action is unavailable over T3 Remote. Use the Mac."),
+        _ => bail!("This action is unavailable on a phone."),
     }
     app.remote
         .commands
@@ -1436,7 +1251,7 @@ mod tests {
     fn groups_follow_sharing_without_changing_project_or_thread_ids() {
         let mut app = crate::demo_app(false);
         crate::computers::demo(&mut app);
-        let shell = |app: &App| wire::shell(Uuid::nil(), shared_rows(app));
+        let shell = |app: &App| wire::shell(shared_rows(app));
         let thread = |snapshot: &Value, title: &str| {
             snapshot["threads"]
                 .as_array()

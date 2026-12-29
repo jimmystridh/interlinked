@@ -1,4 +1,5 @@
-//! Direct T3 Code pairing. Only the UI thread owns sessions and starts turns.
+//! Interlinked on a phone, served over Tailscale. Only the UI thread owns sessions and starts turns.
+mod assets;
 mod attachments;
 mod preferences;
 pub(crate) mod stream;
@@ -6,26 +7,26 @@ pub(crate) use attachments::Upload;
 mod bridge;
 mod context;
 pub(crate) mod continuity;
-mod controls;
 pub(crate) mod direct;
 pub mod external;
-mod mobile;
+mod phones;
 mod protocol;
 pub(crate) mod reader;
 mod review;
+mod rewind;
 mod server;
+mod site;
 mod source;
 mod terminals;
-mod tunnel;
 mod wire;
 
-use anyhow::{bail, Context, Result};
-use chrono::Utc;
-use serde::{Deserialize, Serialize};
+pub use phones::{Access, Phone, Phones};
+
+use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
-use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -33,108 +34,56 @@ use crate::state::App;
 use crate::workers::{Message, Outbox};
 
 const PORT: u16 = 3774;
-fn port() -> u16 {
-    std::env::var("INTERLINKED_T3_PORT")
+pub(crate) fn port() -> u16 {
+    std::env::var("INTERLINKED_PHONE_PORT")
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|p| *p > 1024)
         .unwrap_or(PORT)
 }
-const PAIR_SECONDS: i64 = 300;
-const ACCESS_SECONDS: i64 = 30 * 86400;
-const FILE: &str = "t3-remote.json";
-
-#[derive(Serialize, Deserialize)]
-struct Grant {
-    #[serde(default)]
-    mobile: bool,
-    #[serde(default)]
-    manage: bool,
-    #[serde(default)]
-    source: bool,
-    #[serde(default)]
-    terminal: bool,
-    digest: [u8; 32],
-    expires: i64,
-    session: Uuid,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Store {
-    #[serde(skip)]
-    pair_mobile: bool,
-    #[serde(skip)]
-    bootstrap: Option<direct::Pairing>,
-    environment: Uuid,
-    grant: Option<Grant>,
-}
-
-impl Store {
-    fn source(&self) -> bool {
-        self.grant.as_ref().is_some_and(|g| g.source)
-            || self.bootstrap.as_ref().is_some_and(|p| p.source)
-    }
-    fn load(dir: &Path) -> Result<Self> {
-        match std::fs::read(dir.join(FILE)) {
-            Ok(data) => Ok(serde_json::from_slice(&data)?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self {
-                pair_mobile: false,
-                bootstrap: None,
-                environment: Uuid::new_v4(),
-                grant: None,
-            }),
-            Err(e) => Err(e.into()),
-        }
-    }
-
-    fn save(&self, dir: &Path) -> Result<()> {
-        std::fs::create_dir_all(dir)?;
-        let tmp = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer(tmp.as_file(), self)?;
-        tmp.persist(dir.join(FILE))?;
-        Ok(())
-    }
-}
 
 #[derive(Default)]
 pub struct Remote {
-    pub mobile_url: Option<String>,
-    pub mobile_code: Option<String>,
-    pub source: bool,
-    pub manage: bool,
-    pub(crate) streams: stream::Tabs,
-    stats: std::collections::BTreeMap<(String, String, u64), (u64, u64)>,
-    checkouts: std::collections::HashMap<String, String>,
-    revisions: std::collections::HashMap<(String, String), String>,
-    pub terminal: bool,
-    #[cfg(test)]
-    pairing_url: Option<String>,
-    changes: Option<tokio::sync::watch::Sender<u64>>,
-    pub address: Option<SocketAddr>,
+    pub phones: Option<Arc<Phones>>,
+    /// Where phones open Interlinked. Set once Tailscale serves it.
+    pub url: Option<String>,
+    pub code: Option<String>,
     pub qr: Option<rune::Pixels>,
     pub error: Option<String>,
     pub paired: bool,
-    pub connections: usize,
-    pub last_connection: Option<i64>,
-    started_ms: i64,
+    /// What any paired phone may do, or the calling phone while its request runs.
+    pub source: bool,
+    pub manage: bool,
+    pub terminal: bool,
+    pub(crate) streams: stream::Tabs,
+    changes: Option<tokio::sync::watch::Sender<u64>>,
     run: Option<Uuid>,
     _stop: Option<oneshot::Sender<()>>,
     sync: continuity::SyncState,
     commands: bridge::Commands,
     archive: Option<(std::time::Instant, Vec<crate::catalog::Entry>)>,
-    controls: controls::Controls,
-    previews: tunnel::Forwards,
-    readers: reader::Readers,
+    rewinds: rewind::Rewinds,
 }
 
 pub struct Event {
     run: Uuid,
+    access: Option<Access>,
     apply: Box<dyn FnOnce(&mut App) -> bool + Send>,
 }
 
 impl Event {
     pub fn handle(self, app: &mut App) -> bool {
-        Some(self.run) == app.remote.run && (self.apply)(app)
+        if Some(self.run) != app.remote.run {
+            return false;
+        }
+        let Some(access) = self.access else {
+            return (self.apply)(app);
+        };
+        let shared = app.remote.access();
+        app.remote.grant(access);
+        let changed = (self.apply)(app);
+        app.remote.grant(shared);
+        changed
     }
 }
 
@@ -142,12 +91,15 @@ impl Event {
 struct Desktop {
     out: Outbox,
     run: Uuid,
+    /// Limits everything this handle asks for to one phone's permissions.
+    access: Option<Access>,
 }
 
 impl Desktop {
     fn post(&self, apply: impl FnOnce(&mut App) -> bool + Send + 'static) {
         self.out.send(Message::Remote(Event {
             run: self.run,
+            access: self.access,
             apply: Box::new(apply),
         }));
     }
@@ -156,30 +108,16 @@ impl Desktop {
         &self,
         work: impl FnOnce(&mut App) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        self.run_request(false, work).await
-    }
-
-    async fn run_request<T: Send + 'static>(
-        &self,
-        redraw: bool,
-        work: impl FnOnce(&mut App) -> Result<T> + Send + 'static,
-    ) -> Result<T> {
         let (send, receive) = oneshot::channel();
         self.post(move |app| {
             if send.is_closed() {
                 return false;
             }
-            let result = work(app);
-            let changed = redraw && result.is_ok();
-            let _ = send.send(result);
-            changed
+            let _ = send.send(work(app));
+            false
         });
         tokio::time::timeout(std::time::Duration::from_secs(10), receive).await??
     }
-}
-
-fn tailnet(ip: Ipv4Addr) -> bool {
-    matches!(ip.octets(), [100, 64..=127, _, _])
 }
 
 fn tailscale_cli() -> Result<std::path::PathBuf> {
@@ -196,18 +134,6 @@ pub(crate) fn tailscale_command() -> Result<Command> {
     // LaunchAgents and Finder launches have no terminal. The Mac binary otherwise opens the GUI.
     command.env("TAILSCALE_BE_CLI", "1");
     Ok(command)
-}
-
-fn tailscale_ip() -> Result<Ipv4Addr> {
-    let output = tailscale_command()?.args(["ip", "-4"]).output()?;
-    if output.status.success() {
-        if let Ok(ip) = String::from_utf8_lossy(&output.stdout).trim().parse() {
-            if tailnet(ip) {
-                return Ok(ip);
-            }
-        }
-    }
-    bail!("Connect this computer to Tailscale, then try again.")
 }
 
 fn qr(url: &str) -> rune::Pixels {
@@ -234,12 +160,61 @@ fn qr(url: &str) -> rune::Pixels {
 
 impl Remote {
     pub fn pairing_scene() -> Self {
-        let address = SocketAddr::from(([100, 64, 0, 1], PORT));
+        let mut remote = Self::phones_scene(0);
+        remote.code = Some("482917305614".into());
+        remote.show_code();
+        remote
+    }
+
+    pub fn phones_scene(now: i64) -> Self {
+        let all = Access {
+            terminal: true,
+            source: true,
+            manage: false,
+        };
         Self {
-            address: Some(address),
+            phones: Some(Phones::scene(&[
+                ("iPhone", all, true, now),
+                ("iPad", Access::default(), false, now - 3 * 3_600_000),
+            ])),
+            url: Some(format!("https://studio.example.ts.net:{PORT}")),
             run: Some(Uuid::nil()),
-            qr: Some(qr(&format!("http://{address}/#token={}", "0".repeat(64)))),
+            paired: true,
             ..Default::default()
+        }
+    }
+
+    fn access(&self) -> Access {
+        Access {
+            terminal: self.terminal,
+            source: self.source,
+            manage: self.manage,
+        }
+    }
+
+    fn grant(&mut self, access: Access) {
+        self.terminal = access.terminal;
+        self.source = access.source;
+        self.manage = access.manage;
+    }
+
+    fn show_code(&mut self) {
+        self.qr = self
+            .url
+            .as_ref()
+            .zip(self.code.as_ref())
+            .map(|(url, code)| qr(&site::pairing_link(url, code)));
+    }
+
+    fn hide_code(&mut self) {
+        self.code = None;
+        self.qr = None;
+    }
+
+    fn follow_phones(&mut self) {
+        if let Some(phones) = self.phones.clone() {
+            self.paired = !phones.is_empty();
+            self.grant(phones.access());
         }
     }
 
@@ -259,123 +234,133 @@ impl Remote {
 }
 
 impl App {
-    pub fn start_remote(&mut self, pairing: bool) {
-        self.start_phone(pairing, false);
-    }
-
-    pub fn pair_mobile(&mut self) {
-        self.start_phone(true, true);
-    }
-
-    fn start_phone(&mut self, pairing: bool, mobile: bool) {
+    /// Serves the phones that are already paired. Does nothing without any.
+    pub fn start_remote(&mut self) {
         if self.demo.is_some() || self.remote.started() {
             return;
         }
-        let mut store = match Store::load(&self.roots.data_dir) {
-            Ok(store) => store,
-            Err(e) => {
-                self.remote.error = Some(format!("Cannot read pairing settings. {e}"));
-                return;
-            }
+        let Some(phones) = self.load_phones() else {
+            return;
         };
-        store.grant = store.grant.filter(|g| g.expires > Utc::now().timestamp());
-        store.pair_mobile = mobile && store.grant.is_none();
-        self.listen(store, pairing);
+        self.remote.follow_phones();
+        if self.remote.paired || phones.is_pairing() {
+            self.listen(phones);
+        }
     }
 
-    fn listen(&mut self, store: Store, pairing: bool) {
-        if !pairing && store.grant.is_none() {
-            self.remote.paired = false;
+    fn load_phones(&mut self) -> Option<Arc<Phones>> {
+        if self.remote.phones.is_none() {
+            match Phones::load(&self.roots.data_dir) {
+                Ok(phones) => self.remote.phones = Some(phones),
+                Err(e) => self.remote.error = Some(format!("Cannot read paired phones. {e}")),
+            }
+        }
+        self.remote.phones.clone()
+    }
+
+    pub fn pair_phone(&mut self) {
+        if self.demo.is_some() {
             return;
         }
+        let Some(phones) = self.load_phones() else {
+            return;
+        };
+        let code = phones.open_pairing();
+        self.start_remote();
+        self.remote.code = Some(code);
+        self.remote.show_code();
+    }
+
+    pub fn cancel_pairing(&mut self) {
+        if let Some(phones) = &self.remote.phones {
+            phones.close_pairing();
+        }
+        self.remote.hide_code();
+        if !self.remote.paired {
+            self.stop_remote();
+        }
+    }
+
+    fn listen(&mut self, phones: Arc<Phones>) {
         let desktop = Desktop {
             out: self.workers.outbox(),
             run: Uuid::new_v4(),
+            access: None,
         };
         let (stop, stopped) = oneshot::channel();
         self.end_browser_streams();
         self.remote = Remote {
+            phones: Some(phones.clone()),
             run: Some(desktop.run),
-            started_ms: self.now_ms(),
             _stop: Some(stop),
-            paired: store.grant.is_some(),
-            last_connection: self.remote.last_connection,
-            source: store.source(),
-            manage: store.grant.as_ref().is_some_and(|g| g.manage),
-            terminal: store.grant.as_ref().is_some_and(|g| g.terminal)
-                || store.bootstrap.as_ref().is_some_and(|b| b.terminal),
             ..Default::default()
         };
+        self.remote.follow_phones();
         self.refresh_models(false);
         self.load_shared_models();
         std::thread::spawn(move || {
             let start = || -> Result<()> {
-                let addr = SocketAddr::from((tailscale_ip()?, port()));
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?
-                    .block_on(server::serve(desktop.clone(), addr, store, stopped))
+                    .block_on(server::serve(desktop.clone(), phones, None, stopped))
             };
             if let Err(e) = start() {
                 desktop.post(move |s| {
+                    let phones = s.remote.phones.take();
+                    if let Some(phones) = &phones {
+                        phones.close_pairing();
+                    }
                     s.remote = Remote {
+                        phones,
                         error: Some(format!("{e:#}")),
-                        paired: s.remote.paired,
-                        last_connection: s.remote.last_connection,
                         ..Default::default()
                     };
+                    s.remote.follow_phones();
                     true
                 });
             }
         });
     }
 
-    pub fn toggle_phone_terminal(&mut self) {
-        self.change_phone_scope(|g| g.terminal = !g.terminal)
-    }
-    pub fn toggle_phone_source(&mut self) {
-        self.change_phone_scope(|g| g.source = !g.source)
-    }
-    pub fn toggle_phone_manage(&mut self) {
-        self.change_phone_scope(|g| g.manage = !g.manage)
-    }
-    fn change_phone_scope(&mut self, change: impl FnOnce(&mut Grant)) {
-        if self.demo.is_some() || !self.remote.paired {
+    pub fn change_phone(&mut self, id: Uuid, change: impl FnOnce(&mut Access)) {
+        let Some(phones) = self.remote.phones.clone().filter(|_| self.demo.is_none()) else {
             return;
-        }
-        let result = Store::load(&self.roots.data_dir).and_then(|mut s| {
-            let g = s.grant.as_mut().context("No paired phone")?;
-            change(g);
-            s.save(&self.roots.data_dir)
-        });
-        if let Err(e) = result {
-            self.toast("Could not update phone access", Some(e.to_string()), true);
-            return;
-        }
-        self.remote = Remote {
-            paired: true,
-            ..Remote::default()
         };
-        self.start_remote(false);
+        let Some(mut access) = phones.access_of(id) else {
+            return;
+        };
+        change(&mut access);
+        if let Err(e) = phones.set_access(id, access) {
+            self.toast("Could not update phone access", Some(e.to_string()), true);
+        }
+        self.remote.follow_phones();
     }
 
-    pub fn stop_remote(&mut self) {
-        self.end_browser_streams();
-        let paired = self.remote.paired || self.remote.qr.is_some();
-        self.remote = Remote::default();
-        if !paired {
+    pub fn forget_phone(&mut self, id: Uuid) {
+        let Some(phones) = self.remote.phones.clone().filter(|_| self.demo.is_none()) else {
             return;
+        };
+        if let Err(e) = phones.forget(id) {
+            self.toast(
+                "Phone disconnected, but it may return after a restart",
+                Some(e.to_string()),
+                true,
+            );
         }
-        let dir = &self.roots.data_dir;
-        if let Err(e) = Store::load(dir).and_then(|mut store| {
-            store.grant = None;
-            store.save(dir)
-        }) {
-            self.remote.error = Some(format!(
-                "Stopped, but could not revoke the saved device. {e}"
-            ));
-            self.remote.paired = true;
+        self.remote.follow_phones();
+        if !self.remote.paired && !phones.is_pairing() {
+            self.stop_remote();
         }
+    }
+
+    pub(crate) fn stop_remote(&mut self) {
+        self.end_browser_streams();
+        self.remote = Remote {
+            phones: self.remote.phones.take(),
+            ..Default::default()
+        };
+        self.remote.follow_phones();
     }
 }
 

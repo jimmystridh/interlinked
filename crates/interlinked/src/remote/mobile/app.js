@@ -1,393 +1,551 @@
-import { Connection, applyUpdates, mergePage, http, pair } from "./sync.js";
-const $ = (id) => document.getElementById(id);
-const main = document.querySelector("main"),
-  dialog = document.querySelector("dialog"),
-  panel = $("panel"),
-  feed = $("feed"),
-  draft = $("draft");
+import {
+  $,
+  el,
+  icon,
+  button,
+  iconButton,
+  item,
+  sheet,
+  closeSheets,
+  ask,
+  toast,
+  guard,
+  ago,
+} from "./dom.js";
+import { onFile } from "./markdown.js";
+import {
+  Connection,
+  applyUpdates,
+  mergePage,
+  http,
+  pair,
+  pairingCode,
+} from "./sync.js";
+import { TerminalView } from "./terminal.js";
+import { render as transcript, request, isRequest } from "./transcript.js";
+import { Work } from "./work.js";
+
+const main = document.querySelector("main");
+const feed = $("feed");
+const draft = $("draft");
 const uuid = () => crypto.randomUUID();
-const node = (tag, text, cls = "") => {
-  const el = document.createElement(tag);
-  el.className = cls;
-  el.textContent = text ?? "";
-  return el;
-};
-let toastTimer;
-function report(e) {
-  (dialog.open ? dialog : document.body).append($("toast"));
-  $("toast").textContent = e.message || String(e);
-  $("toast").hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => ($("toast").hidden = true), 5500);
-}
-const action = (fn) => async (e) => {
-  try {
-    await fn(e);
-  } catch (error) {
-    report(error);
-  }
-};
-function button(label, fn, cls = "") {
-  const el = node("button", label, cls);
-  el.onclick = action(fn);
-  return el;
-}
-function show(title, ...children) {
-  $("heading").textContent = title;
-  panel.replaceChildren(...children);
-  if (!dialog.open) dialog.showModal();
-}
-let clean;
-function close() {
-  clean?.();
-  clean = null;
-  dialog.close();
-}
-$("close").onclick = close;
-dialog.oncancel = (e) => {
-  e.preventDefault();
-  close();
-};
+const wide = matchMedia("(min-width: 760px)");
 const catalog = { sessions: new Map(), projects: new Map() };
-let current,
-  unsubscribe,
-  scope = [],
-  providers = [],
-  activeFilter = "Recent",
-  archive = [],
-  selection,
-  revision = 0,
-  items = [],
-  cursor,
-  latest = [],
-  connected = false,
-  namespace = "",
-  visiting = false;
-const project = (t) => catalog.projects.get(t.projectId);
+
+let current = null;
+let unsubscribe;
+let access = {};
+let phone = "";
+let config = { providers: [], host: "" };
+let archive = [];
+let selection;
+let revision = 0;
+let items = [];
+let cursor;
+let sharedDraft = "";
+let connected = false;
+let namespace = "";
+let visiting = false;
+let attachments = [];
+
+const project = (session) => catalog.projects.get(session?.projectId);
 const selected = () => catalog.sessions.get(current);
 const key = (type, id = current) => namespace + ":" + type + ":" + id;
 const dispatch = (payload) =>
   link.call("orchestration.dispatchCommand", payload);
 const command = (type, extra = {}, threadId = current) =>
   dispatch({ type, threadId, commandId: uuid(), ...extra });
-const control = (text) =>
-  command("message.dispatch", { messageId: uuid(), text });
-function state(value) {
+const isUnread = (session) =>
+  !session.lastVisitedAt || session.lastVisitedAt < session.updatedAt;
+const isAsleep = (session) => Date.parse(session.snoozedUntil) > Date.now();
+
+/* Connection */
+
+let offlineTimer;
+function connection(value) {
   connected = value === "Live";
-  $("connection").textContent = value + " · " + location.hostname;
-  $("status").textContent = connected ? selected()?.status || "Live" : value;
-  $("send").disabled = !connected;
+  const host = config.host || location.hostname.split(".")[0];
+  $("connection").textContent = connected ? host : value + "…";
+  $("connection").classList.toggle("live", connected);
+  clearTimeout(offlineTimer);
+  if (connected) $("offline").hidden = true;
+  else
+    offlineTimer = setTimeout(() => {
+      $("offline").textContent = navigator.onLine
+        ? "Reconnecting. Tap to try now."
+        : "No connection";
+      $("offline").hidden = false;
+    }, 1500);
+  updateComposer();
   if (value === "Pair") {
-    main.hidden = true;
-    $("pair").hidden = false;
-    close();
+    clearTimeout(offlineTimer);
+    showPairing(!!localStorage.access);
   } else if (localStorage.access) {
     main.hidden = false;
     $("pair").hidden = true;
   }
 }
+
+function alertAbout(session, before) {
+  if (
+    !document.hidden ||
+    localStorage.notify !== "yes" ||
+    session.status === before?.status
+  )
+    return;
+  const reason = {
+    waiting: "Needs your input",
+    failed: "Turn failed",
+    idle: "Finished",
+  }[session.status];
+  if (!before || !reason) return;
+  navigator.serviceWorker.ready
+    .then((worker) =>
+      worker.showNotification(session.title, {
+        body: reason,
+        data: session.id,
+        tag: session.id,
+        icon: "/icon.png",
+      }),
+    )
+    .catch(() => {});
+}
+
 const link = new Connection(
-  state,
-  (grant) => {
-    scope = grant.scopes;
-    if (namespace !== grant.sessionId) {
-      namespace = grant.sessionId;
-      current = localStorage[key("last", "")] || null;
+  connection,
+  (session) => {
+    access = session.access;
+    phone = session.name;
+    if (namespace !== session.id) {
+      namespace = session.id;
       catalog.sessions.clear();
       catalog.projects.clear();
       archive = [];
       feed.replaceChildren();
+      current = null;
     }
     link.subscribe(
       "orchestration.subscribeShell",
       {},
       (events) => {
-        const fresh = events.some((e) => e.kind === "snapshot");
-        for (const e of events) {
-          const t = e.thread,
-            old = catalog.sessions.get(t?.id);
-          if (
-            t &&
-            old &&
-            t.status !== old.status &&
-            ["waiting", "failed", "idle"].includes(t.status) &&
-            document.hidden &&
-            localStorage.notify === "yes"
-          ) {
-            navigator.serviceWorker.ready
-              .then((w) =>
-                w.showNotification("Interlinked · " + t.status, {
-                  body: t.title,
-                  data: t.id,
-                  tag: t.id,
-                }),
-              )
-              .catch(report);
-          }
-        }
+        const fresh = events.some((event) => event.kind === "snapshot");
+        for (const { thread } of events)
+          if (thread) alertAbout(thread, catalog.sessions.get(thread.id));
         applyUpdates(catalog, events);
-        state("Live");
-        list();
-        if (fresh) {
-          const requested = new URLSearchParams(location.hash.slice(1)).get(
-            "session",
-          );
-          if (requested) history.replaceState(null, "", "/");
-          openSession(requested || current);
-          if (activeFilter === "Archived") loadArchive().catch(report);
-        } else if (current && !selected()) openSession(null);
+        if (fresh) start();
+        else if (current && !selected()) go({}, true);
         else updateHeader();
+        list();
       },
       (error) => {
-        report(error);
+        toast(error);
         link.retry();
       },
     );
-    link.subscribe("subscribeServerConfig", {}, (events) => {
-      providers = events[0].config.providers;
-      models($("models"), selection || selected()?.modelSelection);
+    link.subscribe("subscribeServerConfig", {}, ([event]) => {
+      config = event.config;
+      connection("Live");
+      updateModels();
     });
   },
-  report,
+  toast,
 );
+
+/** Restores the place on the first snapshot, and picks up the open Session after a reconnect. */
+function start() {
+  connection("Live");
+  const requested = new URLSearchParams(location.hash.slice(1)).get("session");
+  const place = history.state ?? {};
+  const id =
+    requested ||
+    current ||
+    place.session ||
+    (wide.matches && localStorage[key("last", "")]);
+  if (requested) history.replaceState(null, "", "/");
+  if (id && id === current) {
+    subscribe();
+    if (terminal.open) terminal.attach();
+  } else if (id && catalog.sessions.has(id))
+    go({ session: id }, !requested && !!place.session);
+  else apply({});
+  if ($("filter").value === "Archived") loadArchive().catch(toast);
+}
+
 function reconnect() {
-  if (!localStorage.access) return state("Pair");
-  if (clean || !panel.querySelector("textarea")) close();
+  if (!localStorage.access) return connection("Pair");
   link.connect();
 }
-$("host").textContent = location.hostname;
-$("code").value =
-  new URLSearchParams(location.hash.slice(1)).get("token") || "";
-if ($("code").value) history.replaceState(null, "", "/");
-$("join").onclick = action(async () => {
-  $("join").disabled = true;
-  try {
-    await pair($("code").value);
-    $("code").value = "";
-    reconnect();
-  } finally {
-    $("join").disabled = false;
-  }
-});
-$("connection").onclick = $("status").onclick = reconnect;
-window.addEventListener("online", reconnect);
-window.addEventListener("pageshow", (e) => {
-  if (e.persisted) reconnect();
-});
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) reconnect();
-});
-$("settings").onclick = () => {
-  show(
-    "This device",
-    node("p", location.host),
-    node("p", scope.join(" · ")),
-    button("Reconnect", reconnect),
-  );
-  if ("Notification" in window && navigator.serviceWorker)
-    panel.append(
-      button(
-        localStorage.notify === "yes" ? "Mute alerts" : "Enable live alerts",
-        async () => {
-          localStorage.notify =
-            localStorage.notify === "yes"
-              ? "no"
-              : (await Notification.requestPermission()) === "granted"
-                ? "yes"
-                : "no";
-          close();
-        },
-      ),
-    );
-  panel.append(
-    button(
-      "Remove local pairing and drafts",
-      () => {
-        if (
-          confirm("Clear local data? Revoke the grant separately on the host.")
-        ) {
-          link.disconnect();
-          localStorage.clear();
-          location.replace("/");
-        }
-      },
-      "danger",
-    ),
-  );
+
+/* Pairing */
+
+function deviceName() {
+  const agent = navigator.userAgent;
+  if (/iPad|Macintosh/.test(agent) && navigator.maxTouchPoints > 1)
+    return "iPad";
+  return agent.match(/iPhone|Android|Mac|Windows|Linux/)?.[0] ?? "Phone";
+}
+
+function showPairing(removed = false) {
+  if (removed) delete localStorage.access;
+  closeSheets();
+  terminal.hide();
+  main.hidden = true;
+  $("pair").hidden = false;
+  $("pair-note").textContent = removed
+    ? "This phone was removed or not used for 30 days. Pair it again from Settings → Phones on your computer."
+    : "Open Settings → Phones on your computer and choose Pair a phone.";
+  $("name").value ||= deviceName();
+  const apple = /iPhone|iPad/.test(deviceName());
+  const installed =
+    navigator.standalone || matchMedia("(display-mode: standalone)").matches;
+  const suggest = apple && !installed && !sessionStorage.stay;
+  $("install").hidden = !suggest;
+  $("join").hidden = suggest;
+}
+$("stay").onclick = () => {
+  sessionStorage.stay = "yes";
+  showPairing();
 };
+$("code").oninput = () => {
+  const code = pairingCode($("code").value);
+  if (code) $("code").value = code.replace(/(\d{4})(?=\d)/g, "$1 ");
+};
+$("join").onsubmit = guard(async (event) => {
+  event.preventDefault();
+  await pair($("code").value, $("name").value.trim() || deviceName());
+  $("code").value = "";
+  reconnect();
+});
+
+/* Navigation: the phone's own back gesture leaves the terminal, then the Session. */
+
+function go(place, replace = false) {
+  history[replace ? "replaceState" : "pushState"](place, "", "/");
+  apply(place);
+}
+function apply(place) {
+  const id = catalog.sessions.has(place.session) ? place.session : null;
+  if (id !== current) open(id);
+  if (id && place.terminal && access.terminal) {
+    if (!terminal.open)
+      terminal.show(id, project(selected())?.title ?? "").catch(toast);
+  } else if (terminal.open) terminal.hide();
+}
+const back = () => (history.state?.session ? history.back() : go({}, true));
+window.onpopstate = ({ state }) => {
+  closeSheets();
+  apply(state ?? {});
+};
+const terminal = new TerminalView(link, back);
+
+/* Sessions */
+
+const FILTERS = {
+  All: (session) => !isAsleep(session),
+  "Needs input": (session) => ["waiting", "failed"].includes(session.status),
+  Running: (session) => ["waiting", "running"].includes(session.status),
+  Unread: (session) => isUnread(session) && !isAsleep(session),
+  Starred: (session) => session.pinnedAt,
+  Snoozed: isAsleep,
+  Archived: () => true,
+};
+$("filter").append(...Object.keys(FILTERS).map((name) => new Option(name)));
+
 async function loadArchive() {
-  const snapshot = await link.call("orchestration.getArchivedShellSnapshot");
-  archive = snapshot.threads;
+  archive = (await link.call("orchestration.getArchivedShellSnapshot")).threads;
   list();
 }
-function list() {
-  const q = $("search").value.toLowerCase();
-  const all = [...catalog.sessions.values()];
-  const waiting = all.filter((t) => t.status === "waiting").length;
-  $("filters").replaceChildren(
-    ...["Recent", "Inbox", "Active", "Starred", "Snoozed", "Archived"].map(
-      (name) =>
-        button(
-          name + (name === "Inbox" && waiting ? " " + waiting : ""),
-          async () => {
-            activeFilter = name;
-            list();
-            if (name === "Archived") await loadArchive();
-          },
-          activeFilter === name ? "active" : "",
-        ),
+
+function age(session) {
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  const days = (start - Date.parse(session.updatedAt)) / 86400000;
+  return days <= 0
+    ? "Today"
+    : days <= 1
+      ? "Yesterday"
+      : days <= 6
+        ? "This week"
+        : days <= 30
+          ? "This month"
+          : "Older";
+}
+
+const known = new Map();
+/** Reuses a row until something it shows changes, because live updates arrive several times a second. */
+function row(session, archived) {
+  const shown = [
+    session,
+    project(session)?.title,
+    current === session.id,
+    archived,
+    ago(session.updatedAt),
+  ];
+  const signature = JSON.stringify(shown);
+  const old = known.get(session.id);
+  if (old?.signature === signature) return old.node;
+  const node = createRow(session, archived);
+  known.set(session.id, { signature, node });
+  return node;
+}
+
+function createRow(session, archived) {
+  const { id, status } = session;
+  const state = {
+    waiting: "Needs input",
+    running: "Working",
+    failed: "Failed",
+  }[status];
+  const face = el(
+    "button",
+    {
+      type: "button",
+      onclick: async () => {
+        if (!archived) return go({ session: id }, !!history.state?.session);
+        if (!(await ask("Restore this Session?", session.title, "Restore")))
+          return;
+        await command("thread.unarchive", {}, id);
+        await loadArchive();
+      },
+    },
+    icon(session.providerInstanceId),
+    el("span", { class: "name" }, session.title),
+    el(
+      "small",
+      { class: "when" },
+      session.pinnedAt && icon("starred"),
+      status === "running"
+        ? el("i", { class: "spinner" })
+        : ago(session.updatedAt),
+    ),
+    el(
+      "small",
+      { class: "about" },
+      state && el("b", { class: status }, state),
+      state && " · ",
+      project(session)?.title ?? "",
     ),
   );
-  const rows = (activeFilter === "Archived" ? archive : all)
-    .filter((t) => {
-      const sleep = Date.parse(t.snoozedUntil) > Date.now();
-      const match = {
-        Recent: !sleep,
-        Inbox: t.status === "waiting" || t.status === "failed",
-        Active: ["waiting", "running"].includes(t.status),
-        Starred: t.pinnedAt,
-        Snoozed: sleep,
-        Archived: true,
-      };
+  const node = el(
+    "div",
+    {
+      class: [
+        "session",
+        current === id && "chosen",
+        !archived && isUnread(session) && "unread",
+      ]
+        .filter(Boolean)
+        .join(" "),
+    },
+    face,
+  );
+  if (!archived) swipeable(node, face, session);
+  return node;
+}
+
+/** Swipe right to star, left to mark unread. The row follows the finger. */
+function swipeable(node, face, session) {
+  let from, distance;
+  const settle = () => {
+    from = null;
+    face.style.transition = "translate .18s";
+    face.style.translate = "";
+    setTimeout(() => node.querySelector(".swipe")?.remove(), 180);
+  };
+  face.addEventListener(
+    "touchstart",
+    ({ touches }) => {
+      from =
+        touches.length === 1 && touches[0].clientX > 24 ? touches[0] : null;
+      distance = 0;
+    },
+    { passive: true },
+  );
+  face.addEventListener(
+    "touchmove",
+    ({ touches }) => {
+      if (!from) return;
+      const x = touches[0].clientX - from.clientX;
+      if (
+        !distance &&
+        Math.abs(touches[0].clientY - from.clientY) > Math.abs(x)
+      )
+        return (from = null);
+      if (!distance && Math.abs(x) < 10) return;
+      if (!node.querySelector(".swipe"))
+        node.prepend(
+          el(
+            "div",
+            { class: "swipe" },
+            el("span", {}, session.pinnedAt ? "Unstar" : "Star"),
+            el("span", {}, "Unread"),
+          ),
+        );
+      distance = Math.max(-120, Math.min(120, x));
+      face.style.transition = "none";
+      face.style.translate = distance + "px";
+    },
+    { passive: true },
+  );
+  face.addEventListener("touchcancel", settle);
+  face.addEventListener("touchend", (event) => {
+    if (!distance) return;
+    event.preventDefault();
+    const done = distance;
+    settle();
+    if (Math.abs(done) < 80) return;
+    const type =
+      done < 0
+        ? "thread.mark-unread"
+        : session.pinnedAt
+          ? "thread.unpin"
+          : "thread.pin";
+    command(type, {}, session.id).catch(toast);
+  });
+}
+
+let touching = false;
+$("list").addEventListener("touchstart", () => (touching = true), {
+  passive: true,
+});
+for (const name of ["touchend", "touchcancel"])
+  $("list").addEventListener(name, () => {
+    touching = false;
+    if (stale) setTimeout(list, 200);
+  });
+let stale = false;
+let limit = 100;
+
+function list() {
+  // Replacing rows under a finger would cancel the tap or swipe.
+  stale = touching;
+  if (touching) return;
+  const filter = $("filter").value;
+  const grouping = localStorage.grouping === "Projects" ? "Projects" : "Recent";
+  $("filter-label").textContent = filter;
+  $("grouping").replaceChildren(
+    ...["Projects", "Recent"].map((name) =>
+      button(
+        name,
+        () => {
+          localStorage.grouping = name;
+          list();
+        },
+        { "aria-pressed": String(grouping === name) },
+      ),
+    ),
+  );
+  const archived = filter === "Archived";
+  const words = $("search").value.toLowerCase().split(/\s+/).filter(Boolean);
+  const rows = (archived ? archive : [...catalog.sessions.values()])
+    .filter((session) => {
+      const text = [
+        session.title,
+        project(session)?.title,
+        project(session)?.workspaceRoot,
+      ]
+        .join(" ")
+        .toLowerCase();
       return (
-        match[activeFilter] &&
-        [t.title, t.providerInstanceId, project(t)?.workspaceRoot]
-          .join(" ")
-          .toLowerCase()
-          .includes(q)
+        FILTERS[filter](session) && words.every((word) => text.includes(word))
       );
     })
     .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
-  $("list").replaceChildren(
-    ...rows.map((t) => {
-      const archived = activeFilter === "Archived";
-      const row = button(
-        "",
-        async () => {
-          if (!archived) return openSession(t.id);
-          if (confirm("Restore " + t.title + "?")) {
-            await command("thread.unarchive", {}, t.id);
-            await loadArchive();
-          }
-        },
-        "session " + (current === t.id ? "chosen " : "") + t.status,
-      );
-      row.append(
-        node(
-          "small",
-          (t.pinnedAt ? "★ " : "") +
-            (project(t)?.title || t.providerInstanceId) +
-            " · " +
-            t.status,
-        ),
-        node(
-          "strong",
-          (t.lastVisitedAt < t.updatedAt || !t.lastVisitedAt ? "• " : "") +
-            t.title,
-        ),
-        node(
-          "small",
-          archived
-            ? "Tap to restore"
-            : t.providerInstanceId +
-                " · " +
-                new Date(t.updatedAt).toLocaleString(),
-        ),
-      );
-      if (!archived) {
-        let start;
-        row.ontouchstart = (e) => (start = e.touches[0]);
-        row.ontouchend = action(async (e) => {
-          const end = e.changedTouches[0];
-          if (!start || Math.abs(start.clientY - end.clientY) > 28) return;
-          const distance = end.clientX - start.clientX;
-          if (Math.abs(distance) < 95) return;
-          e.preventDefault();
-          if (distance > 0)
-            await command(t.pinnedAt ? "thread.unpin" : "thread.pin", {}, t.id);
-          else await command("thread.mark-unread", {}, t.id);
-        });
-      }
-      return row;
-    }),
+  const groups = new Map();
+  for (const session of rows.slice(0, limit)) {
+    const name =
+      filter === "All" && session.status === "waiting"
+        ? "Needs input"
+        : grouping === "Projects"
+          ? (project(session)?.title ?? "Other")
+          : age(session);
+    groups.set(name, [...(groups.get(name) ?? []), session]);
+  }
+  const ordered = [...groups].sort(
+    ([a], [b]) => (b === "Needs input") - (a === "Needs input"),
   );
+  const position = $("list").scrollTop;
+  $("list").replaceChildren(
+    ...ordered.flatMap(([name, sessions]) => [
+      el("h2", {}, name + " ", el("span", {}, sessions.length)),
+      ...sessions.map((session) => row(session, archived)),
+    ]),
+  );
+  if (rows.length > limit)
+    $("list").append(
+      item("select", `Show more (${rows.length - limit})`, null, () => {
+        limit += 200;
+        list();
+      }),
+    );
+  $("list").scrollTop = position;
   if (!rows.length)
     $("list").append(
-      node("p", connected ? "No matching Sessions" : "Waiting for host…"),
+      el(
+        "p",
+        { class: "empty" },
+        !connected
+          ? "Connecting…"
+          : words.length
+            ? "No matching Sessions"
+            : "Nothing here",
+      ),
     );
 }
-$("search").oninput = list;
-function models(select, chosen) {
-  const options = providers.flatMap((p) =>
-    p.models.map(
-      (m) =>
-        new Option(
-          p.displayName + " · " + m.name,
-          JSON.stringify({ instanceId: p.instanceId, model: m.slug }),
-        ),
-    ),
-  );
-  select.replaceChildren(...options);
-  if (chosen) {
-    const value = JSON.stringify({
-      instanceId: chosen.instanceId,
-      model: chosen.model,
-    });
-    if (!options.some((o) => o.value === value))
-      select.add(new Option(chosen.model, value));
-    select.value = value;
-  }
-}
-$("models").onchange = () => (selection = JSON.parse($("models").value));
-function updateHeader() {
-  const t = selected();
-  $("title").textContent = t?.title || "Select a Session";
-  $("more").hidden = !t;
-  $("compose").hidden = !t;
-  if (!t) return;
-  $("plan").classList.toggle("active", t.interactionMode === "plan");
-  $("steer").hidden = $("stop").hidden = !t.activeRunId;
-  $("send").textContent = t.activeRunId ? "Queue ↑" : "Send ↑";
-  if (!selection) models($("models"), t.modelSelection);
-}
-function openSession(id) {
-  if (id && !connected) return report("Waiting for the host.");
+$("search").oninput = () => {
+  limit = 100;
+  list();
+};
+$("filter").onchange = guard(async () => {
+  list();
+  if ($("filter").value === "Archived") await loadArchive();
+});
+setInterval(() => !document.hidden && !main.hidden && list(), 60000);
+
+/* The open Session */
+
+function open(id) {
   unsubscribe?.();
+  unsubscribe = null;
   revision++;
-  const changed = current !== id;
-  current = catalog.sessions.has(id) ? id : null;
-  if (changed || !current) {
-    close();
-    selection = null;
-    $("files").value = "";
-    $("attachments").textContent = "";
-    items = [];
-    latest = [];
-    cursor = null;
-    feed.replaceChildren();
-    $("pending").replaceChildren();
-    $("queue").replaceChildren();
-    $("bottom").hidden = true;
-  }
-  localStorage[key("last", "")] = current || "";
-  main.classList.toggle("reading", !!current);
+  closeSheets();
+  current = id;
+  selection = null;
+  attachments = [];
+  showAttachments();
+  items = [];
+  cursor = null;
+  sharedDraft = "";
+  feed.replaceChildren();
+  $("queue").replaceChildren();
+  $("request").hidden = true;
+  $("request").dataset.id = "";
+  $("latest").hidden = true;
+  $("shared-draft").hidden = true;
+  if (namespace) localStorage[key("last", "")] = id ?? "";
+  main.classList.toggle("reading", !!id);
+  $("detail").classList.toggle("none", !id);
+  draft.value = (id && localStorage[key("draft")]) || "";
+  grow();
   list();
   updateHeader();
-  if (!current) return;
-  draft.value = localStorage[key("draft")] || "";
+  updateModels();
   recover();
+  if (id) subscribe();
+}
+
+function subscribe() {
+  unsubscribe?.();
   let first = true;
+  const id = current;
   unsubscribe = link.subscribe(
     "orchestration.subscribeThread",
-    { threadId: current },
-    (events) => {
-      const snapshot = events.find((e) => e.kind === "snapshot");
-      if (!snapshot) return;
-      const p = snapshot.projection;
+    { threadId: id },
+    ([snapshot]) => {
+      if (snapshot?.kind !== "snapshot" || id !== current) return;
+      const latest = snapshot.projection.turnItems;
       revision++;
-      latest = p.turnItems;
       if (
-        first ||
         !items.length ||
         !latest.length ||
         latest[0].ordinal > items.at(-1).ordinal + 1
@@ -395,321 +553,339 @@ function openSession(id) {
         cursor = snapshot.historyCursor;
         items = latest;
       } else items = mergePage(items, latest);
-      render(first && feed.children.length === 0);
-      queue(p);
-      if (first) {
-        first = false;
-        visit();
-      }
+      show(first && !feed.children.length);
+      showQueue(
+        snapshot.projection.runs.filter((run) => run.status === "queued"),
+      );
+      sharedDraft = snapshot.draft?.trim() ? snapshot.draft : "";
+      updateShared();
+      if (first) visit();
+      first = false;
     },
-    report,
+    toast,
   );
 }
+
+function updateHeader() {
+  const session = selected();
+  if (!session) return;
+  const state = {
+    waiting: "Needs input",
+    running: "Working…",
+    failed: "Failed",
+  }[session.status];
+  $("title").textContent = session.title;
+  $("subtitle").textContent = [project(session)?.title, state]
+    .filter(Boolean)
+    .join(" · ");
+  $("open-terminal").hidden = !access.terminal;
+  $("plan").hidden = !config.plan;
+  $("plan").setAttribute(
+    "aria-pressed",
+    String(session.interactionMode === "plan"),
+  );
+  updateComposer();
+  if (!selection) updateModels();
+}
+
 function visit() {
   if (!current || visiting || !connected || document.hidden) return;
   visiting = true;
   command("thread.visit", { opened: true })
-    .catch(report)
+    .catch(() => {})
     .finally(() => (visiting = false));
 }
-$("back").onclick = () => openSession(null);
-$("plan").onclick = action(() =>
-  command("thread.interaction-mode.set", {
-    interactionMode: selected().interactionMode === "plan" ? "default" : "plan",
-  }),
-);
-$("stop").onclick = action(() =>
-  command("run.interrupt", { runId: selected().activeRunId }),
-);
-$("bottom").onclick = () => {
-  feed.scrollTop = feed.scrollHeight;
-  visit();
-};
-function atEnd() {
-  return feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48;
-}
-function anchor() {
-  return [...feed.children].find(
-    (el) => el.dataset.id && el.offsetTop + el.offsetHeight > feed.scrollTop,
+
+const atEnd = () => feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
+const anchor = () =>
+  [...feed.children].find(
+    (node) =>
+      node.dataset.id &&
+      node.offsetTop + node.offsetHeight > feed.scrollTop + feed.offsetTop,
   );
+
+function show(first, prepend = false) {
+  const follow = atEnd() && !prepend;
+  const top = anchor();
+  const offset = top?.getBoundingClientRect().top;
+  const before = cursor ? [button("Earlier messages", earlier)] : [];
+  transcript(feed, items, actions, before);
+  if (!items.length)
+    feed.append(el("p", { class: "empty" }, "Send a message to start."));
+  const saved =
+    first &&
+    [...feed.children].find(
+      (node) => node.dataset.id === localStorage[key("anchor")],
+    );
+  if (saved) saved.scrollIntoView();
+  else if (first || follow) feed.scrollTop = feed.scrollHeight;
+  else if (top?.isConnected)
+    feed.scrollTop += top.getBoundingClientRect().top - offset;
+  $("latest").hidden = atEnd();
+  showRequest(items.find(isRequest));
 }
-feed.onscroll = () => {
-  $("bottom").hidden = atEnd();
-  if (current)
-    localStorage[key("anchor")] = atEnd() ? "" : anchor()?.dataset.id || "";
-};
+
+function showRequest(waiting) {
+  const box = $("request");
+  box.hidden = !waiting;
+  if (!waiting) return (box.dataset.id = "");
+  if (box.dataset.id === waiting.requestId) return;
+  const follow = atEnd();
+  box.dataset.id = waiting.requestId;
+  box.replaceChildren();
+  for (const part of request(waiting, (answer, id) =>
+    command("runtime-request.respond", answer, id),
+  ).flat())
+    if (part) box.append(part);
+  if (follow) feed.scrollTop = feed.scrollHeight;
+}
+
 async function earlier() {
   const version = revision;
+  const id = current;
   const page = await http(
-    "/api/orchestration/threads/" +
-      encodeURIComponent(current) +
-      "/history?cursor=" +
-      cursor,
+    `/api/threads/${encodeURIComponent(id)}/history?cursor=${cursor}`,
   );
-  if (version !== revision) return;
-  items = mergePage(
-    page.items.map((row) => row.item),
-    items,
-  );
+  if (id !== current || (version !== revision && page.nextCursor === cursor))
+    return;
+  items = mergePage(page.items, items);
   cursor = page.nextCursor;
-  render(false, true);
+  show(false, true);
 }
-function render(first, prepend = false) {
-  const follow = atEnd() && !prepend;
-  const top = anchor(),
-    offset = top?.offsetTop - feed.scrollTop;
-  const byId = new Map([...feed.children].map((el) => [el.dataset.id, el]));
-  const rows = cursor ? [button("Load earlier messages", earlier)] : [];
-  for (const i of items) {
-    const previous = byId.get(i.id);
-    const signature = JSON.stringify(
-      i.status === "pending"
-        ? [i.requestId, i.questions, i.options, i.prompt]
-        : i,
-    );
-    const row = previous?.signature === signature ? previous : turn(i);
-    row.dataset.id = i.id;
-    row.signature = signature;
-    rows.push(row);
-  }
-  if (!rows.length) rows.push(node("p", "Start a conversation below."));
-  for (let i = 0; i < rows.length; i++)
-    if (feed.children[i] !== rows[i])
-      feed.insertBefore(rows[i], feed.children[i] || null);
-  while (feed.children.length > rows.length) feed.lastChild.remove();
-  const target = rows.find(
-    (el) =>
-      el.dataset.id === (first ? localStorage[key("anchor")] : top?.dataset.id),
-  );
-  if (first && target) feed.scrollTop = target.offsetTop;
-  else if (first || follow) feed.scrollTop = feed.scrollHeight;
-  else if (target) feed.scrollTop = target.offsetTop - offset;
-  $("bottom").hidden = atEnd();
-}
-function turn(i) {
-  const el = node("article", "", i.type);
-  if (i.type.endsWith("_message")) {
-    el.append(
-      node(
-        "small",
-        i.type === "user_message"
-          ? "You"
-          : i.streaming
-            ? "Agent · writing"
-            : "Agent",
-      ),
-    );
-    for (const [index, part] of i.text.split("```").entries())
-      if (part) el.append(node(index % 2 ? "pre" : "div", part));
-    const reading = i.text.match(
-      /\[Continue reading\]\(http:\/\/[\d.]+:\d+\/read#([a-f0-9]{64})\)/,
-    );
-    if (reading) {
-      const link = node("a", "Open shared reading position");
-      link.href = "/read#" + reading[1];
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      el.append(link);
-    }
-    for (const a of i.attachments || [])
-      el.append(
-        button(a.name, async () => {
-          const { relativeUrl } = await link.call("assets.createUrl", {
-            resource: { _tag: "attachment", attachmentId: a.id },
-          });
-          const download = node("a", a.name);
-          download.href = relativeUrl;
-          download.download = a.name;
-          download.click();
-        }),
-      );
-  } else if (i.type === "system_notice" || i.type === "proposed_plan")
-    el.textContent = i.message || i.markdown;
-  else if (i.type === "approval_request" || i.type === "user_input_request") {
-    el.append(
-      node("strong", i.reason || i.title || "Question"),
-      node("p", i.prompt || i.questions?.[0]?.question),
-    );
-    const reply = (extra) =>
-      command(
-        "runtime-request.respond",
-        { requestId: i.requestId, ...extra },
-        i.threadId,
-      );
-    if (i.status === "pending") {
-      for (const o of i.options || [])
-        el.append(button(o.label, () => reply({ decision: o.decision })));
-      for (const q of i.questions || []) {
-        const inputs = q.options.map((o) => {
-          const input = node("input");
-          input.type = q.multiSelect ? "checkbox" : "radio";
-          input.name = i.id;
-          const label = node("label", o.label);
-          label.prepend(input);
-          el.append(label);
-          if (o.description !== o.label)
-            el.append(node("small", o.description));
-          return input;
-        });
-        const answer = node("textarea");
-        answer.placeholder = "Your answer";
-        if (q.allowCustomAnswer) el.append(answer);
-        el.append(
-          button(
-            "Submit",
-            () => {
-              const values = q.options
-                .filter((_, j) => inputs[j].checked)
-                .map((o) => o.label);
-              if (answer.value.trim()) {
-                if (!q.multiSelect) values.length = 0;
-                values.push(answer.value);
-              }
-              if (values.length) return reply({ answers: { [q.id]: values } });
-            },
-            "primary",
-          ),
-          button("Decline", () => reply({ decision: "decline" })),
-        );
-      }
-    } else
-      el.append(node("div", JSON.stringify(i.questionAnswer?.answers || {})));
-  } else {
-    const details = node("details");
-    details.append(
-      node(
-        "summary",
-        (i.toolName || i.type.replaceAll("_", " ")) +
-          " · " +
-          (i.fileName || i.description || i.pattern || i.status),
-      ),
-    );
-    const output = node("pre", formatTool(i));
-    details.append(output);
-    if (i.outputOmitted || i.resultOmitted)
-      details.append(
-        button("Load full output", async () => {
-          const { item } = await link.call("orchestration.getTurnItem", {
-            threadId: i.threadId,
-            itemId: i.id,
-          });
-          if (item) output.textContent = formatTool(item);
-        }),
-      );
-    el.append(details);
-  }
-  return el;
-}
-function formatTool(i) {
-  const fields = [
-    i.input,
-    i.output,
-    i.prompt,
-    i.result,
-    i.diffStr,
-    i.patch,
-    i.steps,
-  ].filter((v) => v != null);
-  return fields.length
-    ? fields
-        .map((v) => (typeof v === "string" ? v : JSON.stringify(v, null, 2)))
-        .join("\n")
-    : JSON.stringify(i, null, 2);
-}
-function queue(p) {
-  const rows = p.runs
-    .filter((r) => r.status === "queued")
-    .map((r) => {
-      const text =
-        p.messages.find((m) => m.id === r.userMessageId)?.text || "Attachment";
-      const row = node("div", "", "row");
-      row.append(
-        node("span", text),
-        button("Edit", () => {
-          const input = node("textarea");
-          input.value = text;
-          const t = current;
-          show(
-            "Queued message",
-            input,
-            button("Save", async () => {
-              await command(
-                "queued-run.edit",
-                { runId: r.id, text: input.value },
-                t,
-              );
-              close();
-            }),
-          );
-        }),
-        button("Cancel", () => command("queued-run.cancel", { runId: r.id })),
-      );
-      if (selected()?.activeRunId)
-        row.append(
-          button("Steer", () =>
-            command("queued-message.promote-to-steer", {
-              queuedRunId: r.id,
-              targetRunId: selected().activeRunId,
-            }),
-          ),
-        );
-      if (r.queueHeld)
-        row.append(button("Resume", () => command("queue.resume")));
-      return row;
+
+const actions = {
+  report: toast,
+  async load(entry) {
+    const reply = await link.call("orchestration.getTurnItem", {
+      threadId: entry.threadId,
+      itemId: entry.id,
     });
-  $("queue").replaceChildren(...rows);
-}
-draft.oninput = () => (localStorage[key("draft")] = draft.value);
-draft.onkeydown = (e) => {
-  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) $("send").click();
+    return reply.item;
+  },
+  async child(entry) {
+    await peek(entry.childThreadId, entry.prompt.split("\n")[0]);
+  },
+  async download(file) {
+    const { relativeUrl } = await link.call("assets.createUrl", {
+      attachmentId: file.id,
+    });
+    el("a", { href: relativeUrl, download: file.name }).click();
+  },
 };
-$("attach").onclick = () => $("files").click();
-const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-if (Recognition) {
-  let listening;
-  const voice = button("Dictate", () => {
-    if (listening) {
-      listening.stop();
-      return;
-    }
-    if (
-      !confirm(
-        "Start dictation? Your browser may send audio to its speech service. Review the text before sending.",
-      )
-    )
-      return;
-    const target = key("draft");
-    const recognition = new Recognition();
-    recognition.lang = navigator.language;
-    recognition.onresult = (e) => {
-      if (target !== key("draft")) return;
-      draft.value = [draft.value, e.results[0][0].transcript]
-        .filter(Boolean)
-        .join(" ");
-      draft.oninput();
-    };
-    recognition.onerror = (e) => report("Dictation stopped · " + e.error);
-    recognition.onend = () => {
-      listening = null;
-      voice.textContent = "Dictate";
-    };
-    recognition.start();
-    listening = recognition;
-    voice.textContent = "Finish";
+
+/** Reads a Child Session without leaving the open one. */
+async function peek(threadId, title) {
+  const { turnItems } = await link.call("orchestration.getThreadProjection", {
+    threadId,
   });
-  $("steer").before(voice);
+  const body = el("div", { class: "transcript" });
+  transcript(body, turnItems, actions);
+  sheet(
+    title,
+    { class: "tall" },
+    turnItems.length ? body : el("p", { class: "empty" }, "No messages"),
+  );
 }
-$("files").onchange = () => {
-  const files = [...$("files").files];
-  $("attachments").replaceChildren();
-  if (files.length)
-    $("attachments").append(
-      button(files.map((f) => f.name).join(", ") + " ×", () => {
-        $("files").value = "";
-        $("files").onchange();
-      }),
+
+onFile(async (path) => {
+  const root = project(selected())?.workspaceRoot?.replace(
+    /^ssh:\/\/[^/]+/,
+    "",
+  );
+  if (!access.source)
+    throw Error(
+      "Allow Files and Git for this phone on your computer to open files.",
     );
+  if (path.startsWith("/") && !path.startsWith(root + "/"))
+    throw Error("That file is outside this Project.");
+  await work().edit(
+    path.startsWith("/")
+      ? path.slice(root.length + 1)
+      : path.replace(/^\.\//, ""),
+  );
+});
+
+let scrolling;
+feed.onscroll = () => {
+  $("latest").hidden = atEnd();
+  clearTimeout(scrolling);
+  scrolling = setTimeout(() => {
+    if (current)
+      localStorage[key("anchor")] = atEnd() ? "" : (anchor()?.dataset.id ?? "");
+  }, 200);
 };
+$("latest").onclick = () => {
+  feed.scrollTo({ top: feed.scrollHeight, behavior: "smooth" });
+  visit();
+};
+$("back").onclick = back;
+$("open-terminal").onclick = () => go({ session: current, terminal: true });
+
+/* Composer */
+
+function chosen() {
+  return selection ?? selected()?.modelSelection;
+}
+
+function modelOptions(select, choice) {
+  const value = (provider, slug) => JSON.stringify([provider, slug]);
+  select.replaceChildren();
+  for (const provider of config.providers) {
+    const group = el("optgroup", { label: provider.displayName });
+    for (const model of [...provider.models].sort(
+      (a, b) => !!a.isLegacy - !!b.isLegacy,
+    ))
+      group.append(
+        new Option(model.name, value(provider.instanceId, model.slug)),
+      );
+    select.append(group);
+  }
+  if (!choice) return;
+  const now = value(choice.instanceId, choice.model);
+  if (![...select.options].some((option) => option.value === now))
+    select.append(new Option(choice.model, now));
+  select.value = now;
+}
+
+const descriptor = (choice) =>
+  config.providers
+    .find((provider) => provider.instanceId === choice?.instanceId)
+    ?.models.find((model) => model.slug === choice.model)
+    ?.capabilities?.optionDescriptors.find(
+      (option) => option.id === "reasoningEffort",
+    );
+
+function updateModels() {
+  const choice = chosen();
+  if (!choice) return;
+  modelOptions($("model"), choice);
+  const mark = $("model-pill").querySelector(".mark");
+  mark?.remove();
+  $("model-pill").prepend(icon(choice.instanceId, "mark"));
+  $("model-label").textContent = $("model").selectedOptions[0]?.text ?? "Model";
+  const effort = descriptor(choice);
+  $("effort-pill").hidden = !effort;
+  if (!effort) return;
+  const value =
+    choice.options?.find((option) => option.id === effort.id)?.value ??
+    "default";
+  $("effort").replaceChildren(
+    ...effort.options.map((option) => new Option(option.label, option.id)),
+  );
+  $("effort").value = value;
+  $("effort-label").textContent = value === "default" ? "Effort" : value;
+}
+$("model").onchange = () => {
+  const [instanceId, model] = JSON.parse($("model").value);
+  selection = { instanceId, model };
+  updateModels();
+};
+$("effort").onchange = () => {
+  const choice = chosen();
+  const others = (choice.options ?? []).filter(
+    (option) => option.id !== "reasoningEffort",
+  );
+  selection = {
+    ...choice,
+    options: [...others, { id: "reasoningEffort", value: $("effort").value }],
+  };
+  updateModels();
+};
+
+function grow() {
+  draft.style.height = "auto";
+  draft.style.height = draft.scrollHeight + "px";
+}
+
+function updateComposer() {
+  const session = selected();
+  const running = !!session?.activeRunId;
+  const written = !!draft.value.trim() || attachments.length > 0;
+  $("send").disabled = !connected || !written;
+  $("send").hidden = running && !written;
+  $("send").setAttribute(
+    "aria-label",
+    running ? "Queue after this turn" : "Send",
+  );
+  $("stop").hidden = !running || written;
+  $("steer").hidden = !running || !written;
+  const provider = config.providers.find(
+    (entry) => entry.instanceId === chosen()?.instanceId,
+  );
+  draft.placeholder = running
+    ? "Queue a follow-up…"
+    : `Message ${provider?.displayName ?? "your agent"}…`;
+}
+
+function updateShared() {
+  const show =
+    sharedDraft && sharedDraft !== draft.value && !draft.value.trim();
+  $("shared-draft").hidden = !show;
+  $("shared-draft").replaceChildren(
+    icon("edit"),
+    el("span", {}, "Draft on the computer: " + sharedDraft),
+  );
+}
+$("shared-draft").onclick = () => {
+  draft.value = sharedDraft;
+  draft.oninput();
+  draft.focus();
+};
+
+draft.oninput = () => {
+  if (current) localStorage[key("draft")] = draft.value;
+  grow();
+  updateComposer();
+  updateShared();
+};
+draft.onkeydown = (event) => {
+  const keyboard = matchMedia("(hover: hover) and (pointer: fine)").matches;
+  if (event.key !== "Enter" || event.isComposing) return;
+  if (event.metaKey || event.ctrlKey || (keyboard && !event.shiftKey)) {
+    event.preventDefault();
+    $("compose").requestSubmit();
+  }
+};
+
+$("attach").onclick = () => $("files").click();
+$("files").onchange = () => {
+  attachments = [...attachments, ...$("files").files];
+  $("files").value = "";
+  if (attachments.length > 16) {
+    attachments.length = 16;
+    toast("You can attach up to 16 files.");
+  }
+  showAttachments();
+};
+draft.onpaste = (event) => {
+  const files = [...(event.clipboardData?.files ?? [])];
+  if (!files.length) return;
+  event.preventDefault();
+  attachments = [...attachments, ...files].slice(0, 16);
+  showAttachments();
+};
+function showAttachments() {
+  $("attachments").replaceChildren(
+    ...attachments.map((file) =>
+      el(
+        "button",
+        {
+          type: "button",
+          class: "chip",
+          "aria-label": "Remove " + file.name,
+          onclick: () => {
+            attachments = attachments.filter((other) => other !== file);
+            showAttachments();
+          },
+        },
+        el("span", {}, file.name),
+        icon("close"),
+      ),
+    ),
+  );
+  updateComposer();
+}
+
 async function upload(file) {
   const meta = {
     name: file.name,
@@ -723,503 +899,697 @@ async function upload(file) {
     body: file,
     redirect: "error",
   });
-  if (!response.ok) throw Error("Upload failed for " + file.name);
+  if (!response.ok) throw Error("Could not upload " + file.name + ".");
   return { ...meta, id: ticket.attachmentId };
 }
+
+/* Sending. A receipt stays until the host confirms, so a lost connection never sends twice. */
+
 const sending = new Set();
 function recover() {
+  const receipt = current && localStorage[key("pending")];
+  if (!receipt) return $("pending").replaceChildren();
   const id = current;
-  const receipt = key("pending", id);
-  const saved = localStorage[receipt];
-  $("pending").replaceChildren();
-  if (!saved) return;
-  if (sending.has(id)) {
-    $("pending").textContent = "Sending…";
-    return;
-  }
-  $("pending").append(
-    node("span", "Delivery unconfirmed. Check history."),
-    button("Retry", () => deliver(JSON.parse(saved))),
-    button("Dismiss", () => {
-      delete localStorage[receipt];
-      recover();
-    }),
+  $("pending").replaceChildren(
+    sending.has(id)
+      ? el(
+          "div",
+          { class: "waiting-row" },
+          el("span", {}, "Sending…"),
+          el("i", { class: "spinner" }),
+        )
+      : el(
+          "div",
+          { class: "waiting-row" },
+          el("span", {}, "Not confirmed: " + JSON.parse(receipt).text),
+          button("Retry", () => deliver(JSON.parse(receipt))),
+          iconButton("close", "Dismiss", () => {
+            delete localStorage[key("pending", id)];
+            recover();
+          }),
+        ),
   );
 }
+
 async function deliver(payload) {
   const id = payload.threadId;
   if (sending.has(id)) return;
-  const receipt = key("pending", id),
-    savedDraft = key("draft", id);
+  const receipt = key("pending", id);
+  const saved = key("draft", id);
   localStorage[receipt] = JSON.stringify(payload);
   sending.add(id);
   if (id === current) recover();
   try {
     await dispatch(payload);
     delete localStorage[receipt];
-    if (localStorage[savedDraft] === payload.text)
-      delete localStorage[savedDraft];
+    if (localStorage[saved] === payload.text) delete localStorage[saved];
     if (current === id) {
       if (draft.value === payload.text) draft.value = "";
-      $("files").value = "";
-      $("files").onchange();
+      grow();
       selection = null;
       feed.scrollTop = feed.scrollHeight;
     }
-  } catch (e) {
-    if (e.rejected) delete localStorage[receipt];
-    throw e;
+  } catch (error) {
+    if (error.rejected) delete localStorage[receipt];
+    throw error;
   } finally {
     sending.delete(id);
-    if (current === id) recover();
+    if (current === id) {
+      recover();
+      updateComposer();
+    }
   }
 }
-let preparing = false;
-async function send(steer) {
-  if (preparing || localStorage[key("pending")]) return;
-  const t = selected(),
-    text = draft.value,
-    files = [...$("files").files],
-    modelSelection = selection;
-  if (!text.trim() && !files.length) return;
-  if (files.length > 16) throw Error("Choose up to 16 files.");
-  preparing = true;
-  try {
-    const attachments = [];
-    for (const file of files) attachments.push(await upload(file));
-    if (current !== t.id) throw Error("Session changed. Message not sent.");
-    await deliver({
+
+const send = (options = {}) => {
+  const session = selected();
+  const text = draft.value;
+  const files = attachments;
+  if (!session || sending.has(session.id) || (!text.trim() && !files.length))
+    return;
+  if (localStorage[key("pending")])
+    throw Error("Retry or dismiss the unconfirmed message first.");
+  const modelSelection = selection ?? undefined;
+  return (async () => {
+    const uploaded = [];
+    for (const file of files) uploaded.push(await upload(file));
+    if (current !== session.id)
+      throw Error("You left the Session, so the message wasn’t sent.");
+    const steer = options.steer && session.activeRunId;
+    const sent = deliver({
       type: "message.dispatch",
       commandId: uuid(),
       messageId: uuid(),
-      threadId: t.id,
+      threadId: session.id,
       text,
-      attachments,
+      attachments: uploaded,
       modelSelection,
+      freshContext: options.fresh || undefined,
       dispatchMode: steer
-        ? { type: "steer_active", targetRunId: t.activeRunId }
-        : { type: t.activeRunId ? "queue_after_active" : "start_immediately" },
+        ? { type: "steer_active", targetRunId: session.activeRunId }
+        : {
+            type: session.activeRunId
+              ? "queue_after_active"
+              : "start_immediately",
+          },
     });
-  } finally {
-    preparing = false;
+    attachments = [];
+    showAttachments();
+    await sent;
+  })();
+};
+const submit = guard(send);
+$("compose").onsubmit = (event) => {
+  event.preventDefault();
+  submit({});
+};
+$("steer").onclick = guard(() => send({ steer: true }));
+$("stop").onclick = guard(() =>
+  command("run.interrupt", { runId: selected().activeRunId }),
+);
+$("plan").onclick = guard(() =>
+  command("thread.interaction-mode.set", {
+    interactionMode: selected().interactionMode === "plan" ? "default" : "plan",
+  }),
+);
+
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+$("voice").hidden = !Recognition;
+let listening;
+$("voice").onclick = guard(async () => {
+  if (listening) return listening.stop();
+  if (!localStorage.voice) {
+    const agreed = await ask(
+      "Dictate a message?",
+      "Your browser may send audio to its speech service. The text lands in the composer for you to check.",
+      "Dictate",
+    );
+    if (!agreed) return;
+    localStorage.voice = "yes";
   }
+  const id = current;
+  listening = new Recognition();
+  listening.lang = navigator.language;
+  listening.onresult = ({ results }) => {
+    if (id !== current) return;
+    draft.value = [draft.value, results[0][0].transcript]
+      .filter(Boolean)
+      .join(" ");
+    draft.oninput();
+  };
+  listening.onerror = ({ error }) =>
+    error !== "aborted" && toast("Dictation stopped: " + error);
+  listening.onend = () => {
+    listening = null;
+    $("voice").setAttribute("aria-pressed", "false");
+  };
+  listening.start();
+  $("voice").setAttribute("aria-pressed", "true");
+});
+
+function showQueue(runs) {
+  $("queue").replaceChildren(
+    ...runs.map((run) =>
+      el(
+        "div",
+        { class: "waiting-row" },
+        el(
+          "span",
+          {},
+          (run.queueHeld ? "Paused: " : "Next: ") + (run.text || "Attachment"),
+        ),
+        run.queueHeld && button("Resume", () => command("queue.resume")),
+        iconButton("more", "Queued message actions", () => queued(run)),
+      ),
+    ),
+  );
 }
-$("send").onclick = action(() => send(false));
-$("steer").onclick = action(() => send(true));
-$("new").onclick = () => {
-  const folder = node("select"),
-    model = node("select"),
-    prompt = node("textarea"),
-    plan = node("input");
-  plan.type = "checkbox";
-  const label = node("label", "Plan first");
-  label.prepend(plan);
-  for (const p of catalog.projects.values())
-    folder.add(new Option(p.workspaceRoot, p.id));
-  if (selected()) folder.value = selected().projectId;
-  models(model, selected()?.modelSelection);
-  prompt.placeholder = "First message";
-  const start = button(
-    "Start Session",
+
+function queued(run) {
+  const session = current;
+  const text = el("textarea", {
+    rows: 4,
+    value: run.text ?? "",
+    "aria-label": "Queued message",
+  });
+  const act = (type, extra) => async () => {
+    await command(type, extra, session);
+    box.close();
+  };
+  const active = selected()?.activeRunId;
+  const box = sheet(
+    "Queued message",
+    {},
+    text,
+    el(
+      "div",
+      { class: "buttons" },
+      button("Remove", act("queued-run.cancel", { runId: run.id }), {
+        class: "danger",
+      }),
+      active &&
+        button(
+          "Steer now",
+          act("queued-message.promote-to-steer", {
+            queuedRunId: run.id,
+            targetRunId: active,
+          }),
+        ),
+      button(
+        "Save",
+        () => act("queued-run.edit", { runId: run.id, text: text.value })(),
+        { class: "primary" },
+      ),
+    ),
+  );
+}
+
+/* Sheets */
+
+const work = () => new Work(link, current, project(selected()));
+
+function newSession() {
+  const pending = key("launch", "");
+  const saved = JSON.parse(localStorage[pending] || "null");
+  const folder = el("select", {});
+  for (const entry of [...catalog.projects.values()].sort((a, b) =>
+    a.title.localeCompare(b.title),
+  ))
+    folder.append(new Option(entry.title, entry.id));
+  const recent = [...catalog.sessions.values()].sort(
+    (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
+  )[0];
+  folder.value =
+    saved?.projectId ??
+    selected()?.projectId ??
+    recent?.projectId ??
+    folder.value;
+  const model = el("select", {});
+  modelOptions(
+    model,
+    saved?.modelSelection ??
+      selected()?.modelSelection ??
+      recent?.modelSelection,
+  );
+  const prompt = el("textarea", {
+    rows: 5,
+    placeholder: "What should the agent do?",
+    "aria-label": "First message",
+    value: saved?.initialMessage.text ?? "",
+  });
+  const plan = el("input", {
+    type: "checkbox",
+    checked: saved?.interactionMode === "plan",
+  });
+  for (const field of [folder, model, prompt, plan]) field.disabled = !!saved;
+  const launch = button(
+    saved ? "Retry" : "Start",
     async () => {
-      if (!folder.value || !model.value || !prompt.value.trim())
-        throw Error("Select a Project, model and first message.");
-      const pending = key("launch", "");
-      const payload = JSON.parse(localStorage[pending] || "null") || {
+      if (!prompt.value.trim()) throw Error("Write the first message.");
+      const [instanceId, slug] = JSON.parse(model.value);
+      const payload = saved ?? {
         type: "thread.create",
         commandId: uuid(),
         threadId: uuid(),
         projectId: folder.value,
-        modelSelection: JSON.parse(model.value),
+        modelSelection: { instanceId, model: slug },
         interactionMode: plan.checked ? "plan" : "default",
         runtimeMode: "approval-required",
         initialMessage: { messageId: uuid(), text: prompt.value },
       };
       localStorage[pending] = JSON.stringify(payload);
-      start.disabled = true;
       try {
         await dispatch(payload);
         delete localStorage[pending];
-        close();
-        openSession(null);
-        localStorage[key("last", "")] = payload.threadId;
-        current = payload.threadId;
-        reconnect();
-      } catch (e) {
-        if (e.rejected) delete localStorage[pending];
-        else close();
-        throw e;
-      } finally {
-        start.disabled = false;
+      } catch (error) {
+        if (error.rejected) delete localStorage[pending];
+        box.close();
+        throw error;
       }
+      box.close();
+      await arrival(payload.threadId);
+      go({ session: payload.threadId }, !!history.state?.session);
     },
-    "primary",
+    { class: "primary" },
   );
-  const pending = key("launch", "");
-  if (localStorage[pending]) {
-    const p = JSON.parse(localStorage[pending]);
-    folder.value = p.projectId;
-    model.value = JSON.stringify(p.modelSelection);
-    prompt.value = p.initialMessage.text;
-    plan.checked = p.interactionMode === "plan";
-    folder.disabled = model.disabled = prompt.disabled = plan.disabled = true;
-    start.textContent = "Retry unconfirmed Session";
-  }
-  show(
+  const box = sheet(
     "New Session",
-    node("small", "Project"),
-    folder,
-    node("small", "Model"),
-    model,
-    prompt,
-    label,
-    start,
-  );
-  if (localStorage[pending])
-    panel.append(
-      button("Discard local request", () => {
-        delete localStorage[pending];
-        close();
-      }),
-    );
-};
-$("more").onclick = () => {
-  const t = selected();
-  function option(name, fn) {
-    panel.append(
-      button(name, async () => {
-        close();
-        await fn();
-      }),
-    );
-  }
-  show(t.title, node("small", t.worktreePath || project(t)?.workspaceRoot));
-  option(t.pinnedAt ? "Remove Star" : "Star", () =>
-    command(t.pinnedAt ? "thread.unpin" : "thread.pin"),
-  );
-  option("Mark unread", async () => {
-    await command("thread.mark-unread");
-    openSession(null);
-  });
-  option(t.snoozedUntil ? "Wake" : "Snooze for one hour", () =>
-    command(t.snoozedUntil ? "thread.unsnooze" : "thread.snooze", {
-      snoozedUntil: new Date(Date.now() + 3600000).toISOString(),
-    }),
-  );
-  option("Show shared draft", () => control("!draft"));
-  option("Share current draft", () => {
-    if (draft.value.trim() && confirm("Replace the shared draft?"))
-      return control("!draft " + draft.value);
-  });
-  for (const [name, text] of [
-    ["Fork Session", "!fork"],
-    ["More commands", "!help"],
-    ["Reading link", "!read"],
-  ])
-    option(name, () => control(text));
-  option("Related Sessions", async () => {
-    const { threads } = await link.call("orchestration.getThreadFamily", {
-      threadId: t.id,
-    });
-    if (current !== t.id) return;
-    const related = threads.filter((row) => row.id !== t.id);
-    show(
-      "Related Sessions",
-      node(
-        "small",
-        related.length ? "Choose a Session" : "No related Sessions",
+    {},
+    saved &&
+      el(
+        "p",
+        {},
+        "The host didn’t confirm this Session. Retrying won’t start it twice.",
       ),
-    );
-    for (const row of related)
-      panel.append(
-        button(row.title + " · " + row.status, async () => {
-          if (catalog.sessions.has(row.id)) {
-            close();
-            openSession(row.id);
-            return;
-          }
-          const p = await link.call("orchestration.getThreadProjection", {
-            threadId: row.id,
-          });
-          if (current === t.id)
-            show(
-              row.title,
-              ...p.turnItems
-                .filter((item) => item.status !== "pending")
-                .map(turn),
-            );
+    prompt,
+    el("label", {}, "Project", folder),
+    el("label", {}, "Model", model),
+    config.plan && el("label", { class: "pill" }, plan, "Plan first"),
+    el("p", {}, "It asks before running commands or changing files."),
+    el(
+      "div",
+      { class: "buttons" },
+      saved &&
+        button("Discard", () => {
+          delete localStorage[pending];
+          box.close();
         }),
-      );
+      launch,
+    ),
+  );
+  if (!saved) prompt.focus();
+}
+
+async function arrival(id) {
+  for (let i = 0; i < 50 && !catalog.sessions.has(id); i++)
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  if (!catalog.sessions.has(id))
+    throw Error("The Session started, but isn’t listed yet.");
+}
+
+const MODES = [
+  ["approval-required", "Ask first", "Asks before commands and edits"],
+  ["auto-accept-edits", "Edit files", "Edits freely, asks before commands"],
+  ["auto", "Automatic", "The agent decides what needs approval"],
+  ["full-access", "Full access", "Runs everything without asking"],
+];
+
+function sessionMenu() {
+  const session = selected();
+  const id = session.id;
+  const box = sheet(session.title);
+  const act = (symbol, title, run, detail, extra) => {
+    const node = item(
+      symbol,
+      title,
+      detail,
+      async () => {
+        box.close();
+        await run();
+      },
+      extra,
+    );
+    return node;
+  };
+  const mode = MODES.find(([value]) => value === session.runtimeMode);
+  const running = !!session.activeRunId;
+  const archiveIt = act("archive", "Archive", async () => {
+    if (
+      !(await ask(
+        "Archive this Session?",
+        "You can restore it from Archived.",
+        "Archive",
+      ))
+    )
+      return;
+    await command("thread.archive", {}, id);
+    toast("Archived");
   });
-  if (scope.includes("settings:write"))
-    option("Permissions · " + t.runtimeMode, () =>
-      show(
-        "Permissions",
-        ...[
-          "approval-required",
-          "auto-accept-edits",
-          "auto",
-          "full-access",
-        ].map((runtimeMode) =>
-          button(runtimeMode, async () => {
-            if (confirm("Change this Session to " + runtimeMode + "?")) {
-              await command("thread.runtime-mode.set", { runtimeMode });
-              close();
-            }
-          }),
+  box.show(
+    el("small", {}, project(session)?.workspaceRoot),
+    access.source || access.terminal
+      ? el(
+          "div",
+          { class: "menu" },
+          access.source && act("files", "Files", () => work().files()),
+          access.source &&
+            act("review", "Changes and Git", () => work().changes()),
+          access.terminal &&
+            act("terminal", "Terminal", () =>
+              go({ session: id, terminal: true }),
+            ),
+          access.terminal &&
+            act("globe", "Shared browser tabs", () => work().tabs()),
+        )
+      : null,
+    el(
+      "div",
+      { class: "menu" },
+      act(
+        session.pinnedAt ? "starred" : "star",
+        session.pinnedAt ? "Remove Star" : "Star",
+        () => command(session.pinnedAt ? "thread.unpin" : "thread.pin", {}, id),
+      ),
+      act("unread", "Mark unread", async () => {
+        await command("thread.mark-unread", {}, id);
+        back();
+      }),
+      isAsleep(session)
+        ? act("snooze", "Wake now", () => command("thread.unsnooze", {}, id))
+        : act("snooze", "Snooze", () => snooze(id)),
+      act("task", "Related Sessions", () => related(id)),
+      act("fork", "Fork", () => fork(id), "Continue from here in a copy"),
+    ),
+    el(
+      "div",
+      { class: "menu" },
+      act("shield", "Permissions", () => permissions(session), mode?.[1]),
+      !running &&
+        act(
+          "new",
+          "Send with fresh context",
+          () => send({ fresh: true }),
+          "Sends the draft without earlier messages",
+        ),
+      draft.value.trim() &&
+        act("share", "Move draft to the computer", async () => {
+          if (
+            sharedDraft &&
+            !(await ask(
+              "Replace the draft on the computer?",
+              sharedDraft,
+              "Replace",
+            ))
+          )
+            return;
+          await command("thread.draft.set", { text: draft.value }, id);
+          toast("Saved on the computer");
+        }),
+      access.source &&
+        !running &&
+        act(
+          "undo",
+          "Rewind files",
+          () => rewind(id),
+          "Restore files from an earlier prompt",
+        ),
+    ),
+    el("div", { class: "menu" }, archiveIt),
+  );
+}
+
+function snooze(id) {
+  const at = (days, hour) => {
+    const date = new Date();
+    date.setDate(date.getDate() + days);
+    date.setHours(hour, 0, 0, 0);
+    return date;
+  };
+  const monday = (8 - new Date().getDay()) % 7 || 7;
+  const options = [
+    ["In an hour", new Date(Date.now() + 3600000)],
+    ["In three hours", new Date(Date.now() + 10800000)],
+    ["Tomorrow", at(1, 9)],
+    ["Next week", at(monday, 9)],
+  ];
+  const box = sheet("Snooze");
+  const when = { weekday: "short", hour: "2-digit", minute: "2-digit" };
+  box.show(
+    el(
+      "div",
+      { class: "menu" },
+      options.map(([name, date]) =>
+        item("snooze", name, date.toLocaleString([], when), async () => {
+          await command(
+            "thread.snooze",
+            { snoozedUntil: date.toISOString() },
+            id,
+          );
+          box.close();
+          toast("Snoozed");
+        }),
+      ),
+    ),
+  );
+}
+
+async function fork(id) {
+  const target = uuid();
+  await command(
+    "thread.fork",
+    {
+      sourceThreadId: id,
+      targetThreadId: target,
+      sourcePoint: { type: "latest_stable" },
+    },
+    undefined,
+  );
+  await arrival(target);
+  go({ session: target }, true);
+  toast("This is the fork");
+}
+
+function permissions(session) {
+  const box = sheet("Permissions");
+  box.show(
+    !access.manage &&
+      el(
+        "p",
+        {},
+        "Allow “Change permissions” for this phone on your computer to loosen these.",
+      ),
+    el(
+      "div",
+      { class: "menu" },
+      MODES.map(([value, title, detail]) =>
+        item(
+          "shield",
+          title,
+          detail,
+          async () => {
+            if (value === session.runtimeMode) return box.close();
+            if (
+              value === "full-access" &&
+              !(await ask(
+                "Give full access?",
+                "This Session runs every command without asking.",
+                "Allow",
+                true,
+              ))
+            )
+              return;
+            await command(
+              "thread.runtime-mode.set",
+              { runtimeMode: value },
+              session.id,
+            );
+            box.close();
+          },
+          value === session.runtimeMode && icon("check"),
         ),
       ),
-    );
-  if (scope.includes("filesystem:read")) {
-    option("Browse files", () => files());
-    option("Git and changes", git);
-  }
-  if (scope.includes("terminal:operate")) {
-    option("Terminal", terminal);
-    option("Shared previews", previews);
-  }
-  option("Archive", () => {
-    if (confirm("Archive this Session?")) return command("thread.archive");
-  });
-};
-function source(method, extra = {}) {
-  const t = selected();
-  return link.call(method, {
-    projectId: t.projectId,
-    cwd: t.worktreePath || project(t)?.workspaceRoot,
-    ...extra,
-  });
-}
-async function files(directoryPath = "") {
-  const { entries, truncated } = await source("projects.listEntries", {
-    directoryPath,
-  });
-  show(directoryPath || "Files");
-  if (directoryPath)
-    panel.append(
-      button("↑ Parent", () =>
-        files(directoryPath.split("/").slice(0, -1).join("/")),
-      ),
-    );
-  for (const { path, kind } of entries)
-    panel.append(
-      button((kind === "directory" ? "▸ " : "") + path.split("/").at(-1), () =>
-        kind === "directory" ? files(path) : edit(path),
-      ),
-    );
-  if (truncated) panel.append(node("p", "Listing truncated"));
-}
-async function edit(relativePath) {
-  const { contents } = await source("projects.readFile", { relativePath });
-  const editor = node("textarea", "", "editor");
-  editor.value = contents;
-  editor.spellcheck = false;
-  const hash = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(contents),
-  );
-  const revision =
-    contents.length +
-    ":" +
-    Array.from(new Uint8Array(hash), (v) =>
-      v.toString(16).padStart(2, "0"),
-    ).join("");
-  show(
-    relativePath,
-    editor,
-    button(
-      "Save changes",
-      async () => {
-        if (confirm("Write changes to " + relativePath + "?")) {
-          await source("projects.writeFile", {
-            relativePath,
-            contents: editor.value,
-            ifRevisions: [revision],
-          });
-          close();
-          report("Saved");
-        }
-      },
-      "primary",
     ),
   );
 }
-async function git() {
-  const status = await source("vcs.refreshStatus");
-  const tree = status.workingTree;
-  show(
-    status.refName || "Detached HEAD",
-    node(
-      "small",
-      status.aheadCount +
-        " ahead · " +
-        status.behindCount +
-        " behind · +" +
-        tree.insertions +
-        " −" +
-        tree.deletions,
+
+function rewind(id) {
+  const prompts = items
+    .filter((entry) => entry.type === "user_message")
+    .slice(-20)
+    .reverse();
+  const box = sheet("Rewind files");
+  box.show(
+    el(
+      "p",
+      {},
+      "Restores the files as they were before a prompt. You see what changes before anything is written.",
     ),
-  );
-  panel.append(
-    button("Review diff", async () => {
-      const { sources } = await source("review.getDiffPreview", {
-        sourceKind: "working-tree",
-      });
-      show("Working tree", node("pre", sources[0]?.diff || "No changes"));
-    }),
-  );
-  const chosen = [];
-  for (const file of tree.files) {
-    const entry = node("div", "", "row"),
-      check = node("input");
-    check.type = "checkbox";
-    check.setAttribute("aria-label", "Include " + file.path);
-    chosen.push({ check, file });
-    entry.append(
-      check,
-      button(file.path + "  +" + file.insertions + " −" + file.deletions, () =>
-        edit(file.path),
+    el(
+      "div",
+      { class: "menu" },
+      prompts.map((entry, index) =>
+        item(
+          "undo",
+          entry.text,
+          ago(entry.startedAt) + (index ? "" : " · latest"),
+          async () => {
+            await command("thread.rewind", { back: index + 1 }, id);
+            box.close();
+          },
+        ),
       ),
-    );
-    panel.append(entry);
-  }
-  const message = node("textarea");
-  message.placeholder = "Commit message";
-  if (chosen.length)
-    panel.append(
-      message,
-      button("Commit selected", async () => {
-        const filePaths = chosen
-          .filter((x) => x.check.checked)
-          .map((x) => x.file.path);
-        if (!filePaths.length || !message.value.trim())
-          throw Error("Choose files and enter a commit message.");
-        if (
-          confirm(
-            "Commit current contents on " +
-              status.refName +
-              "?\n" +
-              filePaths.join("\n"),
+    ),
+    prompts.length ? null : el("p", { class: "empty" }, "No prompts yet"),
+  );
+}
+
+async function related(id) {
+  const { threads } = await link.call("orchestration.getThreadFamily", {
+    threadId: id,
+  });
+  const others = threads.filter((thread) => thread.id !== id);
+  const box = sheet("Related Sessions");
+  box.show(
+    others.length
+      ? el(
+          "div",
+          { class: "menu" },
+          others.map((thread) =>
+            item(
+              thread.providerInstanceId,
+              thread.title,
+              thread.status,
+              async () => {
+                if (!catalog.sessions.has(thread.id))
+                  return peek(thread.id, thread.title);
+                box.close();
+                go({ session: thread.id }, true);
+              },
+            ),
+          ),
+        )
+      : el("p", { class: "empty" }, "No related Sessions"),
+  );
+}
+
+function phoneSettings() {
+  const box = sheet("This phone");
+  const allowed = [
+    ["Terminal", access.terminal],
+    ["Files and Git", access.source],
+    ["Change permissions", access.manage],
+  ];
+  const alerts = localStorage.notify === "yes";
+  box.show(
+    el(
+      "p",
+      {},
+      `${phone}, paired with ${config.host || location.hostname}. Change what it may do in Settings → Phones on the computer.`,
+    ),
+    el(
+      "div",
+      { class: "menu" },
+      allowed.map(([name, on]) =>
+        el(
+          "div",
+          { class: "item" },
+          icon(on ? "check" : "close"),
+          el("span", { class: "item-text" }, name),
+          el("small", {}, on ? "Allowed" : "Off"),
+        ),
+      ),
+    ),
+    el(
+      "div",
+      { class: "menu" },
+      "Notification" in window && navigator.serviceWorker
+        ? item(
+            "notifications",
+            "Alerts",
+            "While Interlinked stays connected in the background",
+            async () => {
+              localStorage.notify =
+                alerts || (await Notification.requestPermission()) !== "granted"
+                  ? "no"
+                  : "yes";
+              box.close();
+              phoneSettings();
+            },
+            el("small", {}, alerts ? "On" : "Off"),
           )
-        ) {
-          await source("git.runStackedAction", {
-            actionId: uuid(),
-            action: "commit",
-            expectedBranch: status.refName,
-            commitMessage: message.value,
-            filePaths,
-          });
-          await git();
-        }
+        : null,
+      item("refresh", "Reconnect", location.host, () => {
+        box.close();
+        reconnect();
       }),
-    );
-  if (status.hasUpstream)
-    panel.append(
-      button("Push", async () => {
-        if (confirm("Push " + status.refName + " to its upstream?")) {
-          await source("git.runStackedAction", {
-            action: "push",
-            actionId: uuid(),
-            expectedBranch: status.refName,
-          });
-          await git();
-        }
-      }),
-    );
-}
-function terminal() {
-  const p = {
-    threadId: current,
-    terminalId: "mobile",
-    cwd: project(selected())?.workspaceRoot || ".",
-    cols: 80,
-    rows: 24,
-  };
-  const output = node("pre", "", "terminal"),
-    input = node("input");
-  input.placeholder = "Shell command";
-  input.autocapitalize = "off";
-  input.spellcheck = false;
-  const write = (data) => link.call("terminal.write", { ...p, data });
-  const run = button("Run", async () => {
-    const line = input.value;
-    await write(line + "\r");
-    if (input.value === line) input.value = "";
-  });
-  input.onkeydown = (e) => {
-    if (e.key === "Enter") run.click();
-  };
-  show(
-    "Terminal",
-    output,
-    input,
-    run,
-    button("Ctrl C", () => write("\x03")),
-    button("End shell", async () => {
-      await link.call("terminal.close", p);
-      close();
-    }),
-  );
-  clean = link.subscribe("terminal.attach", p, (events) => {
-    for (const e of events) {
-      const text =
-        e.type === "snapshot"
-          ? e.snapshot.history
-          : output.textContent + (e.data || "\n[Exited]");
-      output.textContent = text
-        .slice(-100000)
-        .replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "");
-    }
-    output.scrollTop = output.scrollHeight;
-  });
-}
-async function previews() {
-  const threadId = current;
-  const { sessions } = await link.call("preview.list", { threadId });
-  show(
-    "Shared previews",
-    node(
-      "small",
-      sessions.length
-        ? "Select a live view"
-        : "No tabs shared from this Session",
+      el(
+        "button",
+        {
+          type: "button",
+          class: "item danger",
+          onclick: async () => {
+            const detail =
+              "Removes the pairing and drafts from this phone. Forget the phone on the computer as well.";
+            if (!(await ask("Unpair this phone?", detail, "Unpair", true)))
+              return;
+            link.disconnect();
+            localStorage.clear();
+            location.replace("/");
+          },
+        },
+        icon("trash"),
+        el("span", { class: "item-text" }, "Unpair this phone"),
+      ),
     ),
+    el("small", {}, "Interlinked " + (config.version ?? "")),
   );
-  for (const tab of sessions)
-    panel.append(
-      button(tab.navStatus.url, async () => {
-        const { ticket } = await http("/api/auth/websocket-ticket/media", {
-          method: "POST",
-        });
-        const image = node("img");
-        image.alt = "Waiting for preview…";
-        show("Live view", image);
-        const socket = new WebSocket(
-          "/api/preview-stream/ws?" +
-            new URLSearchParams({
-              wsTicket: ticket,
-              threadId,
-              tabId: tab.tabId,
-            }),
-        );
-        let url;
-        socket.onmessage = (e) => {
-          if (typeof e.data === "string") return;
-          if (url) URL.revokeObjectURL(url);
-          url = URL.createObjectURL(new Blob([e.data], { type: "image/jpeg" }));
-          image.src = url;
-          socket.send('{"type":"ack"}');
-        };
-        socket.onclose = () => {
-          if (image.isConnected) report("Preview closed. Reopen to refresh.");
-        };
-        clean = () => {
-          socket.close();
-          if (url) URL.revokeObjectURL(url);
-        };
-      }),
-    );
 }
-if ("serviceWorker" in navigator)
-  navigator.serviceWorker.register("/worker.js").catch(report);
+
+$("new").onclick = guard(newSession);
+$("more").onclick = guard(sessionMenu);
+$("settings").onclick = phoneSettings;
+$("connection").onclick = $("offline").onclick = reconnect;
+
+/* The page */
+
+function viewport() {
+  const view = window.visualViewport;
+  if (!view || view.scale > 1.01) return;
+  const style = document.documentElement.style;
+  const follow = atEnd();
+  style.setProperty("--height", view.height + "px");
+  style.setProperty("--offset", view.offsetTop + "px");
+  document.documentElement.classList.toggle(
+    "typing",
+    innerHeight - view.height > 120,
+  );
+  if (follow && current) feed.scrollTop = feed.scrollHeight;
+}
+window.visualViewport?.addEventListener("resize", viewport);
+window.visualViewport?.addEventListener("scroll", viewport);
+viewport();
+
+window.addEventListener("online", reconnect);
+window.addEventListener("offline", () => connection("Offline"));
+window.addEventListener("pageshow", (event) => event.persisted && reconnect());
+document.addEventListener(
+  "visibilitychange",
+  () => !document.hidden && reconnect(),
+);
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/worker.js").catch(() => {});
+  navigator.serviceWorker.addEventListener("message", ({ data }) => {
+    if (catalog.sessions.has(data.session))
+      go({ session: data.session }, !!history.state?.session);
+  });
+}
+
+const offered = pairingCode(location.hash);
+if (location.hash.startsWith("#pair=")) history.replaceState(null, "", "/");
+if (offered && !localStorage.access) {
+  $("code").value = offered;
+  $("code").oninput();
+  $("manifest").href = "/app.webmanifest?pair=" + offered;
+}
+list();
 reconnect();

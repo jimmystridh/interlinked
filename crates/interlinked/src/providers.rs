@@ -175,7 +175,7 @@ impl App {
         self.restore_computers();
         if let Some(w) = waker {
             self.workers.set_waker(w);
-            self.start_remote(false);
+            self.start_remote();
         }
         self.show_providers();
         Ok(())

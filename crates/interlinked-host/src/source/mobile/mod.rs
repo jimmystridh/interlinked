@@ -1,9 +1,7 @@
-//! T3 phone operations. All paths are relative to the checkout selected by the desktop.
+//! Files and Git for a phone. All paths are relative to the checkout selected by the desktop.
 mod diff;
-mod github;
 
-use super::{git, pulls, review, trees, Repo};
-use agent_history_lib::AgentHistory;
+use super::{git, pulls, review, Repo};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -17,17 +15,7 @@ pub struct Call {
 pub fn writes(tag: &str) -> bool {
     matches!(
         tag,
-        "projects.writeFile"
-            | "vcs.createRef"
-            | "vcs.switchRef"
-            | "vcs.pull"
-            | "vcs.createWorktree"
-            | "vcs.removeWorktree"
-            | "git.runStackedAction"
-            | "git.preparePullRequestThread"
-            | "pullRequests.comment"
-            | "pullRequests.submitReview"
-            | "pullRequests.runAction"
+        "projects.writeFile" | "vcs.pull" | "git.runStackedAction"
     )
 }
 
@@ -40,74 +28,18 @@ fn nullable(s: &str) -> Option<&str> {
     (!s.is_empty()).then_some(s)
 }
 
-pub(super) fn execute(repo: &Repo, history: &AgentHistory, call: Call) -> Result<Value> {
+pub(super) fn execute(repo: &Repo, call: Call) -> Result<Value> {
     let p = &call.payload;
     let tag = call.tag.as_str();
     match tag {
-        "review.getDiffPreview" | "review.getDiffFileContents" | "review.getBranchCommits" => {
-            diff::run(repo, tag, p)
-        }
+        "review.getDiffPreview" => diff::run(repo, p),
         "projects.listEntries" | "projects.searchEntries" => entries(repo, tag, p),
         "projects.readFile" | "projects.writeFile" => file(repo, tag, p),
-        "vcs.refreshBranch" | "subscribeVcsBranch" => {
-            let branch = repo
-                .git(&["symbolic-ref", "-q", "--short", "HEAD"])
-                .unwrap_or_default();
-            Ok(json!({"isRepo":true,"refName":nullable(branch.trim())}))
-        }
-        "subscribeVcsStatus" | "vcs.refreshStatus" => status(repo, p, tag == "subscribeVcsStatus"),
-        "vcs.listRefs" => refs(repo, p),
-        "vcs.createWorktree" => {
-            ensure!(
-                p["path"].is_null(),
-                "Custom worktree locations are not allowed"
-            );
-            let branch = p["newRefName"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| {
-                    format!(
-                        "session/mobile-{}",
-                        &uuid::Uuid::new_v4().simple().to_string()[..10]
-                    )
-                });
-            let base = p["baseRefName"].as_str().unwrap_or(field(p, "refName")?);
-            create_tree(repo, history, branch, base)
-        }
-        "vcs.removeWorktree" => {
-            ensure!(p["force"] != true, "Force removal is unavailable");
-            let path = field(p, "path")?;
-            let trees::Response::List(trees) = trees::execute(repo, history, trees::Request::List)?
-            else {
-                unreachable!()
-            };
-            let tree = trees
-                .iter()
-                .find(|t| t.path == path)
-                .context("Not a managed worktree")?;
-            trees::execute(repo, history, trees::Request::Remove { id: tree.id })?;
-            Ok(Value::Null)
-        }
-        "vcs.pull" | "vcs.createRef" | "vcs.switchRef" => branch_action(repo, tag, p),
+        "vcs.refreshStatus" => status(repo),
+        "vcs.pull" => pull(repo),
         "git.runStackedAction" => stacked(repo, p),
-        "git.resolvePullRequest" | "git.preparePullRequestThread" => {
-            github::prepare(repo, history, p, tag)
-        }
-        tag if tag.starts_with("pullRequests.") => github::run(repo, tag, p),
         _ => bail!("Unsupported source control request"),
     }
-}
-
-fn create_tree(repo: &Repo, history: &AgentHistory, branch: String, base: &str) -> Result<Value> {
-    let request = trees::Request::Create {
-        branch,
-        base: base.into(),
-        cleanup: false,
-    };
-    let trees::Response::Created(t) = trees::execute(repo, history, request)? else {
-        unreachable!()
-    };
-    Ok(json!({"worktree":{"path":t.path,"refName":t.branch}}))
 }
 
 fn names(repo: &Repo) -> Result<String> {
@@ -171,21 +103,14 @@ fn file(repo: &Repo, tag: &str, p: &Value) -> Result<Value> {
         "--",
         path,
     ])?;
-    if !listed.split_terminator('\0').any(|s| s == path) {
-        ensure!(
-            tag == "projects.readFile" && p["allowMissing"] == true,
-            "Only existing non-ignored project files can be opened"
-        );
-        return Ok(
-            json!({"relativePath":path,"exists":false,"contents":"","byteLength":0,"truncated":false}),
-        );
-    }
+    ensure!(
+        listed.split_terminator('\0').any(|s| s == path),
+        "Only existing non-ignored project files can be opened"
+    );
     let doc = review::document(repo, path)?;
     let revision = format!("{}:{}", doc.text.encode_utf16().count(), doc.revision);
     if tag == "projects.readFile" {
-        return Ok(
-            json!({"relativePath":path,"contents":doc.text,"byteLength":doc.text.len(),"truncated":false,"exists":true,"_revision":revision}),
-        );
+        return Ok(json!({"relativePath":path,"contents":doc.text,"_revision":revision}));
     }
     let text = p["contents"].as_str().context("Missing contents")?;
     if text != doc.text {
@@ -200,50 +125,7 @@ fn file(repo: &Repo, tag: &str, p: &Value) -> Result<Value> {
     Ok(json!({"relativePath":path}))
 }
 
-fn default_ref(st: &git::Status, name: &str) -> bool {
-    if st.base.is_empty() {
-        name == "main" || (name == "master" && !st.branches.iter().any(|s| s == "main"))
-    } else {
-        st.base.split_once('/').is_some_and(|(_, b)| b == name)
-    }
-}
-fn refs(repo: &Repo, p: &Value) -> Result<Value> {
-    let st = git::status(repo)?;
-    let query = p["query"].as_str().unwrap_or_default().to_lowercase();
-    let mut refs = vec![];
-    let filter = p["refKind"].as_str();
-    if filter != Some("remote") {
-        for name in &st.branches {
-            if name.to_lowercase().contains(&query) {
-                refs.push(json!({"name":name,"isRemote":false,"current":name==&st.branch,"isDefault":default_ref(&st,name),"worktreePath":null}));
-            }
-        }
-    }
-    if filter != Some("local") {
-        for name in repo
-            .git(&[
-                "for-each-ref",
-                "--format=%(refname:strip=2)",
-                "refs/remotes",
-            ])?
-            .lines()
-        {
-            if !name.ends_with("/HEAD") && name.to_lowercase().contains(&query) {
-                refs.push(json!({"name":name,"isRemote":true,"remoteName":name.split('/').next(),"current":false,"isDefault":name==st.base,"worktreePath":null}));
-            }
-        }
-    }
-    let offset = p["cursor"].as_u64().unwrap_or_default() as usize;
-    let limit = p["limit"].as_u64().unwrap_or(100).clamp(1, 500) as usize;
-    let total = refs.len();
-    let page: Vec<_> = refs.into_iter().skip(offset).take(limit).collect();
-    let next = offset.saturating_add(page.len());
-    Ok(
-        json!({"isRepo":true,"isAtRepositoryRoot":true,"hasPrimaryRemote":!st.remotes.is_empty(),"refs":page,"nextCursor":(next<total).then_some(next),"totalCount":total}),
-    )
-}
-
-fn status(repo: &Repo, p: &Value, stream: bool) -> Result<Value> {
+fn status(repo: &Repo) -> Result<Value> {
     let st = git::status(repo)?;
     let mut counts = BTreeMap::new();
     if !st.head.is_empty() && !st.changes.is_empty() {
@@ -288,28 +170,14 @@ fn status(repo: &Repo, p: &Value, stream: bool) -> Result<Value> {
         });
         added += a;
         removed += d;
-        if p["omitWorkingTreeFiles"] != true {
-            files.push(json!({"path":change.path,"insertions":a,"deletions":d}));
-        }
+        files.push(json!({"path":change.path,"insertions":a,"deletions":d}));
     }
-    let mut local = json!({"isRepo":true,"hasPrimaryRemote":!st.remotes.is_empty(),"isDefaultRef":default_ref(&st,&st.branch),"refName":nullable(&st.branch),
-        "hasWorkingTreeChanges":!st.changes.is_empty(),"workingTree":{"files":files,"filesOmitted":p["omitWorkingTreeFiles"]==true,"fileCount":st.changes.len(),"insertions":added,"deletions":removed,"filesDigest":st.revision}});
-    if !st.remotes.is_empty() && pulls::repository(repo).is_ok() {
-        local["sourceControlProvider"] =
-            json!({"kind":"github","name":"GitHub","baseUrl":"https://github.com"});
-    }
-    if !st.head.is_empty() {
-        local["headSha"] = json!(st.head);
-    }
-    let remote = json!({"hasUpstream":!st.upstream.is_empty(),"aheadCount":st.ahead,"behindCount":st.behind,"pr":null});
-    if stream {
-        return Ok(json!({"_tag":"snapshot","local":local,"remote":remote}));
-    }
-    local
-        .as_object_mut()
-        .unwrap()
-        .extend(remote.as_object().unwrap().clone());
-    Ok(local)
+    let github = !st.remotes.is_empty() && pulls::repository(repo).is_ok();
+    Ok(
+        json!({"refName":nullable(&st.branch),"hasRemote":!st.remotes.is_empty(),"hasUpstream":!st.upstream.is_empty(),
+        "aheadCount":st.ahead,"behindCount":st.behind,"github":github,
+        "workingTree":{"files":files,"insertions":added,"deletions":removed}}),
+    )
 }
 
 fn apply(repo: &Repo, st: &git::Status, action: git::Action) -> Result<git::Status> {
@@ -322,56 +190,19 @@ fn apply(repo: &Repo, st: &git::Status, action: git::Action) -> Result<git::Stat
     )?
     .status)
 }
-fn branch_action(repo: &Repo, tag: &str, p: &Value) -> Result<Value> {
-    let st = git::status(repo)?;
-    if tag == "vcs.pull" {
-        let after = apply(repo, &st, git::Action::Pull { merge: false })?;
-        return Ok(
-            json!({"status":if st.head==after.head{"skipped_up_to_date"}else{"pulled"},"refName":after.branch,"upstreamRef":nullable(&after.upstream)}),
-        );
-    }
-    let name = field(p, "refName")?;
-    if tag == "vcs.createRef" && p["switchRef"] != true {
-        git::branch(repo, name)?;
-        repo.git(&["branch", "--", name])?;
-        return Ok(json!({"refName":name}));
-    }
-    let after = if tag == "vcs.createRef" {
-        apply(repo, &st, git::Action::Create(name.into()))?
-    } else if name == st.branch {
-        st
-    } else if st.branches.iter().any(|b| b == name) {
-        apply(repo, &st, git::Action::Switch(name.into()))?
-    } else {
-        ensure!(
-            st.changes.is_empty() && !st.merging,
-            "Commit or stash local work first"
-        );
-        let (remote, branch) = name.split_once('/').context("Unknown branch")?;
-        ensure!(st.remotes.iter().any(|r| r == remote), "Unknown remote");
-        git::branch(repo, branch)?;
-        repo.git(&[
-            "switch",
-            "--no-overwrite-ignore",
-            "--track",
-            "-c",
-            branch,
-            "--",
-            name,
-        ])?;
-        git::status(repo)?
-    };
+fn pull(repo: &Repo) -> Result<Value> {
+    let after = apply(
+        repo,
+        &git::status(repo)?,
+        git::Action::Pull { merge: false },
+    )?;
     Ok(json!({"refName":after.branch}))
 }
 
 fn stacked(repo: &Repo, p: &Value) -> Result<Value> {
-    let id = field(p, "actionId")?;
     let action = field(p, "action")?;
     ensure!(
-        matches!(
-            action,
-            "commit" | "push" | "commit_push" | "create_pr" | "commit_push_pr"
-        ),
+        matches!(action, "commit" | "push" | "create_pr"),
         "Unknown Git action"
     );
     let mut st = git::status(repo)?;
@@ -383,8 +214,7 @@ fn stacked(repo: &Repo, p: &Value) -> Result<Value> {
         p["expectedBranch"].as_str().is_none_or(|b| b == st.branch),
         "Branch changed. Refresh first."
     );
-    let mut result = json!({"action":action,"branch":{"status":"skipped_not_requested"},"commit":{"status":"skipped_not_requested"},
-        "push":{"status":"skipped_not_requested"},"pr":{"status":"skipped_not_requested"},"toast":{"title":"Git action complete","cta":{"kind":"none"}}});
+    let mut result = json!({});
     let selected = if let Some(paths) = p.get("filePaths") {
         let paths = paths
             .as_array()
@@ -403,51 +233,32 @@ fn stacked(repo: &Repo, p: &Value) -> Result<Value> {
     } else {
         None
     };
-    if p["featureBranch"] == true {
-        let branch = format!(
-            "session/mobile-{}",
-            &uuid::Uuid::new_v4().simple().to_string()[..10]
-        );
-        st = apply(repo, &st, git::Action::Create(branch))?;
-        result["branch"] = json!({"status":"created","name":st.branch});
-    }
-    if action.starts_with("commit") {
-        if st.changes.is_empty() {
-            result["commit"]["status"] = json!("skipped_no_changes");
+    if action == "commit" {
+        ensure!(!st.changes.is_empty(), "Nothing to commit");
+        let message = field(p, "commitMessage")?.trim();
+        ensure!(message.len() <= 10_000, "Commit message is too long");
+        if let Some(paths) = selected {
+            ensure!(!st.branch.is_empty(), "Choose a branch first");
+            let mut args = vec!["add", "-A", "--"];
+            args.extend(paths.iter().copied());
+            repo.git(&args)?;
+            let mut args = vec!["commit", "--only", "-m", message, "--"];
+            args.extend(paths);
+            repo.git(&args)?;
         } else {
-            let message = p["commitMessage"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Update project files");
-            ensure!(message.len() <= 10_000, "Commit message is too long");
-            if let Some(paths) = selected {
-                ensure!(!st.branch.is_empty(), "Choose a branch first");
-                let mut args = vec!["add", "-A", "--"];
-                args.extend(paths.iter().copied());
-                repo.git(&args)?;
-                let mut args = vec!["commit", "--only", "-m", message, "--"];
-                args.extend(paths);
-                repo.git(&args)?;
-                st = git::status(repo)?;
-            } else {
-                st = apply(repo, &st, git::Action::Stage(None))?;
-                st = apply(repo, &st, git::Action::Commit(message.into()))?;
-            }
-            result["commit"] =
-                json!({"status":"created","commitSha":st.head,"subject":message.lines().next()});
+            st = apply(repo, &st, git::Action::Stage(None))?;
+            apply(repo, &st, git::Action::Commit(message.into()))?;
         }
     }
-    if action.contains("push") {
+    if action == "push" {
         let remote = st
             .upstream
             .split_once('/')
             .map(|(r, _)| r)
             .unwrap_or("origin");
-        st = apply(repo, &st, git::Action::Push(remote.into()))?;
-        result["push"] = json!({"status":"pushed","branch":st.branch});
+        apply(repo, &st, git::Action::Push(remote.into()))?;
     }
-    if action.ends_with("pr") {
+    if action == "create_pr" {
         let pulls::Response::List {
             repo: name,
             default,
@@ -456,11 +267,11 @@ fn stacked(repo: &Repo, p: &Value) -> Result<Value> {
         else {
             unreachable!()
         };
-        let (url, step) = if let Some(pr) = pulls
+        let url = if let Some(pr) = pulls
             .iter()
             .find(|pr| pr.head_ref_name == st.branch && !pr.is_cross_repository)
         {
-            (pr.url.clone(), "opened_existing")
+            pr.url.clone()
         } else {
             let title = repo.git(&["log", "-1", "--format=%s"])?;
             let create = pulls::Request::Create {
@@ -474,14 +285,11 @@ fn stacked(repo: &Repo, p: &Value) -> Result<Value> {
             let pulls::Response::Done(url) = pulls::execute(repo, &name, create)? else {
                 unreachable!()
             };
-            (url, "created")
+            url
         };
-        result["pr"] = json!({"status":step,"url":url,"headBranch":st.branch});
-        result["toast"]["cta"] = json!({"kind":"open_pr","url":url,"label":"Open PR"});
+        result["url"] = json!(url);
     }
-    Ok(
-        json!({"kind":"action_finished","actionId":id,"cwd":p["cwd"],"action":action,"result":result}),
-    )
+    Ok(result)
 }
 
 #[cfg(test)]

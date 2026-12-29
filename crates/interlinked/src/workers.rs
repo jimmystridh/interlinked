@@ -87,7 +87,7 @@ pub enum Message {
     ),
     Remote(crate::remote::Event),
     External(crate::remote::external::Event),
-    DirectPair(String, Result<String, String>),
+    DirectPair(String, Result<(String, String), String>),
     Health {
         harness: agent_history_lib::Harness,
         result: Result<crate::providers::Health, String>,

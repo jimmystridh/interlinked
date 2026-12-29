@@ -12,7 +12,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
     body=body.child(card(k)
         .child(line().justify_between().child(title(k,"Local MCP access"))
             .child(action(k,if access.enabled(){"Turn off"}else{"Enable access"},|s|s.set_external(!s.external.enabled()))))
-        .child(note(k,"When enabled, local clients running as your user can read live session messages and folders in this profile, including computers shared with T3. You review each new prompt before it runs.")));
+        .child(note(k,"When enabled, local clients running as your user can read live session messages and folders in this profile, including computers shared with your phones. You review each new prompt before it runs.")));
     if !access.enabled() {
         return body;
     }

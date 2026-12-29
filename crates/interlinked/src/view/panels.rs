@@ -4,6 +4,7 @@ mod computers;
 pub(crate) mod disk_access;
 mod external;
 mod jira;
+mod phones;
 mod rewind;
 mod source;
 mod tools;
@@ -133,7 +134,7 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         Panel::Usage => ("Usage dashboard", usage::view(s, k)),
         Panel::Goal(edit) => ("Session goal", activity::goal(s, k, edit)),
         Panel::Mcp(m) => ("MCP servers", mcp(s, k, m)),
-        Panel::Remote => ("T3 Remote", remote(s, k)),
+        Panel::Remote => ("Phones", phones::view(s, k)),
         Panel::Providers => ("Accounts and usage", providers(s, k)),
         Panel::PermissionDefaults(confirm) => {
             ("Default permissions", permissions(s, k, None, *confirm))
@@ -203,107 +204,6 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                 .child(contents),
         )
         .build(k, layer);
-}
-
-fn remote(s: &App, k: &'static Kit) -> El {
-    let remote = &s.remote;
-    let mut body=col().w_full().gap(12.)
-        .child(title(k,"Connect through Tailscale"))
-        .child(note(k,"A paired phone can read sessions and command output, send files and prompts, approve actions and archive or restore sessions on this Mac and shared computers. Only pair a trusted phone on your tailnet."));
-    if s.demo.is_some() && remote.qr.is_none() {
-        return body.child(note(k, "Remote access is off in the demo."));
-    }
-    if let Some(error) = &remote.error {
-        body = body.child(note(k, error));
-    }
-    if let Some(url) = &remote.mobile_url {
-        body = body.child(title(k, url));
-    } else if let Some(addr) = remote.address {
-        body = body.child(title(k, format!("Interlinked  ·  {addr}")));
-    } else if remote.started() {
-        body = body.child(note(k, "Checking Tailscale…"));
-    }
-    if let Some(pixels) = &remote.qr {
-        body = if let Some(code) = &remote.mobile_code {
-            body.child(note(k,"Scan with your camera, then tap Pair this device. To install, add to your Home Screen first, open Interlinked there and enter this code within 5 minutes."))
-                .child(title(k,format!("Pairing code   {}  {}  {}",&code[..4],&code[4..8],&code[8..])))
-                .child(note(k,format!("If the page times out, allow this phone to reach TCP {} on this Mac in your Tailscale access controls.",remote.address.map_or(0,|a|a.port()))))
-        } else if remote.mobile_url.is_some() {
-            body.child(note(
-                k,
-                "Scan with your camera and tap Pair this device within 5 minutes.",
-            ))
-        } else {
-            body.child(note(k,"In T3 Code, choose Add environment → Scan QR code. This code expires in 5 minutes."))
-        };
-        body = body.child(
-            row()
-                .w_full()
-                .justify_center()
-                .child(rune::el().size(245., 245.).pixels(pixels)),
-        );
-    } else if remote.paired {
-        body = body.child(note(k,"Send !help in a phone conversation for all commands and examples, or !actions for the quick menu."));
-        body = body.child(note(
-            k,
-            if remote.connections > 0 {
-                "Phone connected · Authenticated".to_owned()
-            } else if let Some(at) = remote.last_connection {
-                format!(
-                    "Phone disconnected · Last connected {}",
-                    crate::catalog::relative_time(at, s.now_ms())
-                )
-            } else {
-                "Phone paired · Waiting for a connection over Tailscale.".to_owned()
-            },
-        ));
-    }
-    let mut buttons = line();
-    if !remote.started() {
-        if !remote.paired {
-            body=body.child(note(k,"Interlinked Mobile starts a private HTTPS site on this Mac using Tailscale Serve. Scan the QR code to open it on your phone."));
-            buttons = buttons
-                .child(submit(k, "Pair Interlinked Mobile", App::pair_mobile).key("remote-mobile"));
-        }
-        buttons = buttons.child(
-            action(
-                k,
-                if remote.paired {
-                    "Retry"
-                } else {
-                    "Pair T3 Code"
-                },
-                |s| s.start_remote(true),
-            )
-            .key("remote-pair"),
-        );
-    }
-    if remote.started() || remote.paired {
-        buttons = buttons.child(
-            action(
-                k,
-                if remote.paired {
-                    "Disconnect and forget phone"
-                } else {
-                    "Cancel pairing"
-                },
-                App::stop_remote,
-            )
-            .key("remote-stop"),
-        );
-    }
-    if remote.paired {
-        if remote.mobile_url.is_none() {
-            body=body.child(note(k,"To switch to Interlinked Mobile, disconnect and forget this phone first. Each Profile supports one pairing."));
-        }
-        body=body.child(note(k,"Send !read to save your place or !resume to continue the last session you viewed here.")).child(note(k,"Terminal access lets your phone run commands as you and preview localhost servers with !preview 3000 on this Mac and shared computers. Changing it ends phone shells."))
-            .child(action(k,if remote.terminal{"Disable phone terminal"} else {"Allow phone terminal"}, App::toggle_phone_terminal))
-            .child(note(k,"Agent settings let this phone enable full access and run MCP commands as your account. Changes persist after revocation."))
-            .child(action(k,if remote.manage{"Disable phone agent settings"}else{"Allow phone agent settings"},App::toggle_phone_manage))
-            .child(note(k,"With Files and Git, your phone can edit project files, run Git, publish GitHub changes and restore eligible worktree files with !rewind."))
-            .child(action(k,if remote.source{"Disable phone files and Git"}else{"Allow phone files and Git"},App::toggle_phone_source));
-    }
-    body.child(buttons)
 }
 
 fn new_session(s: &App, k: &'static Kit, path: &TextEdit, harness: Harness) -> El {

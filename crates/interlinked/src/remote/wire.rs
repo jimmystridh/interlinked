@@ -1,4 +1,4 @@
-//! T3 orchestration protocol 2, using the uncompressed snapshot shapes.
+//! Sessions, transcripts and models as the JSON a phone reads.
 use super::bridge::{Pending, Row};
 use crate::conversation::Preview;
 use crate::models::{Choice, Model};
@@ -6,7 +6,7 @@ use crate::runner::Prompt;
 use crate::workspace::Mode;
 use agent_history_lib::{Harness, Part, Role, ToolCall, ToolKind, ToolStatus, Transcript};
 use anyhow::{ensure, Result};
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -21,61 +21,17 @@ pub fn date(ms: i64) -> String {
         .to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-pub fn descriptor(id: Uuid) -> Value {
-    let label = if cfg!(target_os = "macos") {
-        "Interlinked".to_owned()
-    } else {
-        let name = std::env::var("COMPUTERNAME")
-            .or_else(|_| std::env::var("HOSTNAME"))
-            .unwrap_or_else(|_| std::env::consts::OS.into());
-        format!("Interlinked · {name}")
-    };
-    let os = if cfg!(windows) {
-        "windows"
-    } else if cfg!(target_os = "linux") {
-        "linux"
-    } else {
-        "darwin"
-    };
-    let arch = if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "x64"
-    };
-    json!({
-        "environmentId": id.to_string(),
-        "label": label,
-        "serverVersion": env!("CARGO_PKG_VERSION"),
-        "orchestrationProtocolVersion": 2,
-        "platform": { "os": os, "arch": arch },
-        "capabilities": {
-            "repositoryIdentity": false,
-            "threadStop": true,
-            "threadSnooze": true,
-            "inlineMessageContext": true,
-            "freshContext":true
-        }
-    })
+fn host_label() -> String {
+    if cfg!(target_os = "macos") {
+        return "Mac".into();
+    }
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| std::env::consts::OS.into())
 }
 
-pub fn auth() -> Value {
-    json!({"policy":"remote-reachable","bootstrapMethods":["one-time-token"],
-        "sessionMethods":["bearer-access-token"],"sessionCookieName":"unused",
-        "serverUpdateScope":"environment:maintain"})
-}
-
-pub fn config(env: Uuid, providers: [Value; crate::models::PROVIDERS.len()]) -> Value {
-    json!({"environment":descriptor(env),"auth":auth(),"cwd":"/","keybindingsConfigPath":"/",
-        "keybindings":[],"issues":[],"providers":providers,"availableEditors":[],
-        "observability":{"logsDirectoryPath":"/","localTracingEnabled":false,"otlpTracesEnabled":false,"otlpMetricsEnabled":false},
-        "settings":{"defaultRuntimeMode":"approval-required"},"shellResumeCompletionMarker":true,
-        "threadResumeCompletionMarker":true,"threadSnapshotPagination":true})
-}
-
-pub fn lifecycle(env: Uuid) -> Value {
-    json!([{"version":1,"sequence":1,"type":"welcome","payload":{"environment":descriptor(env),
-        "cwd":"/","projectName":"Interlinked","bootstrapStatus":"complete"}},
-        {"version":1,"sequence":2,"type":"ready","payload":{"environment":descriptor(env),"at":date(Utc::now().timestamp_millis())}}])
+pub fn config(providers: [Value; crate::models::PROVIDERS.len()]) -> Value {
+    json!({"host":host_label(),"version":env!("CARGO_PKG_VERSION"),"providers":providers})
 }
 
 pub fn instance(h: Harness) -> &'static str {
@@ -87,15 +43,16 @@ pub fn instance(h: Harness) -> &'static str {
     }
 }
 
-pub fn provider(h: Harness, models: Vec<Model>, checked: i64, discovery_error: bool) -> Value {
-    let list = models.iter().map(|m|json!({
-        "slug":if m.id.slug.is_empty(){DEFAULT}else{&m.id.slug},"name":m.title,
-        "isDefault":m.id.slug.is_empty(),"isCustom":false,"isLegacy":m.legacy,"capabilities":super::preferences::capabilities(m)
-    })).collect::<Vec<_>>();
-    json!({"instanceId":instance(h),"driver":instance(h),"displayName":h.label(),"enabled":true,
-        "installed":true,"version":null,"status":if discovery_error {"warning"} else {"ready"},"auth":{"status":"unknown"},
-        "checkedAt":date(checked),"models":list,"slashCommands":[],"skills":[],
-        "supportedRuntimeModes":["approval-required"],"showInteractionModeToggle":false})
+pub fn provider(h: Harness, models: Vec<Model>, discovery_error: bool) -> Value {
+    let list = models
+        .iter()
+        .map(|m| {
+            json!({"slug":if m.id.slug.is_empty() {DEFAULT} else {&m.id.slug},"name":m.title,
+                "isLegacy":m.legacy,"capabilities":super::preferences::capabilities(m)})
+        })
+        .collect::<Vec<_>>();
+    json!({"instanceId":instance(h),"displayName":h.label(),
+        "status":if discovery_error {"warning"} else {"ready"},"models":list})
 }
 
 fn selection(choice: &Choice) -> Value {
@@ -198,35 +155,18 @@ impl Row {
         let updated = date(self.entry.activity_ms.max(self.started.unwrap_or_default()));
         let path = self.entry.meta.path.as_deref().unwrap_or_default();
         let title = self.entry.title.trim();
-        json!({"id":self.id,"createdBy":"user","creationSource":"server","projectId":project_id(self.root.as_deref().unwrap_or(path)),
-            "group":self.group,"activeOrderKey":self.order,"pinOrderKey":self.order,"pinnedAt":self.pinned.then_some(&created),
+        json!({"id":self.id,"projectId":project_id(path),"group":self.group,"pinnedAt":self.pinned.then_some(&created),
             "title":if title.is_empty() {"Session"} else {title},"providerInstanceId":instance(self.choice.id.harness),
             "modelSelection":selection(&self.choice),"runtimeMode":mode(self.mode),"interactionMode":"default",
-            "branch":self.branch,"worktreePath":self.root.as_ref().map(|_|path),"activeProviderThreadId":null,"forkedFrom":self.parent.as_ref().zip(self.fork_run.as_ref()).map(|(parent,run)|json!({"type":"run","threadId":parent,"runId":run})),
-            "lineage":{"rootThreadId":self.parent.as_ref().unwrap_or(&self.id),"parentThreadId":self.parent,"relationshipToParent":self.parent.as_ref().map(|_|if self.fork_run.is_some(){"fork"}else{"subagent"})},
-            "createdAt":created,"updatedAt":updated,"archivedAt":self.entry.meta.archived.then_some(&updated),"deletedAt":null,"settledAt":null,
-            "settledOverride":null,"snoozedUntil":self.snooze.map(date),"lastVisitedAt":self.visited.map(date),"opens":self.opened.map(|at|json!({"openedAt":at,"score":1,"picks":[]}))})
+            "parentThreadId":self.parent,"createdAt":created,"updatedAt":updated,"archivedAt":self.entry.meta.archived.then_some(&updated),
+            "snoozedUntil":self.snooze.map(date),"lastVisitedAt":self.visited.map(date)})
     }
 
     fn shell(&self) -> Value {
         let mut thread = self.base();
-        let at = thread["updatedAt"].clone();
-        let pending = self
-            .pending
-            .as_ref()
-            .filter(|p| !p.prompt.private())
-            .map(|p| json!({"id":p.id,"kind":p.kind(),"createdAt":at}));
-        let count = usize::from(
-            self.entry.meta.id.starts_with("ssh-")
-                || !self.entry.meta.file.as_os_str().is_empty()
-                || self.started.is_some(),
-        );
-        thread.as_object_mut().unwrap().extend(json!({
-            "status":self.status(),"lastError":self.error,"pendingRuntimeRequest":pending,
-            "latestRunId":self.run,"latestRunStartedAt":self.started.map(date),"activeRunId":self.run,
-            "latestVisibleMessage":null,"latestUserMessageAt":at,"hasActionableProposedPlan":false,
-            "itemCount":count,"visibleItemCount":count
-        }).as_object().unwrap().clone());
+        thread["status"] = json!(self.status());
+        thread["lastError"] = json!(self.error);
+        thread["activeRunId"] = json!(self.run);
         thread
     }
 }
@@ -240,10 +180,7 @@ pub(super) fn family(info: &Row, t: &Transcript, related: &[Row]) -> Value {
     {
         let mut child = info.shell();
         child["id"] = json!(child_id(&info.id, &call.key));
-        child["forkedFrom"] = Value::Null;
-        child["createdBy"] = json!("agent");
-        child["creationSource"] = json!("provider");
-        child["lineage"] = json!({"rootThreadId":info.id,"parentThreadId":info.id,"relationshipToParent":"subagent"});
+        child["parentThreadId"] = json!(info.id);
         child["title"] = json!(if call.target.trim().is_empty() {
             "Subagent"
         } else {
@@ -255,42 +192,33 @@ pub(super) fn family(info: &Row, t: &Transcript, related: &[Row]) -> Value {
             ToolStatus::Stopped => "interrupted",
             ToolStatus::Failed => "failed",
         });
-        for key in [
-            "lastError",
-            "activeRunId",
-            "pendingRuntimeRequest",
-            "latestRunId",
-            "latestRunStartedAt",
-            "snoozedUntil",
-            "lastVisitedAt",
-        ] {
+        for key in ["lastError", "activeRunId", "snoozedUntil", "lastVisitedAt"] {
             child[key] = Value::Null;
         }
         threads.push(child);
     }
-    json!({"snapshotSequence":sequence(),"threads":threads})
+    json!({"threads":threads})
 }
 
-pub fn shell(run: Uuid, rows: Vec<Row>) -> Value {
+pub fn shell(rows: Vec<Row>) -> Value {
     let mut projects = BTreeMap::new();
     let mut threads = Vec::new();
     let mut archived = Vec::new();
     for row in rows {
         let thread = row.shell();
-        let path = row
-            .root
-            .as_deref()
-            .or(row.entry.meta.path.as_deref())
-            .unwrap_or_default();
+        let path = row.entry.meta.path.as_deref().unwrap_or_default();
         projects.entry(path.to_owned()).or_insert_with(|| {
             let title = match (&row.computer, crate::computers::split(path)) {
                 (Some(group), Some((_, cwd))) => {
                     format!("{} · {}", group.name, crate::computers::project_folder(cwd))
                 }
-                _ => Path::new(path).file_name().and_then(|v| v.to_str()).unwrap_or(path).to_owned(),
+                _ => Path::new(path)
+                    .file_name()
+                    .and_then(|v| v.to_str())
+                    .unwrap_or(path)
+                    .to_owned(),
             };
-            json!({"id":thread["projectId"],"title":title.trim(),"workspaceRoot":path.trim(),
-                "defaultModelSelection":null,"scripts":[],"createdAt":thread["createdAt"],"updatedAt":thread["updatedAt"]})
+            json!({"id":thread["projectId"],"title":title.trim(),"workspaceRoot":path.trim()})
         });
         if row.entry.meta.archived {
             archived.push(thread)
@@ -298,20 +226,14 @@ pub fn shell(run: Uuid, rows: Vec<Row>) -> Value {
             threads.push(thread)
         }
     }
-    json!({"eventLogId":run.to_string(),"schemaVersion":1,"snapshotSequence":sequence(),
-        "projects":projects.into_values().collect::<Vec<_>>(),"threads":threads,"archivedThreads":archived})
-}
-
-pub fn sequence() -> i64 {
-    use std::sync::atomic::{AtomicI64, Ordering};
-    static NEXT: AtomicI64 = AtomicI64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
+    json!({"projects":projects.into_values().collect::<Vec<_>>(),"threads":threads,"archivedThreads":archived})
 }
 
 enum Content<'a> {
     Text(String),
     Answer(&'a str, &'a str),
     Tool(&'a ToolCall, usize),
+    Notice(&'a str),
 }
 
 struct HistoryRow<'a> {
@@ -320,18 +242,15 @@ struct HistoryRow<'a> {
     content: Content<'a>,
     at: i64,
     live: bool,
-    review: Option<usize>,
 }
 
 fn history<'a>(
-    info: &Row,
+    info: &'a Row,
     transcript: &'a Transcript,
     preview: Option<&Preview>,
 ) -> Vec<HistoryRow<'a>> {
     let mut rows = vec![];
-    for (index, turn) in transcript.turns.iter().enumerate() {
-        let review =
-            (turn.role == Role::Assistant || super::review::has_edits(turn)).then_some(index + 1);
+    for turn in &transcript.turns {
         let at = turn.timestamp_ms.unwrap_or(info.entry.created_ms);
         let id = format!("{}-{}", info.id, turn.key);
         let mut segment = 0;
@@ -352,7 +271,6 @@ fn history<'a>(
                     content: Content::Answer(question, answer),
                     at,
                     live: false,
-                    review: None,
                 });
                 segment += 1;
                 continue;
@@ -365,7 +283,6 @@ fn history<'a>(
                         content: Content::Tool(call, file),
                         at,
                         live: false,
-                        review,
                     });
                 }
                 segment += 1;
@@ -390,7 +307,6 @@ fn history<'a>(
                     content: Content::Text(text),
                     at,
                     live: false,
-                    review,
                 });
             }
         }
@@ -404,7 +320,6 @@ fn history<'a>(
                 content: Content::Text(prompt.into()),
                 at: p.started_ms,
                 live: true,
-                review: None,
             });
         } else if let Some(row) = rows.iter_mut().rev().find(|r| {
             r.role == Role::User
@@ -420,7 +335,6 @@ fn history<'a>(
                 content: Content::Text(reply.into()),
                 at: p.started_ms + 1,
                 live: true,
-                review: None,
             });
         }
     }
@@ -431,7 +345,6 @@ fn history<'a>(
             content: Content::Text(format!("**Background review**\n\n{}", review.text)),
             at: info.entry.activity_ms,
             live: false,
-            review: None,
         });
     }
     if info.background > 0 && info.running {
@@ -441,7 +354,6 @@ fn history<'a>(
             content: Content::Text(format!("Background tasks running · {}", info.background)),
             at: info.entry.activity_ms,
             live: true,
-            review: None,
         });
     }
     if let Some(error) = &info.error {
@@ -451,27 +363,16 @@ fn history<'a>(
             content: Content::Text(format!("**Turn failed**\n\n{error}")),
             at: info.entry.activity_ms,
             live: false,
-            review: None,
         });
     }
     if let Some(notice) = &info.notice {
-        for (id, role, body) in [
-            (notice.message.clone(), Role::User, notice.prompt.clone()),
-            (
-                format!("control-{}", notice.message),
-                Role::Assistant,
-                notice.reply.clone(),
-            ),
-        ] {
-            rows.push(HistoryRow {
-                id,
-                role,
-                content: Content::Text(body),
-                at: notice.at,
-                live: false,
-                review: None,
-            });
-        }
+        rows.push(HistoryRow {
+            id: format!("rewind-{}", info.id),
+            role: Role::Assistant,
+            content: Content::Notice(&notice.message),
+            at: notice.at,
+            live: false,
+        });
     }
     rows
 }
@@ -514,7 +415,7 @@ fn tool_fields(info: &Row, call: &ToolCall, file: usize, single: bool, full: boo
                 .and_then(Value::as_str)
                 .unwrap_or(target);
             let mut agent = json!({"type":"subagent","subagentId":tool_id(&info.id,&call.key,0),
-                "origin":"provider_native","driver":instance,"providerInstanceId":instance,
+                "providerInstanceId":instance,
                 "childThreadId":call.child.as_ref().filter(|_|info.parent.is_none()).map(|_|child_id(&info.id,&call.key)),
                 "prompt":prompt,"result":call.output.as_ref().filter(|_|!deferred)});
             if deferred {
@@ -574,9 +475,6 @@ fn tool_item(
         status,
         tool_fields(info, call, file, single, full),
     );
-    if let Some(n) = row.review {
-        tool["runId"] = json!(super::review::run_id(info, n));
-    }
     if call.status != ToolStatus::Running {
         tool["completedAt"] = Value::Null;
         if let Some(end) = call.duration_ms.and_then(|ms| started.checked_add(ms)) {
@@ -619,9 +517,7 @@ fn isolated(rows: &[HistoryRow<'_>], i: usize) -> bool {
 }
 
 fn item(info: &Row, id: &str, ordinal: usize, at: &str, status: &str, mut fields: Value) -> Value {
-    let mut base = json!({"id":id,"threadId":info.id,"runId":null,"nodeId":null,"providerThreadId":null,
-        "providerTurnId":null,"nativeItemRef":null,"parentItemId":null,"ordinal":ordinal,"status":status,
-        "title":null,"startedAt":at,"completedAt":matches!(status,"completed" | "failed").then_some(at),"updatedAt":at});
+    let mut base = json!({"id":id,"threadId":info.id,"ordinal":ordinal,"status":status,"title":null,"startedAt":at,"completedAt":matches!(status,"completed" | "failed").then_some(at),"updatedAt":at});
     base.as_object_mut()
         .unwrap()
         .append(fields.as_object_mut().unwrap());
@@ -629,7 +525,6 @@ fn item(info: &Row, id: &str, ordinal: usize, at: &str, status: &str, mut fields
 }
 
 pub fn thread(
-    run: Uuid,
     info: Row,
     transcript: &Transcript,
     preview: Option<&Preview>,
@@ -639,41 +534,31 @@ pub fn thread(
     let end = cursor.unwrap_or(rows.len());
     ensure!(end <= rows.len(), "Invalid history cursor");
     let start = end.saturating_sub(PAGE);
-    let mut messages = vec![];
-    let mut items = vec![];
-    let mut requests = vec![];
-    let mut runs = vec![];
-    let mut subagents = vec![];
+    let mut items: Vec<Value> = vec![];
     let at = date(info.started.unwrap_or(info.entry.activity_ms));
-    let node = format!("node-{}", info.id);
     for (i, m) in rows.iter().enumerate().take(end).skip(start) {
         let time = date(m.at);
         let text = match &m.content {
             Content::Tool(call, file) => {
-                let tool = tool_item(&info, m, i, call, *file, isolated(&rows, i), false);
-                if call.kind == ToolKind::SubAgent {
-                    let mut agent = tool.clone();
-                    agent["parentNodeId"] = json!(node);
-                    agent["createdBy"] = json!("agent");
-                    agent["nativeTaskRef"] = Value::Null;
-                    agent["model"] = Value::Null;
-                    agent["title"] = json!(call.target);
-                    subagents.push(agent);
-                }
-                items.push(tool);
+                let single = isolated(&rows, i);
+                items.push(tool_item(&info, m, i, call, *file, single, false));
                 continue;
             }
             Content::Answer(question, answer) => {
                 let fields = json!({"type":"user_input_request","requestId":m.id,
                     "questions":[{"id":"answer","header":"Question","question":question.trim(),"options":[]}],
-                    "questionAnswer":{"requestId":m.id,"answers":{"answer":answer},"questionTextById":{"answer":question},"attachmentsByQuestionId":{}}});
+                    "answers":{"answer":answer}});
+                items.push(item(&info, &m.id, i, &time, "completed", fields));
+                continue;
+            }
+            Content::Notice(message) => {
+                let fields = json!({"type":"system_notice","message":message});
                 items.push(item(&info, &m.id, i, &time, "completed", fields));
                 continue;
             }
             Content::Text(text) => text,
         };
         let user = m.role == Role::User;
-        let role = if user { "user" } else { "assistant" };
         let streaming = m.live && info.running && !user;
         let upload = user
             .then(|| {
@@ -687,112 +572,52 @@ pub fn thread(
             Some((upload, prompt)) => (&upload.message, upload.attachments.as_slice(), prompt),
             None => (&m.id, &[][..], text.as_str()),
         };
-        if upload.is_some() && m.live && messages.iter().any(|message: &Value| message["id"] == *id)
-        {
+        if upload.is_some() && m.live && items.iter().any(|item| item["messageId"] == *id) {
             continue;
         }
-        let mut msg = json!({"id":id,"threadId":info.id,"runId":null,"nodeId":null,"role":role,
-            "text":text,"attachments":attachments,"streaming":streaming,"createdBy":if user {"user"} else {"agent"},
-            "creationSource":"provider","createdAt":time,"updatedAt":time});
-        if let Some(n) = m.review {
-            msg["runId"] = json!(super::review::run_id(&info, n));
-        } else if m.live {
-            msg["runId"] = json!(info.run);
-        }
-        let fields = if user {
-            json!({"type":"user_message","inputIntent":"turn_start","createdBy":"user","creationSource":"provider","attachments":attachments})
+        let kind = if user {
+            "user_message"
         } else {
-            json!({"type":"assistant_message","streaming":streaming})
+            "assistant_message"
         };
-        let mut turn = item(
+        let fields = json!({"type":kind,"messageId":id,"text":text,"attachments":attachments,"streaming":streaming});
+        let status = if streaming { "running" } else { "completed" };
+        items.push(item(
             &info,
             &format!("item-{}", m.id),
             i,
             &time,
-            if streaming { "running" } else { "completed" },
+            status,
             fields,
-        );
-        turn["runId"] = msg["runId"].clone();
-        turn["messageId"] = json!(id);
-        turn["text"] = json!(text);
-        items.push(turn);
-        messages.push(msg);
+        ));
     }
-    if cursor.is_none() {
-        if let Some(id) = &info.run {
-            runs.push(json!({"id":id,"threadId":info.id,"ordinal":1,"providerInstanceId":instance(info.choice.id.harness),
-                "modelSelection":selection(&info.choice),"providerThreadId":null,
-                "userMessageId":preview.map(|p|p.message_id.as_str()).unwrap_or("compact"),
-                "rootNodeId":null,"activeAttemptId":null,"freshContext":info.fresh,"status":info.status(),"requestedAt":at,"startedAt":at,
-                "completedAt":null,"checkpointId":null,"contextHandoffId":null}));
-        }
-        for (index, draft) in info.queue.iter().enumerate() {
-            let run = super::bridge::queued_id(draft, index);
-            let phone = draft.phone.as_ref();
-            let message = phone
-                .map(|p| p.id.clone())
-                .unwrap_or_else(|| format!("msg-{run}"));
-            let time = phone
-                .map(|p| date(p.queued_at))
-                .unwrap_or_else(|| at.clone());
-            let model = phone.map(|p| &p.choice).unwrap_or(&info.choice);
-            let attachments = phone.map(|p| p.attachments.as_slice()).unwrap_or_default();
-            runs.push(json!({"id":run,"threadId":info.id,"ordinal":runs.len()+1,"providerInstanceId":instance(model.id.harness),
-                "modelSelection":selection(model),"providerThreadId":null,"userMessageId":message,"rootNodeId":null,
-                "activeAttemptId":null,"freshContext":phone.is_some_and(|p|p.fresh_context),"status":"queued","queuePosition":index+1,"queueHeld":info.held,
-                "requestedAt":time,"startedAt":null,"completedAt":null,"checkpointId":null,"contextHandoffId":null}));
-            messages.push(json!({"id":message,"threadId":info.id,"runId":run,"nodeId":null,"role":"user","text":draft.text,
-                "attachments":attachments,"streaming":false,"createdBy":"user","creationSource":"mobile","createdAt":time,"updatedAt":time}));
-        }
-        if info.notice.is_none()
-            && info.pending.is_none()
-            && !info.running
-            && info.external.is_none()
-            && !info.entry.meta.archived
-            && !items.is_empty()
-        {
-            items.push(item(&info,&format!("actions-{}",info.id),end,&at,"completed",json!({"type":"system_notice","level":"info","message":"Send !help for all commands or !actions for the quick menu."})));
-        }
-        if let Some(p) = &info.pending {
-            let mut request = item(
-                &info,
-                &format!("request-{}", p.id),
-                end,
-                &at,
-                "pending",
-                p.item(),
-            );
-            request["runId"] = json!(info.run);
-            request["nodeId"] = json!(node);
-            if !p.prompt.private() {
-                request["title"] = json!(p.title);
-            }
-            items.push(request);
-            if !p.prompt.private() {
-                requests.push(json!({"id":p.id,"nodeId":node,"providerTurnId":null,"nativeRequestRef":null,
-                    "kind":p.kind(),"status":"pending","responseCapability":{"type":"live","providerSessionId":info.id},
-                    "createdAt":at,"resolvedAt":null}));
-            }
-        }
-    }
-    let visible = items.iter().enumerate().map(|(i,item)|json!({
-        "position":start+i,"visibility":"local","sourceThreadId":info.id,"sourceItemId":item["id"],"item":item
-    })).collect::<Vec<_>>();
     let next = (start > 0).then(|| start.to_string());
     if cursor.is_some() {
-        return Ok(
-            json!({"snapshotSequence":sequence(),"items":visible,"messages":messages,
-            "nextCursor":next,"hasMoreHistory":start>0}),
+        return Ok(json!({"items":items,"nextCursor":next}));
+    }
+    let mut runs = vec![];
+    if let Some(id) = &info.run {
+        runs.push(
+            json!({"id":id,"modelSelection":selection(&info.choice),"freshContext":info.fresh,
+            "status":info.status(),"startedAt":at}),
         );
     }
-    let thread = info.base();
-    let (scopes, checkpoints) = super::review::checkpoints(&info, transcript);
-    Ok(
-        json!({"snapshotSequence":sequence(),"eventLogId":run.to_string(),"historyCursor":next,
-        "hasMoreHistory":start>0,"latestLocalTurnOrdinal":items.last().map(|t|&t["ordinal"]),
-        "projection":{"thread":thread,"runs":runs,"attempts":[],"nodes":[],"subagents":subagents,"providerSessions":[],
-            "providerThreads":[],"providerTurns":[],"runtimeRequests":requests,"messages":messages,"plans":[],
-            "turnItems":items,"checkpointScopes":scopes,"checkpoints":checkpoints,"contextHandoffs":[],"contextTransfers":[],
-            "visibleTurnItems":visible,"updatedAt":thread["updatedAt"]}}),
-    )
+    for (index, draft) in info.queue.iter().enumerate() {
+        let phone = draft.phone.as_ref();
+        let model = phone.map(|p| &p.choice).unwrap_or(&info.choice);
+        let attachments = phone.map(|p| p.attachments.as_slice()).unwrap_or_default();
+        runs.push(json!({"id":super::bridge::queued_id(draft, index),"modelSelection":selection(model),
+            "freshContext":phone.is_some_and(|p| p.fresh_context),"status":"queued","queueHeld":info.held,
+            "text":draft.text,"attachments":attachments}));
+    }
+    if let Some(p) = &info.pending {
+        let id = format!("request-{}", p.id);
+        let mut request = item(&info, &id, end, &at, "pending", p.item());
+        if !p.prompt.private() {
+            request["title"] = json!(p.title);
+        }
+        items.push(request);
+    }
+    Ok(json!({"historyCursor":next,"draft":info.draft,
+        "projection":{"thread":info.base(),"runs":runs,"turnItems":items}}))
 }

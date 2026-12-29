@@ -1,5 +1,5 @@
 [Unit]
-Description=Interlinked direct T3 host
+Description=Interlinked host for phones
 After=network-online.target
 
 [Service]

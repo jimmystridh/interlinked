@@ -171,6 +171,7 @@ mod scenes_match_their_goldens {
     scene!(palette, "palette");
     scene!(settings, "settings");
     scene!(disk_access, "disk-access");
+    scene!(phones, "phones");
     scene!(remote_pairing, "remote-pairing");
     scene!(shortcuts, "shortcuts");
     scene!(archive, "archive");

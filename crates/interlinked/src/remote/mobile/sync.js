@@ -24,11 +24,16 @@ export function mergePage(items, latest) {
   ];
 }
 
-export async function http(path, options = {}) {
+export async function http(path, { json, ...options } = {}) {
+  const headers = { Authorization: "Bearer " + localStorage.access };
+  if (json) {
+    headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(json);
+  }
   const response = await fetch(path, {
     signal: AbortSignal.timeout(30000),
     ...options,
-    headers: { Authorization: "Bearer " + localStorage.access },
+    headers,
     cache: "no-store",
     redirect: "error",
   });
@@ -39,26 +44,26 @@ export async function http(path, options = {}) {
   return response.status === 204 ? null : response.json();
 }
 
-export async function pair(code) {
-  const token = code.trim().split("#token=").at(-1).replaceAll(" ", "");
-  if (!/^[a-f0-9]{64}$/.test(token) && !/^[0-9]{12}$/.test(token))
-    throw Error("Enter the 12-digit code or paste the pairing link.");
-  const body = new URLSearchParams({
-    grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
-    subject_token: token,
-    subject_token_type: "urn:t3:params:oauth:token-type:environment-bootstrap",
-    requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+/** The code in what was typed, pasted or scanned, or null. */
+export function pairingCode(input) {
+  const code = input.split("#pair=").at(-1).replace(/[\s-]/g, "");
+  return /^\d{12}$/.test(code) ? code : null;
+}
+
+export async function pair(input, name) {
+  const code = pairingCode(input);
+  if (!code) throw Error("Enter the 12-digit code from your computer.");
+  const { token } = await http("/api/pair", {
+    method: "POST",
+    json: { code, name },
+  }).catch((error) => {
+    if (error.status === 401)
+      throw Error(
+        "That code didn’t work. It may have expired. Start pairing again on your computer.",
+      );
+    throw error;
   });
-  const result = await http("/oauth/token", { method: "POST", body }).catch(
-    (error) => {
-      if (error.status === 401)
-        throw Error(
-          "Check the pairing code. If it expired or you tried five times, start pairing again on your computer.",
-        );
-      throw error;
-    },
-  );
-  localStorage.access = result.access_token;
+  localStorage.access = token;
 }
 
 export class Connection {
@@ -94,19 +99,17 @@ export class Connection {
     const generation = this.generation;
     this.state("Connecting");
     try {
-      const grant = await http("/api/auth/session");
+      const grant = await http("/api/session");
       if (generation !== this.generation) return;
-      if (!grant.authenticated) {
+      if (!grant.paired) {
         this.state("Pair");
         return;
       }
-      const { ticket } = await http("/api/auth/websocket-ticket", {
+      const { ticket } = await http("/api/ticket", {
         method: "POST",
       });
       if (generation !== this.generation) return;
-      const ws = (this.socket = new WebSocket(
-        "/ws?wsTicket=" + ticket + "&orchestrationProtocol=2",
-      ));
+      const ws = (this.socket = new WebSocket("/ws?ticket=" + ticket));
       this.timer = setTimeout(() => this.retry(), 15000);
       ws.onclose = () => {
         if (ws === this.socket) this.retry();
@@ -135,12 +138,9 @@ export class Connection {
           if (frame.exit?._tag === "Success") p.resolve?.(frame.exit.value);
           else
             (p.reject ?? this.report)(
-              Object.assign(
-                Error(
-                  frame.exit?.cause?.[0]?.error?.message || "Request rejected",
-                ),
-                { rejected: true },
-              ),
+              Object.assign(Error(frame.exit?.message || "Request rejected"), {
+                rejected: true,
+              }),
             );
         };
         this.ready(grant);
@@ -150,7 +150,8 @@ export class Connection {
     }
   }
   request(tag, payload, handler) {
-    if (this.socket?.readyState !== 1) throw Error("Wait for reconnection.");
+    if (this.socket?.readyState !== 1)
+      throw Error("Not connected. Try again in a moment.");
     const id = crypto.randomUUID();
     const frame = JSON.stringify({ _tag: "Request", id, tag, payload });
     if (new Blob([frame]).size > 512 * 1024) throw Error("Request too large.");

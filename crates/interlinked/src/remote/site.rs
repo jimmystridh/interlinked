@@ -1,15 +1,14 @@
-use anyhow::{ensure, Result};
+//! The phone web app and the private HTTPS address that Tailscale Serve gives it.
+use anyhow::{bail, ensure, Result};
 use axum::{
     extract::{ConnectInfo, Request, State},
     http::StatusCode,
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
     Router,
 };
 use std::net::SocketAddr;
 
-pub(super) const PORT: u16 = 3775;
 /// Ends Tailscale Serve when its stdin closes, so the route never outlives Interlinked.
 #[cfg(unix)]
 const TIED_TO_STDIN: &str = r#"exec 3<&0
@@ -85,18 +84,18 @@ async fn wait_for_free_port(port: u16) -> Result<()> {
         }
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
-    anyhow::bail!("Tailscale port {port} is already in use. Existing routes were left alone.")
+    bail!("Tailscale port {port} is already in use. Existing routes were left alone.")
 }
 
-pub(super) struct Proxy {
-    pub authority: String,
+struct Proxy {
+    authority: String,
     child: tokio::process::Child,
     /// Held here because `Child::wait` closes a stdin it still owns.
     _lifeline: Option<tokio::process::ChildStdin>,
 }
 
 impl Proxy {
-    pub async fn start() -> Result<Self> {
+    async fn start(local: SocketAddr) -> Result<Self> {
         use std::process::Stdio;
         let port = super::port();
         let authority = authority(&inspect(&["status", "--json"]).await?, port)?;
@@ -106,7 +105,7 @@ impl Proxy {
             .args([
                 "serve",
                 &format!("--https={port}"),
-                &format!("http://127.0.0.1:{PORT}"),
+                &format!("http://{local}"),
             ])
             .kill_on_drop(true)
             .stdin(Stdio::piped())
@@ -121,7 +120,7 @@ impl Proxy {
                 "Could not start Tailscale Serve. Check HTTPS permissions and update Tailscale."
             );
             let state = inspect(&["serve", "status", "--json"]).await?;
-            if has_proxy(&state, &authority) {
+            if has_proxy(&state, &authority, local) {
                 return Ok(Self {
                     authority,
                     child,
@@ -129,18 +128,18 @@ impl Proxy {
                 });
             }
         }
-        anyhow::bail!("Tailscale did not confirm the private HTTPS address. Check Tailscale Serve permissions.")
+        bail!("Tailscale did not confirm the private HTTPS address. Check Tailscale Serve permissions.")
     }
 }
 
-fn has_proxy(config: &serde_json::Value, authority: &str) -> bool {
-    config["Web"][authority]["Handlers"]["/"]["Proxy"] == format!("http://127.0.0.1:{PORT}")
+fn has_proxy(config: &serde_json::Value, authority: &str, local: SocketAddr) -> bool {
+    config["Web"][authority]["Handlers"]["/"]["Proxy"] == format!("http://{local}")
         || config["Foreground"]
             .as_object()
-            .is_some_and(|entries| entries.values().any(|v| has_proxy(v, authority)))
+            .is_some_and(|entries| entries.values().any(|v| has_proxy(v, authority, local)))
 }
 
-fn valid_name(name: &str) -> bool {
+pub(super) fn valid_name(name: &str) -> bool {
     name.ends_with(".ts.net")
         && name.len() <= 253
         && name.split('.').all(|label| {
@@ -154,30 +153,43 @@ fn valid_name(name: &str) -> bool {
         })
 }
 
-pub(super) fn domain() -> Result<Option<String>> {
-    let Some(value) = std::env::var_os("INTERLINKED_MOBILE_DOMAIN") else {
-        return Ok(None);
-    };
-    let name = value.to_string_lossy();
-    ensure!(
-        valid_name(&name),
-        "Set INTERLINKED_MOBILE_DOMAIN to the full lowercase Tailscale DNS name"
-    );
-    Ok(Some(name.into_owned()))
+/// Where phones reach the site, checked on every request against DNS rebinding.
+#[derive(Clone)]
+struct Origin {
+    scheme: &'static str,
+    authority: String,
+}
+
+impl Origin {
+    fn url(&self) -> String {
+        format!("{}://{}", self.scheme, self.authority)
+    }
+
+    fn policy(&self) -> String {
+        let socket = self.scheme.replace("http", "ws");
+        format!(
+            "default-src 'self'; connect-src 'self' {socket}://{}; img-src 'self' blob:; \
+             style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; \
+             object-src 'none'; form-action 'none'",
+            self.authority
+        )
+    }
 }
 
 async fn boundary(
-    State(domain): State<String>,
+    State(origin): State<Origin>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     request: Request,
     next: Next,
 ) -> Response {
     let headers = request.headers();
     if !peer.ip().is_loopback()
-        || headers.get("host").is_none_or(|v| v != domain.as_str())
+        || headers
+            .get("host")
+            .is_none_or(|v| v != origin.authority.as_str())
         || headers
             .get("origin")
-            .is_some_and(|v| v != format!("https://{domain}").as_str())
+            .is_some_and(|v| v != origin.url().as_str())
     {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -186,118 +198,73 @@ async fn boundary(
     headers.insert("cache-control", "no-store".parse().unwrap());
     headers.insert("referrer-policy", "no-referrer".parse().unwrap());
     headers.insert("x-content-type-options", "nosniff".parse().unwrap());
-    let policy=format!("default-src 'self'; connect-src 'self' wss://{domain}; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'");
     headers
         .entry("content-security-policy")
-        .or_insert(policy.parse().unwrap());
+        .or_insert(origin.policy().parse().unwrap());
     response
 }
 
-fn routes(api: Router, domain: String) -> Router {
-    assets(api).layer(middleware::from_fn_with_state(domain, boundary))
+fn routes(api: Router, origin: Origin) -> Router {
+    super::assets::routes(api).layer(middleware::from_fn_with_state(origin, boundary))
 }
 
-pub(super) fn assets(api: Router) -> Router {
-    let mut router = api;
-    for (path, mime, body) in [
-        (
-            "/",
-            "text/html; charset=utf-8",
-            include_str!("mobile/index.html"),
-        ),
-        ("/app.js", "text/javascript", include_str!("mobile/app.js")),
-        (
-            "/sync.js",
-            "text/javascript",
-            include_str!("mobile/sync.js"),
-        ),
-        ("/app.css", "text/css", include_str!("mobile/app.css")),
-        (
-            "/worker.js",
-            "text/javascript",
-            include_str!("mobile/worker.js"),
-        ),
-        (
-            "/icon.svg",
-            "image/svg+xml",
-            include_str!("mobile/icon.svg"),
-        ),
-        (
-            "/app.webmanifest",
-            "application/manifest+json",
-            include_str!("mobile/app.webmanifest"),
-        ),
-    ] {
-        router = router.route(
-            path,
-            get(move || async move {
-                let headers = [("content-type", mime)];
-                #[cfg(debug_assertions)]
-                if std::env::var("INTERLINKED_MOBILE_DEV").as_deref() == Ok("1") {
-                    let name = if path == "/" {
-                        "index.html"
-                    } else {
-                        &path[1..]
-                    };
-                    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .join("src/remote/mobile")
-                        .join(name);
-                    return match tokio::task::spawn_blocking(move || std::fs::read(file)).await {
-                        Ok(Ok(bytes)) => (headers, bytes).into_response(),
-                        _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                    };
-                }
-                (headers, body).into_response()
-            }),
-        );
-    }
-    router
+/// The code is a fragment, so it never reaches a server log.
+pub(super) fn pairing_link(url: &str, code: &str) -> String {
+    format!("{url}/#pair={code}")
 }
 
 pub(super) struct Site {
-    pub domain: String,
+    pub origin: String,
+    served: Origin,
     listener: tokio::net::TcpListener,
     proxy: Option<Proxy>,
 }
 
-pub(super) async fn prepare(managed: bool) -> Result<Option<Site>> {
-    if cfg!(test) {
-        return Ok(None);
-    }
-    let manual = if managed { None } else { domain()? };
-    if !managed && manual.is_none() {
-        return Ok(None);
-    }
-    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, PORT)).await?;
-    let (domain, proxy) = if let Some(name) = manual {
-        (name, None)
+/// Tests pass their own listener. Everything else goes through Tailscale Serve.
+pub(super) async fn prepare(local: Option<tokio::net::TcpListener>) -> Result<Site> {
+    let (listener, served, proxy) = if let Some(listener) = local {
+        let served = Origin {
+            scheme: "http",
+            authority: listener.local_addr()?.to_string(),
+        };
+        (listener, served, None)
     } else {
-        let proxy = Proxy::start().await?;
-        (proxy.authority.clone(), Some(proxy))
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+        let proxy = Proxy::start(listener.local_addr()?).await?;
+        let served = Origin {
+            scheme: "https",
+            authority: proxy.authority.clone(),
+        };
+        (listener, served, Some(proxy))
     };
-    Ok(Some(Site {
-        domain,
+    Ok(Site {
+        origin: served.url(),
+        served,
         listener,
         proxy,
-    }))
+    })
 }
 
-pub(super) async fn serve(api: Router, site: Option<Site>) -> Result<()> {
-    let Some(Site {
-        domain,
+pub(super) async fn serve(api: Router, site: Site) -> Result<()> {
+    let Site {
+        served,
         listener,
         mut proxy,
-    }) = site
-    else {
-        return std::future::pending().await;
-    };
+        ..
+    } = site;
     let server = axum::serve(
         listener,
-        routes(api, domain).into_make_service_with_connect_info::<SocketAddr>(),
+        routes(api, served).into_make_service_with_connect_info::<SocketAddr>(),
     );
+    let stopped = async {
+        match &mut proxy {
+            Some(proxy) => drop(proxy.child.wait().await),
+            None => std::future::pending().await,
+        }
+    };
     tokio::select! {
-        result=server=>Ok(result?),
-        _=async {if let Some(proxy)=&mut proxy{let _=proxy.child.wait().await;}else{std::future::pending::<()>().await}}=>anyhow::bail!("Tailscale Serve stopped. Reconnect to restore mobile access."),
+        result = server => Ok(result?),
+        _ = stopped => bail!("Tailscale Serve stopped. Interlinked will reconnect automatically."),
     }
 }
 
@@ -315,8 +282,9 @@ mod tests {
         assert_eq!(host, "desk.private.ts.net:3774");
         let config = json!({"Foreground":{"test":{"TCP":{"3774":{"HTTPS":true}},"Web":{(host.clone()):{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3775"}}}}}}});
         assert!(port_busy(&config, 3774));
-        assert!(has_proxy(&config, &host));
-        assert!(!has_proxy(&config, "another.ts.net:3774"));
+        let local = "127.0.0.1:3775".parse().unwrap();
+        assert!(has_proxy(&config, &host, local));
+        assert!(!has_proxy(&config, "another.ts.net:3774", local));
         assert!(port_busy(
             &json!({"AllowFunnel":{"desk.private.ts.net:3774":true}}),
             3774
@@ -357,7 +325,11 @@ mod tests {
         assert!(valid_name(name));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let app = routes(Router::new(), name.into());
+        let origin = Origin {
+            scheme: "https",
+            authority: name.into(),
+        };
+        let app = routes(Router::new(), origin);
         let task = tokio::spawn(async move {
             axum::serve(
                 listener,
@@ -382,6 +354,8 @@ mod tests {
                 .unwrap();
             assert_eq!(r.status(), status);
             if status == 200 {
+                let policy = r.headers()["content-security-policy"].to_str().unwrap();
+                assert!(policy.contains("wss://desk.private.ts.net;"));
                 assert!(r.text().await.unwrap().contains("app.webmanifest"));
             }
         }
@@ -391,27 +365,23 @@ mod tests {
     #[test]
     #[ignore = "Requires Node, Playwright and a local Chromium browser"]
     fn browser_pairs_sends_and_recovers() {
-        use super::super::tests::{fixture, pump, start_client};
+        use super::super::tests::{fixture, pump, start};
         let mut app = fixture();
         let selected = app.selected.clone().unwrap();
-        let url = start_client(&mut app, std::net::Ipv4Addr::LOCALHOST, true);
-        assert_eq!(app.remote.mobile_code.as_ref().unwrap().len(), 12);
+        let url = start(&mut app);
+        assert_eq!(app.remote.code.as_ref().unwrap().len(), 12);
         let status = pump(&mut app, move || {
             std::process::Command::new("node")
-                .arg("tests/mobile.cjs")
+                .arg("tests/phone.cjs")
                 .env("DEMO_PAIRING", url)
                 .status()
                 .unwrap()
         });
         assert!(status.success());
-        assert!(app.remote.mobile_code.is_none());
-        assert!(
-            super::super::Store::load(&app.roots.data_dir)
-                .unwrap()
-                .grant
-                .unwrap()
-                .mobile
-        );
+        assert!(app.remote.code.is_none());
+        let phones = app.remote.phones.as_ref().unwrap().list();
+        assert_eq!(phones.len(), 1);
+        assert_eq!(phones[0].0.name, "Test phone");
         assert_eq!(app.composers[&selected].generation, 1);
     }
 }

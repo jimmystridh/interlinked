@@ -4,6 +4,7 @@ import {
   Connection,
   applyUpdates,
   mergePage,
+  pairingCode,
 } from "../src/remote/mobile/sync.js";
 test("a fresh snapshot removes stale Sessions and Projects after a disconnect", () => {
   const catalog = {};
@@ -62,4 +63,13 @@ test("disconnect rejects pending sends without invoking subscription retries", a
   await assert.rejects(pending, /Connection lost/);
   assert.equal(connection.pending.size, 0);
   assert.equal(frames.length, 2);
+});
+
+test("a pairing code is accepted as typed, pasted or scanned", () => {
+  assert.equal(pairingCode("0123 4567 8901"), "012345678901");
+  assert.equal(
+    pairingCode("https://mac.example.ts.net:3774/#pair=012345678901"),
+    "012345678901",
+  );
+  assert.equal(pairingCode("0123 4567 890"), null);
 });

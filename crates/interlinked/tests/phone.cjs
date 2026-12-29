@@ -44,59 +44,67 @@ async function run() {
         }
       };
     });
-    await page.goto(url.href);
-    assert.equal(new URL(page.url()).hash, "");
-    await page.click("#join");
-    await page
+    const session = page
       .locator(".session")
       .filter({ hasText: "Fix flaky webhook" })
-      .first()
-      .click();
+      .locator("button");
+    const live = () =>
+      page.waitForFunction(() =>
+        document.querySelector("#connection").classList.contains("live"),
+      );
+    const send = page.getByRole("button", { name: "Send", exact: true });
+    await page.goto(url.href);
+    assert.equal(new URL(page.url()).hash, "");
+    assert.match(await page.inputValue("#code"), /^\d{4} \d{4} \d{4}$/);
+    await page.fill("#name", "Test phone");
+    await page.click("#join button");
+    await session.click();
     await page.waitForSelector("#feed article");
+    await page.locator("details.steps > summary").first().click();
+    await page.locator("details.step > summary").first().click();
+    await page.locator(".step-body pre").first().waitFor();
     const draft = page.locator("#draft");
+    assert.equal(await send.isDisabled(), true);
     await draft.fill("Mobile fixture");
     await page.reload();
     await page.waitForSelector("#feed article");
     assert.equal(await draft.inputValue(), "Mobile fixture");
-    await page.click("#send");
-    await page.waitForSelector("#pending button");
-    await page.waitForFunction(() =>
-      document.querySelector("#connection").textContent.startsWith("Live"),
-    );
+    await send.click();
+    await page.getByText("Not confirmed: Mobile fixture").waitFor();
+    await live();
     await page.getByRole("button", { name: "Retry", exact: true }).click();
     await page.waitForFunction(() => !document.querySelector("#draft").value);
-    await page.click("#status");
-    await page.waitForFunction(() =>
-      document.querySelector("#connection").textContent.startsWith("Live"),
-    );
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await live();
     assert.equal(await draft.inputValue(), "");
     await page.click("#more");
-    assert.equal(await page.getByText("Terminal", { exact: true }).count(), 0);
-    assert.equal(
-      await page.getByText("Browse files", { exact: true }).count(),
-      0,
-    );
-    await page.click("#close");
+    await page.getByText("Snooze", { exact: true }).waitFor();
+    for (const forbidden of ["Terminal", "Files", "Rewind files"])
+      assert.equal(await page.locator("dialog").getByText(forbidden, { exact: true }).count(), 0);
+    await page.locator("dialog [aria-label=Close]").click();
     assert.equal(
       await page.evaluate(() => document.documentElement.scrollWidth),
       390,
     );
-    await page.click("#back");
+    await page.goBack();
+    await page.waitForFunction(
+      () => !document.querySelector("main").classList.contains("reading"),
+    );
     await page.click("#new");
     await page.waitForSelector("dialog select option", { state: "attached" });
-    await page.click("#close");
+    await page.locator("dialog [aria-label=Close]").click();
     await page.setViewportSize({ width: 1024, height: 820 });
+    await session.click();
     await page
-      .locator(".session")
-      .filter({ hasText: "Fix flaky webhook" })
+      .locator("#feed")
+      .getByText("Mobile fixture", { exact: true })
       .first()
-      .click();
-    await page.waitForSelector("#feed article");
-    await page.getByText("Mobile fixture", { exact: true }).first().waitFor();
+      .waitFor();
     await page.click("#new");
     await page.fill("dialog textarea", "Fresh mobile Session");
-    await page.click("dialog button.primary");
+    await page.getByRole("button", { name: "Start", exact: true }).click();
     await page
+      .locator("#feed")
       .getByText("Fresh mobile Session", { exact: true })
       .first()
       .waitFor();

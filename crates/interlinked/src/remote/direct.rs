@@ -1,101 +1,147 @@
-//! Each machine accepts one independent phone grant. The local pairing command
-//! sends only a digest to the service, never a bearer token in an argument or log.
-use super::{digest, qr, secret, tailscale_ip, App, Message, Store, PAIR_SECONDS, PORT};
+//! Phones on a computer that runs `interlinked --serve` without a window. The local commands send
+//! the service only a digest of a pairing code, never the code itself.
+use super::{digest, phones::Pairing, qr, site, Access, App, Message, Phones};
 use agent_history_lib::HistoryRoots;
 use anyhow::{bail, ensure, Context, Result};
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
+use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
+use uuid::Uuid;
 
 pub struct Card {
-    pub source: bool,
-    pub terminal: bool,
+    pub access: Access,
     pub name: String,
     pub message: String,
     pub busy: bool,
+    pub code: Option<String>,
     pub qr: Option<rune::Pixels>,
 }
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct Pairing {
-    #[serde(default)]
-    pub source: bool,
-    pub digest: [u8; 32],
-    pub until: i64,
-    pub terminal: bool,
+enum Request {
+    Pair(Pairing),
+    Forget(Uuid),
 }
 
-const CONTROL: &str = "phone-request.json";
+const REQUEST: &str = "phone-request.json";
+const REPLY: &str = "phone-reply.json";
+const START_FIRST: &str = "Start interlinked --serve first";
 
-fn submit(request: Option<Pairing>) -> Result<()> {
-    let dir = HistoryRoots::discover().data_dir;
-    let guard =
-        fs::File::open(dir.join("direct.lock")).context("Start interlinked --serve first")?;
-    ensure!(
-        matches!(guard.try_lock(), Err(fs::TryLockError::WouldBlock)),
-        "Start interlinked --serve first"
-    );
-    let path = dir.join(CONTROL);
-    let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
-    serde_json::to_writer(&mut tmp, &request)?;
+fn put(dir: &Path, name: &str, value: &impl Serialize, replace: bool) -> Result<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut tmp, value)?;
     tmp.flush()?;
-    tmp.persist_noclobber(&path)?;
-    for _ in 0..100 {
-        thread::sleep(Duration::from_millis(100));
-        if !path.try_exists()? {
-            if let Some(sent) = &request {
-                let failed = path.with_extension("failed");
-                if fs::read(&failed)
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<Pairing>(&bytes).ok())
-                    .is_some_and(|pair| pair.digest == sent.digest)
-                {
-                    let _ = fs::remove_file(failed);
-                    bail!("Cannot listen on the Tailscale address. Check the connection and port.");
-                }
-            }
-            let store = Store::load(&dir)?;
-            ensure!(
-                store
-                    .grant
-                    .as_ref()
-                    .is_none_or(|g| g.expires <= Utc::now().timestamp()),
-                "Already paired. Use interlinked --forget-phone before pairing another device."
-            );
-            return Ok(());
-        }
+    if replace {
+        tmp.persist(dir.join(name))?;
+    } else {
+        tmp.persist_noclobber(dir.join(name))
+            .context("Another phone command is running")?;
     }
-    bail!("No response from the host service")
-}
-
-pub fn pair(terminal: bool, source: bool, raw: bool) -> Result<()> {
-    let ip = tailscale_ip()?;
-    let token = secret();
-    submit(Some(Pairing {
-        source,
-        digest: digest(&token),
-        until: Utc::now().timestamp() + PAIR_SECONDS,
-        terminal,
-    }))?;
-    let url = format!("http://{ip}:{}/#token={token}", super::port());
-    if !raw {
-        let code = qrcode::QrCode::new(&url)?;
-        use qrcode::render::unicode::Dense1x2;
-        let qr = code
-            .render::<Dense1x2>()
-            .dark_color(Dense1x2::Light)
-            .light_color(Dense1x2::Dark)
-            .build();
-        println!("T3 Code → Add environment → Scan QR code. Expires in five minutes. Terminal access {terminal}\n{qr}");
-    }
-    println!("{url}");
     Ok(())
 }
 
-pub fn revoke() -> Result<()> {
-    submit(None)
+/// Hands a request to the service and returns the address phones use.
+fn submit(dir: &Path, request: &Request) -> Result<String> {
+    let guard = fs::File::open(dir.join("direct.lock")).context(START_FIRST)?;
+    ensure!(
+        matches!(guard.try_lock(), Err(fs::TryLockError::WouldBlock)),
+        START_FIRST
+    );
+    let reply = dir.join(REPLY);
+    let _ = fs::remove_file(&reply);
+    put(dir, REQUEST, request, false)?;
+    for _ in 0..300 {
+        thread::sleep(Duration::from_millis(100));
+        if !dir.join(REQUEST).try_exists()? {
+            let answer: Result<String, String> = serde_json::from_slice(&fs::read(&reply)?)?;
+            let _ = fs::remove_file(reply);
+            return answer.map_err(anyhow::Error::msg);
+        }
+    }
+    let _ = fs::remove_file(dir.join(REQUEST));
+    bail!("No response from the host service")
+}
+
+pub fn pair(access: Access, raw: bool) -> Result<()> {
+    let dir = HistoryRoots::discover().data_dir;
+    let code = Phones::new_code();
+    let url = submit(&dir, &Request::Pair(Pairing::new(digest(&code), access)))?;
+    let link = site::pairing_link(&url, &code);
+    if raw {
+        println!("{link}");
+        return Ok(());
+    }
+    use qrcode::render::unicode::Dense1x2;
+    let picture = qrcode::QrCode::new(&link)?
+        .render::<Dense1x2>()
+        .dark_color(Dense1x2::Light)
+        .light_color(Dense1x2::Dark)
+        .build();
+    println!("{picture}\nScan with the phone's camera, or open {url} and enter {code}.\nThe code works once, for ten minutes.");
+    Ok(())
+}
+
+/// Lists the paired phones, or forgets the named one. A name is optional with a single phone.
+pub fn forget(name: Option<&str>) -> Result<()> {
+    let dir = HistoryRoots::discover().data_dir;
+    let phones = Phones::load(&dir)?.list();
+    let names = || {
+        phones
+            .iter()
+            .map(|(p, _)| p.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let phone = match (name, phones.as_slice()) {
+        (_, []) => bail!("No phones are paired."),
+        (None, [(only, _)]) => only,
+        (None, _) => bail!("Name the phone to forget: {}", names()),
+        (Some(name), _) => phones
+            .iter()
+            .map(|(p, _)| p)
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+            .with_context(|| format!("No phone has that name. Paired: {}", names()))?,
+    };
+    submit(&dir, &Request::Forget(phone.id))?;
+    println!("Forgot {}.", phone.name);
+    Ok(())
+}
+
+/// Answers a pending request, once there is an address to answer with.
+fn answer(app: &mut App, dir: &Path, waiting: &mut bool) -> Result<()> {
+    let path = dir.join(REQUEST);
+    if !*waiting {
+        if !path.is_file() {
+            return Ok(());
+        }
+        let phones = app.load_phones().context("Cannot read paired phones")?;
+        match serde_json::from_slice(&fs::read(&path)?) {
+            Ok(Request::Pair(pairing)) => {
+                phones.offer(pairing);
+                app.start_remote();
+                *waiting = true;
+                return Ok(());
+            }
+            Ok(Request::Forget(id)) => {
+                app.forget_phone(id);
+                put(dir, REPLY, &Ok::<_, String>(String::new()), true)?;
+            }
+            Err(e) => put(dir, REPLY, &Err::<String, _>(e.to_string()), true)?,
+        }
+    } else if let Some(url) = &app.remote.url {
+        put(dir, REPLY, &Ok::<_, String>(url), true)?;
+    } else if !app.remote.started() {
+        let error = app.remote.error.clone();
+        let error = error.unwrap_or_else(|| "Could not start Tailscale Serve".into());
+        put(dir, REPLY, &Err::<String, _>(error), true)?;
+    } else {
+        return Ok(());
+    }
+    *waiting = false;
+    fs::remove_file(&path)?;
+    Ok(())
 }
 
 pub fn serve() -> Result<()> {
@@ -113,10 +159,9 @@ pub fn serve() -> Result<()> {
         "Select the default account profile before hosting directly"
     );
     app.service.background = true;
-    app.start_remote(false);
+    app.start_remote();
     let start = Instant::now();
-    let path = dir.join(CONTROL);
-    let mut ack = false;
+    let mut waiting = false;
     let mut next_sync = 0.;
     let mut sharing = true;
     loop {
@@ -137,91 +182,59 @@ pub fn serve() -> Result<()> {
                 super::continuity::receive(&mut app, None, incoming);
             }
         }
-        if ack {
-            if app.remote.address.is_some() || !app.remote.started() {
-                if app.remote.address.is_some() {
-                    fs::remove_file(&path)?;
-                } else {
-                    fs::rename(&path, path.with_extension("failed"))?;
-                }
-                ack = false;
-            }
-        } else if path.is_file() {
-            let req: Option<Pairing> = serde_json::from_slice(&fs::read(&path)?)?;
-            let mut store = Store::load(&dir)?;
-            let now = Utc::now().timestamp();
-            store.grant = store.grant.filter(|g| g.expires > now);
-            if let Some(pair) = req {
-                if store.grant.is_none() && (now + 1..=now + PAIR_SECONDS).contains(&pair.until) {
-                    app.remote = Default::default();
-                    store.bootstrap = Some(pair);
-                    // Releasing the old Tailscale socket is asynchronous.
-                    thread::sleep(Duration::from_millis(150));
-                    app.listen(store, true);
-                    ack = true;
-                }
-            } else {
-                app.remote = Default::default();
-                store.grant = None;
-                store.save(&dir)?;
-            }
-            if !ack {
-                fs::remove_file(&path)?;
-            }
-        }
+        answer(&mut app, &dir, &mut waiting)?;
         thread::sleep(Duration::from_millis(100));
     }
 }
 
-fn request(name: &str, terminal: bool, source: bool) -> Result<String> {
+/// Accepts only the exact link this version prints, before showing it as a QR code.
+fn checked_link(input: &str) -> Result<(String, String)> {
+    let (url, code) = input
+        .split_once("/#pair=")
+        .context("Update Interlinked on this computer")?;
+    let host = url
+        .strip_prefix("https://")
+        .and_then(|rest| rest.strip_suffix(&format!(":{}", super::PORT)))
+        .context("Unexpected pairing address")?;
+    ensure!(
+        site::valid_name(host) && code.len() == 12 && code.bytes().all(|b| b.is_ascii_digit()),
+        "Unexpected pairing address"
+    );
+    Ok((input.into(), code.into()))
+}
+
+fn request(name: &str, access: Access) -> Result<(String, String)> {
     use crate::computers::ssh;
     ssh::validate(name)?;
-    let cmd = match (terminal, source) {
-        (false, false) => "interlinked --pair-url",
-        (true, false) => "interlinked --pair-url --terminal",
-        (false, true) => "interlinked --pair-url --source-control",
-        (true, true) => "interlinked --pair-url --terminal --source-control",
-    };
+    let mut cmd = String::from("interlinked --pair-url");
+    if access.terminal {
+        cmd.push_str(" --terminal");
+    }
+    if access.source {
+        cmd.push_str(" --source-control");
+    }
     let output = std::process::Command::new("/usr/bin/ssh")
         .arg("-T")
         .args(ssh::OPTIONS)
-        .args(["--", name, cmd])
+        .args(["--", name, &cmd])
         .output()?;
-    ensure!(output.status.success(),"Start interlinked --serve on this host. If already paired, use interlinked --forget-phone on the host first.");
-    let input = std::str::from_utf8(&output.stdout)?.trim();
-    let url = url::Url::parse(input)?;
-    let ip = url
-        .host_str()
-        .context("Missing Tailscale address")?
-        .parse::<std::net::Ipv4Addr>()?;
-    let token = url
-        .fragment()
-        .and_then(|f| f.strip_prefix("token="))
-        .context("Invalid pairing response")?;
-    ensure!(
-        super::tailnet(ip)
-            && token.len() == 64
-            && token.bytes().all(|c| c.is_ascii_hexdigit())
-            && input == format!("http://{ip}:{PORT}/#token={token}"),
-        "Unexpected pairing address"
-    );
-    Ok(input.into())
+    if !output.status.success() {
+        let error = String::from_utf8_lossy(&output.stderr);
+        let reason = error.lines().next_back().unwrap_or(START_FIRST);
+        bail!("{}", crate::catalog::single_line(reason, 200));
+    }
+    checked_link(std::str::from_utf8(&output.stdout)?.trim())
 }
 
 impl App {
     pub fn prepare_direct(&mut self, name: &str) {
         self.computers.direct = Some(Card {
             name: name.into(),
-            source: false,
-            terminal: false,
-            message: concat!(
-                "Pair T3 Code with this computer so it works while the Mac sleeps. ",
-                "A paired phone can send prompts and approve actions. ",
-                "Files and Git lets the phone edit code and publish changes. ",
-                "Terminal access lets it run unrestricted shell commands."
-            )
-            .into(),
+            access: Access::default(),
+            message: "Pair a phone with this computer itself, so it works while the Mac sleeps."
+                .into(),
             busy: false,
+            code: None,
             qr: None,
         });
     }
@@ -237,30 +250,49 @@ impl App {
         else {
             return;
         };
-        let (terminal, source) = (card.terminal, card.source);
+        let access = card.access;
         card.busy = true;
         card.message = "Requesting a pairing code…".into();
         let name = name.to_owned();
         let out = self.workers.outbox();
         thread::spawn(move || {
-            let result = request(&name, terminal, source).map_err(|e| e.to_string());
+            let result = request(&name, access).map_err(|e| e.to_string());
             out.send(Message::DirectPair(name, result));
         });
     }
-    pub fn show_direct(&mut self, name: String, result: Result<String, String>) {
+    pub fn show_direct(&mut self, name: String, result: Result<(String, String), String>) {
         if let Some(card) = self.computers.direct.as_mut().filter(|v| v.name == name) {
             card.busy = false;
             match result {
-                Ok(url) => {
-                    card.qr = Some(qr(&url));
-                    card.message = concat!(
-                        "In T3 Code, add an environment and scan this code within five minutes. ",
-                        "Turn off sharing through the Mac if you see duplicate sessions."
-                    )
-                    .into();
+                Ok((link, code)) => {
+                    card.qr = Some(qr(&link));
+                    card.code = Some(code);
+                    card.message = "Scan with the phone’s camera within ten minutes. \
+                        Stop sharing this computer through the Mac if Sessions show up twice."
+                        .into();
                 }
                 Err(e) => card.message = e,
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_a_tailscale_link_from_another_computer_becomes_a_qr_code() {
+        let link = "https://linux.example.ts.net:3774/#pair=012345678901";
+        assert_eq!(checked_link(link).unwrap().1, "012345678901");
+        for bad in [
+            "http://linux.example.ts.net:3774/#pair=012345678901",
+            "https://linux.example.com:3774/#pair=012345678901",
+            "https://linux.example.ts.net:443/#pair=012345678901",
+            "https://user@linux.example.ts.net:3774/#pair=012345678901",
+            "https://linux.example.ts.net:3774/#pair=01234567890a",
+            "https://linux.example.ts.net:3774/#pair=1",
+        ] {
+            assert!(checked_link(bad).is_err(), "{bad}");
         }
     }
 }

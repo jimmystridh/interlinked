@@ -558,6 +558,10 @@ pub const SCENES: &[Scene] = &[
     }),
     ("antigravity", |s| open(s, "Fix flaky retry test")),
     ("palette", palette),
+    ("phones", |s| {
+        s.remote = crate::remote::Remote::phones_scene(s.now_ms());
+        s.panel = Some(crate::workspace::Panel::Remote);
+    }),
     ("remote-pairing", |s| {
         if s.demo.is_some() {
             s.remote = crate::remote::Remote::pairing_scene();

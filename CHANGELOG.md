@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Interlinked
 
+- Replace the T3 Code connection with Interlinked's own phone app. Pair any
+  number of phones under **Settings → Phones**, each with its own permissions.
+  T3 Code can no longer connect. A phone already paired with the web app stays
+  paired.
+- Give the phone app the desktop app's look, Markdown replies, grouped steps and
+  a full terminal with colours, a key bar and resizing.
+- `interlinked --pair` adds a phone and `--forget-phone [name]` removes one.
+  `INTERLINKED_PHONE_PORT` changes the port. `INTERLINKED_MOBILE_DOMAIN`,
+  `INTERLINKED_MOBILE_DEV` and `INTERLINKED_T3_PORT` are gone.
+
 - Open remote command input, output, timing, exit codes, file diffs and
   Child Sessions on Mac and iPhone. Update the SSH helper on shared computers.
 - Send attachments, manage queued messages and archive or restore Sessions

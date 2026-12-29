@@ -1,23 +1,23 @@
-//! Mobile shells belong to the authenticated host, independently of WebSocket
-//! lifetimes. Only a live, shared session can supply the host and directory.
-use super::{bridge, server::Host};
+//! Phone shells belong to the host, independently of WebSocket lifetimes, so another phone or a
+//! reconnect continues the same one. Only a live, shared session can supply the host and directory.
+use super::{
+    bridge,
+    server::{Client, Host},
+};
 use crate::shell::{self, Input, Output, Shell};
 use anyhow::{bail, ensure, Context, Result};
-use chrono::Utc;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 use uuid::Uuid;
 
-pub(super) const META: &str = "subscribeTerminalMetadata";
 pub(super) const ATTACH: &str = "terminal.attach";
-pub(super) const OBSERVE: &str = "terminal.observe";
 const LIMIT: usize = 512 * 1024;
 type Key = (String, String);
 
 pub(super) fn stream(tag: &str) -> bool {
-    matches!(tag, META | ATTACH | OBSERVE)
+    tag == ATTACH
 }
 
 fn key(p: &Value) -> Result<Key> {
@@ -57,11 +57,9 @@ struct Session {
     shell: Shell,
     cwd: String,
     generation: Uuid,
-    dimensions: (u16, u16),
     bytes: Vec<u8>,
     end: u64,
     exit: Option<String>,
-    updated: String,
 }
 
 impl Session {
@@ -71,11 +69,9 @@ impl Session {
             shell,
             cwd,
             generation: Uuid::new_v4(),
-            dimensions,
             bytes: Vec::new(),
             end: 0,
             exit: None,
-            updated: Utc::now().to_rfc3339(),
         }
     }
 
@@ -92,40 +88,17 @@ impl Session {
             }
             changed = true;
         }
-        if changed {
-            if self.bytes.len() > LIMIT {
-                self.bytes.drain(..self.bytes.len() - LIMIT);
-            }
-            self.updated = Utc::now().to_rfc3339();
+        if self.bytes.len() > LIMIT {
+            self.bytes.drain(..self.bytes.len() - LIMIT);
         }
         changed
     }
 
-    fn summary(&self, k: &Key) -> Value {
-        json!({"threadId":k.0,"terminalId":k.1,"cwd":self.cwd,"worktreePath":null,
-        "status":if self.exit.is_some(){"exited"}else{"running"},"pid":null,
-        "exitCode":null,"exitSignal":null,"hasRunningSubprocess":false,"label":"Shell","updatedAt":self.updated})
+    fn snapshot(&self) -> Value {
+        json!({"history":String::from_utf8_lossy(&self.bytes),"cwd":self.cwd,"error":self.exit})
     }
 
-    fn snapshot(&self, k: &Key, p: &Value) -> Value {
-        let mut v = self.summary(k);
-        let max = p["maxHistoryBytes"]
-            .as_u64()
-            .unwrap_or(LIMIT as u64)
-            .min(LIMIT as u64) as usize;
-        v["history"] = json!(String::from_utf8_lossy(
-            &self.bytes[self.bytes.len().saturating_sub(max)..]
-        ));
-        v["cols"] = json!(self.dimensions.0);
-        v["rows"] = json!(self.dimensions.1);
-        v["sessionGeneration"] = json!(self.generation);
-        if let Some(e) = &self.exit {
-            v["error"] = json!(e);
-        }
-        v
-    }
-
-    fn change(&self, k: &Key, p: &Value, cursor: &mut Option<Cursor>) -> Option<Value> {
+    fn change(&self, cursor: &mut Option<Cursor>) -> Option<Value> {
         let mut end = self.end;
         let mut events = vec![];
         if let Some(old) = cursor.filter(|c| {
@@ -141,13 +114,13 @@ impl Session {
                 }
             }
             if !data.is_empty() {
-                events.push(json!({"type":"output","threadId":k.0,"terminalId":k.1,"data":String::from_utf8_lossy(data)}));
+                events.push(json!({"type":"output","data":String::from_utf8_lossy(data)}));
             }
             if !old.exited && self.exit.is_some() {
-                events.push(json!({"type":"exited","threadId":k.0,"terminalId":k.1,"exitCode":null,"exitSignal":null}));
+                events.push(json!({"type":"exited"}));
             }
         } else {
-            events.push(json!({"type":"snapshot","snapshot":self.snapshot(k,p)}));
+            events.push(json!({"type":"snapshot","snapshot":self.snapshot()}));
         }
         *cursor = Some(Cursor {
             generation: self.generation,
@@ -166,16 +139,26 @@ pub(super) struct Cursor {
 
 pub(super) fn monitor(host: &Arc<Host>) {
     let weak = Arc::downgrade(host);
+    let mut opened = host.shells.updates.subscribe();
     tokio::spawn(async move {
         let mut last = tokio::time::Instant::now();
         loop {
+            let Some(host) = weak.upgrade() else { break };
+            if host.shells.sessions.lock().unwrap().is_empty() {
+                drop(host);
+                if opened.changed().await.is_err() {
+                    break;
+                }
+                continue;
+            }
+            drop(host);
             tokio::time::sleep(std::time::Duration::from_millis(32)).await;
             let Some(host) = weak.upgrade() else { break };
             let mut changed = false;
             {
                 let mut sessions = host.shells.sessions.lock().unwrap();
-                if sessions.is_empty() {
-                    continue;
+                if !host.phones.access().terminal {
+                    sessions.clear();
                 }
                 for session in sessions.values_mut() {
                     changed |= session.drain();
@@ -191,7 +174,7 @@ pub(super) fn monitor(host: &Arc<Host>) {
                     .map(|k| k.0.clone())
                     .collect();
                 let Ok(stale) = host
-                    .desktop
+                    .base()
                     .request(move |app| {
                         Ok(ids
                             .into_iter()
@@ -215,39 +198,23 @@ pub(super) fn monitor(host: &Arc<Host>) {
 }
 
 pub(super) fn refresh(
-    host: &Host,
-    tag: &str,
+    client: &Client,
     p: &Value,
     cursor: &mut Option<Cursor>,
 ) -> Result<Option<Value>> {
-    ensure!(host.terminal, "Enable terminal access on the host first");
-    let sessions = host.shells.sessions.lock().unwrap();
-    if tag == META {
-        let list = sessions
-            .iter()
-            .map(|(k, s)| s.summary(k))
-            .collect::<Vec<_>>();
-        return Ok(Some(
-            json!([{"type":"snapshot","terminals":list,"managerId":host.desktop.run}]),
-        ));
+    let sessions = client.shells.sessions.lock().unwrap();
+    if let Some(s) = sessions.get(&key(p)?) {
+        return Ok(s.change(cursor));
     }
-    let k = key(p)?;
-    if let Some(s) = sessions.get(&k) {
-        return Ok(s.change(&k, p, cursor));
-    }
-    if cursor.take().is_some() {
-        return Ok(Some(
-            json!([{"type":"closed","threadId":k.0,"terminalId":k.1}]),
-        ));
-    }
-    bail!("Terminal closed")
+    ensure!(cursor.take().is_some(), "Terminal closed");
+    Ok(Some(json!([{"type":"closed"}])))
 }
 
-pub(super) async fn command(host: &Host, tag: &str, p: &Value) -> Result<Value> {
-    ensure!(host.terminal, "Enable terminal access on the host first");
-    if tag == META {
-        return Ok(Value::Null);
-    }
+pub(super) async fn command(host: &Client, tag: &str, p: &Value) -> Result<Value> {
+    ensure!(
+        host.access.terminal,
+        "Allow terminal for this phone in Settings → Phones on the host."
+    );
     let id = p["threadId"]
         .as_str()
         .context("Missing session")?
@@ -266,24 +233,14 @@ pub(super) async fn command(host: &Host, tag: &str, p: &Value) -> Result<Value> 
         })
         .await?;
     let mut sessions = host.shells.sessions.lock().unwrap();
-    if tag == "terminal.close" && p["terminalId"].is_null() {
-        sessions.retain(|k, _| k.0 != p["threadId"]);
-        host.shells.updates.send_replace(());
-        return Ok(Value::Null);
-    }
     let k = key(p)?;
-    let mut result = Value::Null;
     match tag {
-        "terminal.open" | ATTACH | OBSERVE => {
+        ATTACH => {
             let dimensions = size(p)?;
-            let create = sessions.get(&k).is_none_or(|s| {
-                s.exit.is_some() && (p["restartIfNotRunning"] == true || tag == "terminal.open")
-            });
+            let create = sessions
+                .get(&k)
+                .is_none_or(|s| s.exit.is_some() && p["restart"] == true);
             if create {
-                ensure!(
-                    tag != OBSERVE && p["cwd"].is_string(),
-                    "Terminal unavailable"
-                );
                 ensure!(
                     sessions.len() < 16 || sessions.contains_key(&k),
                     "Close a terminal first"
@@ -295,13 +252,7 @@ pub(super) async fn command(host: &Host, tag: &str, p: &Value) -> Result<Value> 
                 sessions.insert(k.clone(), Session::new(shell, path, dimensions));
             }
             let session = sessions.get_mut(&k).unwrap();
-            if tag != OBSERVE && p["cols"].is_number() && p["rows"].is_number() {
-                session.dimensions = dimensions;
-                session.shell.send(Input::Resize(dimensions));
-            }
-            if tag == "terminal.open" {
-                result = session.snapshot(&k, p);
-            }
+            session.shell.send(Input::Resize(dimensions));
         }
         "terminal.close" => {
             sessions.remove(&k);
@@ -311,38 +262,15 @@ pub(super) async fn command(host: &Host, tag: &str, p: &Value) -> Result<Value> 
             ensure!(s.exit.is_none(), "Shell exited");
             match tag {
                 "terminal.write" => {
-                    ensure!(p["expectedPid"].is_null(), "Cannot verify terminal process");
                     let data = p["data"].as_str().context("Missing input")?;
                     ensure!(data.len() <= 262144, "Input too long");
-                    let mut bytes = if p["binary"] == true {
-                        data.chars()
-                            .map(|c| u8::try_from(c as u32))
-                            .collect::<std::result::Result<Vec<_>, _>>()?
-                    } else {
-                        data.as_bytes().to_vec()
-                    };
-                    match p["bracketedPaste"].as_str() {
-                        Some("start") => bytes
-                            .splice(0..0, b"\x1b[200~".iter().copied())
-                            .for_each(drop),
-                        Some("end" | "abort") => bytes.extend_from_slice(b"\x1b[201~"),
-                        _ => {}
-                    }
-                    s.shell.send(Input::Write(bytes));
+                    s.shell.send(Input::Write(data.as_bytes().to_vec()));
                 }
-                "terminal.resize" => {
-                    s.dimensions = size(p)?;
-                    s.shell.send(Input::Resize(s.dimensions));
-                }
-                "terminal.clear" => {
-                    s.bytes.clear();
-                    s.generation = Uuid::new_v4();
-                    s.end = 0;
-                }
+                "terminal.resize" => s.shell.send(Input::Resize(size(p)?)),
                 _ => bail!("Unknown terminal command"),
             }
         }
     }
     host.shells.updates.send_replace(());
-    Ok(result)
+    Ok(Value::Null)
 }

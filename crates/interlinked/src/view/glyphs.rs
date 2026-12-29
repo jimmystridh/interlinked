@@ -47,6 +47,12 @@ pub static SEND: Icon = Icon {
     body: r#"<path d="M8 13V3M3.5 7.5L8 3L12.5 7.5" stroke-linecap="round" stroke-width="1.5" stroke-linejoin="round" stroke="currentColor"/>"#,
 };
 
+pub static KEYBOARD: Icon = Icon {
+    name: "interlinked-keyboard",
+    view: 16.0,
+    body: r#"<rect x="1.5" y="3.5" width="13" height="9" rx="1.5" stroke="currentColor"/><path d="M4 6.5h.01M6.7 6.5h.01M9.3 6.5h.01M12 6.5h.01M5 9.5h6" stroke-linecap="round" stroke="currentColor"/>"#,
+};
+
 pub static SPLIT: Icon = Icon {
     name: "meta-split",
     view: 16.0,

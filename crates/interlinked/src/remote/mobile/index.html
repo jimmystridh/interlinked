@@ -6,86 +6,271 @@
       name="viewport"
       content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
     />
-    <meta name="theme-color" content="#12201f" />
+    <meta
+      name="theme-color"
+      content="#fafafa"
+      media="(prefers-color-scheme: light)"
+    />
+    <meta
+      name="theme-color"
+      content="#080808"
+      media="(prefers-color-scheme: dark)"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Interlinked" />
     <title>Interlinked</title>
-    <link rel="manifest" href="/app.webmanifest" />
+    <link rel="manifest" id="manifest" href="/app.webmanifest" />
     <link rel="icon" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/icon.png" />
+    <link
+      rel="preload"
+      href="/fonts/inter.ttf"
+      as="font"
+      type="font/ttf"
+      crossorigin
+    />
+    <link rel="stylesheet" href="/theme.css" />
     <link rel="stylesheet" href="/app.css" />
     <script type="module" src="/app.js"></script>
   </head>
   <body>
     <section id="pair" hidden>
-      <img src="/icon.svg" width="72" alt="" />
-      <h1>Interlinked</h1>
-      <p id="host"></p>
-      <p>
-        To install, add to your Home Screen first. Then enter the code shown on
-        your computer.
-      </p>
-      <input
-        id="code"
-        type="password"
-        placeholder="Pairing code or link"
-        autocomplete="one-time-code"
-      /><button id="join" class="primary">Pair this device</button>
+      <img src="/icon.svg" width="76" height="76" alt="" />
+      <h1>Pair this phone</h1>
+      <p id="pair-note"></p>
+      <div id="install" class="card" hidden>
+        <strong>Add it to your Home Screen first</strong>
+        <p>
+          The Home Screen app keeps its own pairing. Open Interlinked from there
+          and the code is filled in.
+        </p>
+        <ol>
+          <li>
+            Tap
+            <svg class="icon" aria-hidden="true">
+              <use href="/icons.svg#share" />
+            </svg>
+            Share in Safari
+          </li>
+          <li>Choose <b>Add to Home Screen</b></li>
+          <li>Open Interlinked from the Home Screen</li>
+        </ol>
+        <button type="button" id="stay">Pair in Safari instead</button>
+      </div>
+      <form id="join">
+        <label
+          >Pairing code
+          <input
+            id="code"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            placeholder="0000 0000 0000"
+            maxlength="90"
+        /></label>
+        <label
+          >Name
+          <input id="name" autocomplete="off" maxlength="40" />
+        </label>
+        <button class="primary">Pair</button>
+      </form>
     </section>
+
     <main hidden>
       <aside>
         <header>
-          <img src="/icon.svg" width="35" alt="" /><strong>Interlinked</strong
-          ><button id="settings" aria-label="Connection settings">•••</button
-          ><button class="primary" id="new">＋ New</button>
+          <div class="grow">
+            <h1>Sessions</h1>
+            <button type="button" id="connection"></button>
+          </div>
+          <button
+            type="button"
+            id="settings"
+            class="icon-button"
+            aria-label="This phone"
+          >
+            <svg class="icon"><use href="/icons.svg#settings" /></svg>
+          </button>
+          <button
+            type="button"
+            id="new"
+            class="icon-button filled"
+            aria-label="New Session"
+          >
+            <svg class="icon"><use href="/icons.svg#plus" /></svg>
+          </button>
         </header>
-        <button id="connection"></button>
-        <input
-          type="search"
-          id="search"
-          placeholder="Search Sessions and Projects"
-        />
-        <nav id="filters"></nav>
+        <div class="filters">
+          <label class="search">
+            <svg class="icon"><use href="/icons.svg#search" /></svg>
+            <input
+              type="search"
+              id="search"
+              placeholder="Search Sessions"
+              aria-label="Search Sessions"
+            />
+          </label>
+          <div class="row">
+            <div class="segments" id="grouping"></div>
+            <label class="pill">
+              <span id="filter-label">All</span>
+              <svg class="icon"><use href="/icons.svg#select" /></svg>
+              <select id="filter" aria-label="Show"></select>
+            </label>
+          </div>
+        </div>
         <div id="list"></div>
       </aside>
+
       <section id="detail">
         <header>
-          <button id="back" aria-label="Sessions">‹</button
-          ><strong id="title">Select a Session</strong
-          ><button id="status"></button
-          ><button id="more" aria-label="Session actions">•••</button>
+          <button
+            type="button"
+            id="back"
+            class="icon-button"
+            aria-label="Sessions"
+          >
+            <svg class="icon"><use href="/icons.svg#back" /></svg>
+          </button>
+          <div class="grow">
+            <strong id="title"></strong>
+            <small id="subtitle"></small>
+          </div>
+          <button
+            type="button"
+            id="open-terminal"
+            class="icon-button"
+            aria-label="Terminal"
+            hidden
+          >
+            <svg class="icon"><use href="/icons.svg#terminal" /></svg>
+          </button>
+          <button
+            type="button"
+            id="more"
+            class="icon-button"
+            aria-label="Session actions"
+          >
+            <svg class="icon"><use href="/icons.svg#more" /></svg>
+          </button>
         </header>
-        <div id="feed"></div>
-        <button hidden id="bottom">↓ Latest</button>
-        <section id="compose" hidden>
+        <button type="button" id="offline" hidden></button>
+        <div id="empty">
+          <img src="/icon.svg" width="56" height="56" alt="" />
+          <p>Choose a Session</p>
+        </div>
+        <div id="feed" class="transcript"></div>
+        <div id="dock">
+          <button
+            type="button"
+            id="latest"
+            class="icon-button filled"
+            aria-label="Latest messages"
+            hidden
+          >
+            <svg class="icon"><use href="/icons.svg#down" /></svg>
+          </button>
+          <div id="request" class="card" hidden></div>
           <div id="queue"></div>
           <div id="pending"></div>
-          <div class="row">
-            <input hidden type="file" id="files" multiple /><button
-              id="attach"
-              aria-label="Attach files"
-            >
-              ＋</button
-            ><select id="models" aria-label="Model"></select
-            ><button id="plan">Plan</button><button id="stop">Stop</button>
-          </div>
-          <textarea
-            id="draft"
-            rows="2"
-            placeholder="Message your agent…"
-            aria-label="Message"
-          ></textarea>
-          <div class="row">
-            <span id="attachments"></span><button id="steer">Steer</button
-            ><button class="primary" id="send">Send ↑</button>
-          </div>
-        </section>
+          <button type="button" id="shared-draft" class="chip" hidden></button>
+          <form id="compose">
+            <div id="attachments"></div>
+            <textarea id="draft" rows="1" aria-label="Message"></textarea>
+            <div class="row">
+              <input hidden type="file" id="files" multiple />
+              <button
+                type="button"
+                id="attach"
+                class="icon-button"
+                aria-label="Attach files"
+              >
+                <svg class="icon"><use href="/icons.svg#attach" /></svg>
+              </button>
+              <label class="pill" id="model-pill">
+                <span id="model-label"></span>
+                <svg class="icon"><use href="/icons.svg#select" /></svg>
+                <select id="model" aria-label="Model"></select>
+              </label>
+              <label class="pill" id="effort-pill">
+                <span id="effort-label"></span>
+                <svg class="icon"><use href="/icons.svg#select" /></svg>
+                <select id="effort" aria-label="Reasoning"></select>
+              </label>
+              <button
+                type="button"
+                id="plan"
+                class="icon-button"
+                aria-label="Plan first"
+                aria-pressed="false"
+                hidden
+              >
+                <svg class="icon"><use href="/icons.svg#plan" /></svg>
+              </button>
+              <span class="grow"></span>
+              <button
+                type="button"
+                id="voice"
+                class="icon-button"
+                aria-label="Dictate"
+                hidden
+              >
+                <svg class="icon"><use href="/icons.svg#voice" /></svg>
+              </button>
+              <button
+                type="button"
+                id="steer"
+                class="icon-button"
+                aria-label="Steer the running turn"
+                hidden
+              >
+                <svg class="icon"><use href="/icons.svg#steer" /></svg>
+              </button>
+              <button
+                type="button"
+                id="stop"
+                class="round"
+                aria-label="Stop"
+                hidden
+              >
+                <svg class="icon"><use href="/icons.svg#stop" /></svg>
+              </button>
+              <button id="send" class="round primary" aria-label="Send">
+                <svg class="icon"><use href="/icons.svg#send" /></svg>
+              </button>
+            </div>
+          </form>
+        </div>
       </section>
     </main>
-    <dialog>
+
+    <section id="terminal" hidden>
       <header>
-        <strong id="heading"></strong
-        ><button id="close" aria-label="Close">✕</button>
+        <button
+          type="button"
+          id="terminal-back"
+          class="icon-button"
+          aria-label="Back to the Session"
+        >
+          <svg class="icon"><use href="/icons.svg#back" /></svg>
+        </button>
+        <div class="grow">
+          <strong>Terminal</strong>
+          <small id="terminal-folder"></small>
+        </div>
+        <small id="terminal-status"></small>
+        <button type="button" id="terminal-restart" hidden>Restart</button>
+        <button
+          type="button"
+          id="terminal-more"
+          class="icon-button"
+          aria-label="Terminal actions"
+        >
+          <svg class="icon"><use href="/icons.svg#more" /></svg>
+        </button>
       </header>
-      <section id="panel"></section>
-    </dialog>
+      <div id="terminal-screen"></div>
+      <div id="terminal-keys"></div>
+    </section>
     <div id="toast" role="status" hidden></div>
   </body>
 </html>

@@ -1,27 +1,7 @@
-//! Review only uses the patches in the Session. There are no workspace snapshots to restore.
-use super::{bridge::Row, wire::date};
-use agent_history_lib::{EditChange, FileEdit, ToolCall, ToolKind, ToolStatus, Transcript, Turn};
-use anyhow::{ensure, Result};
+//! File edits as unified diffs, made from the patches in the Session.
+use super::bridge::Row;
+use agent_history_lib::{EditChange, FileEdit};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
-
-fn edits(turn: &Turn) -> impl Iterator<Item = &ToolCall> {
-    turn.parts
-        .iter()
-        .filter_map(|p| p.as_tool_call())
-        .filter(|c| {
-            c.status == ToolStatus::Succeeded
-                && c.kind == ToolKind::Edit
-                && (!c.edits.is_empty() || c.deferred)
-        })
-}
-pub(super) fn has_edits(turn: &Turn) -> bool {
-    edits(turn).next().is_some()
-}
-
-pub(super) fn run_id(info: &Row, n: usize) -> String {
-    format!("review-{}-{n}", info.id)
-}
 
 fn cwd(info: &Row) -> &str {
     let path = info
@@ -118,61 +98,4 @@ pub(super) fn file_fields(info: &Row, edit: &FileEdit) -> Value {
         }
     }
     fields
-}
-
-pub(super) fn checkpoints(info: &Row, transcript: &Transcript) -> (Vec<Value>, Vec<Value>) {
-    let mut scopes = vec![];
-    let mut checkpoints = vec![];
-    for (i, turn) in transcript.turns.iter().enumerate() {
-        let mut files = BTreeMap::new();
-        for edit in edits(turn).flat_map(|call| &call.edits) {
-            let (add, del) = edit.change.line_stats();
-            let kind = match operation(&edit.change) {
-                "create" => "added",
-                "delete" => "deleted",
-                _ => "modified",
-            };
-            let entry = files.entry(path(info, edit)).or_insert((kind, 0, 0));
-            entry.1 += add;
-            entry.2 += del;
-        }
-        if files.is_empty() {
-            continue;
-        }
-        let files=files.into_iter().map(|(path,(kind,add,del))|json!({"path":path,"kind":kind,"additions":add,"deletions":del})).collect::<Vec<_>>();
-        let n = i + 1;
-        let run = run_id(info, n);
-        let scope = format!("scope-{run}");
-        let at = date(turn.timestamp_ms.unwrap_or(info.entry.created_ms));
-        scopes.push(json!({"id":scope,"threadId":info.id,"runId":run,"nodeId":run,"parentScopeId":null,"providerThreadId":null,"kind":"tool","ordinalWithinParent":i,"advancesAppRunCount":false,"cwd":cwd(info),"createdAt":at}));
-        checkpoints.push(json!({"id":format!("patch-{run}"),"threadId":info.id,"scopeId":scope,"runId":run,"nodeId":run,"parentCheckpointId":null,"ordinalWithinScope":1,"appRunOrdinal":n,"ref":run,"status":"ready","files":files,"capturedAt":at}));
-    }
-    (scopes, checkpoints)
-}
-
-pub(super) fn diff(
-    info: &Row,
-    t: &Transcript,
-    from: usize,
-    to: usize,
-    mut load: impl FnMut(&str) -> Result<interlinked_host::protocol::Detail>,
-) -> Result<Value> {
-    ensure!(from <= to && to <= t.turns.len(), "Invalid review range");
-    let mut diff = String::new();
-    for call in t.turns[from..to].iter().flat_map(edits) {
-        let full;
-        let edits = if call.deferred {
-            full = load(&call.key)?;
-            &full.edits
-        } else {
-            &call.edits
-        };
-        for edit in edits {
-            diff.push_str(&patch(&path(info, edit), &edit.change));
-            if !diff.ends_with('\n') {
-                diff.push('\n')
-            }
-        }
-    }
-    Ok(json!({"threadId":info.id,"fromTurnCount":from,"toTurnCount":to,"diff":diff}))
 }

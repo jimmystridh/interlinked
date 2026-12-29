@@ -1,22 +1,18 @@
-//! Effect RPC JSON frames. A subscription replaces its snapshot on change, so
-//! reconnects never depend on an event log that the native harness doesn't keep.
-use super::{bridge::Read, digest, server::Host, source, terminals, wire};
+//! JSON frames over one WebSocket. A subscription replaces its snapshot on change, so reconnects
+//! never depend on an event log that the native harness doesn't keep.
+use super::{bridge::Read, digest, server::Client, source, terminals};
 use anyhow::{bail, Context, Result};
 use axum::extract::ws::{Message, WebSocket};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::Duration;
 
 const SHELL: &str = "orchestration.subscribeShell";
 const THREAD: &str = "orchestration.subscribeThread";
 const CONFIG: &str = "subscribeServerConfig";
-const LIFECYCLE: &str = "subscribeServerLifecycle";
 const DISPATCH: &str = "orchestration.dispatchCommand";
-const LAUNCH: &str = "orchestration.launchThread";
 
 struct Subscription {
-    preview_revision: u64,
     cursor: Option<terminals::Cursor>,
     id: Value,
     tag: String,
@@ -36,12 +32,8 @@ impl Subscription {
                 let key = (kind, row["id"].as_str().unwrap().to_owned());
                 let hash = digest(&row.to_string());
                 if !first && previous.remove(&key) != Some(hash) {
-                    let mut delta =
-                        json!({"kind":format!("{kind}.updated"),"sequence":wire::sequence()});
+                    let mut delta = json!({"kind":format!("{kind}.updated")});
                     delta[kind] = row.take();
-                    if kind == "thread" {
-                        delta["location"] = json!("active");
-                    }
                     changes.push(delta);
                 }
                 current.insert(key, hash);
@@ -49,83 +41,45 @@ impl Subscription {
         }
         self.rows = Some(current);
         if first {
-            let marker = json!({"kind":"synchronized","eventLogId":value["eventLogId"]});
             return Some(chunk(
                 &self.id,
-                json!([{"kind":"snapshot","snapshot":value},marker]),
+                json!([{"kind":"snapshot","snapshot":value}]),
             ));
         }
         for ((kind, id), _) in previous.into_iter().rev() {
-            changes.push(if kind=="thread" {
-                json!({"kind":"thread.removed","sequence":wire::sequence(),"location":"active","threadId":id})
+            changes.push(if kind == "thread" {
+                json!({"kind":"thread.removed","threadId":id})
             } else {
-                json!({"kind":"project.removed","sequence":wire::sequence(),"projectId":id})
+                json!({"kind":"project.removed","projectId":id})
             });
         }
         (!changes.is_empty()).then(|| chunk(&self.id, Value::Array(changes)))
     }
 
-    async fn refresh(&mut self, host: &Host) -> Result<Option<Value>> {
-        if self.tag == "subscribePreviewEvents" {
-            let last = self.preview_revision;
-            let (revision, events) = host
-                .desktop
-                .request(move |a| Ok(a.remote.streams.events(a, last)))
-                .await?;
-            self.preview_revision = revision;
-            return Ok((!events.is_empty()).then(|| chunk(&self.id, json!(events))));
-        }
-        if source::stream(&self.tag) {
-            let v = source::command(host, &self.tag, &self.payload).await?;
-            let sum = digest(&v.to_string());
-            if self.last.replace(sum) == Some(sum) {
-                return Ok(None);
-            }
-            return Ok(Some(chunk(&self.id, json!([v]))));
-        }
+    async fn refresh(&mut self, client: &Client) -> Result<Option<Value>> {
         if terminals::stream(&self.tag) {
-            let Some(values) =
-                terminals::refresh(host, &self.tag, &self.payload, &mut self.cursor)?
-            else {
-                return Ok(None);
-            };
-            if self.tag == terminals::META {
-                let sum = digest(&values.to_string());
-                if self.last.replace(sum) == Some(sum) {
-                    return Ok(None);
-                }
+            let values = terminals::refresh(client, &self.payload, &mut self.cursor)?;
+            return Ok(values.map(|v| chunk(&self.id, v)));
+        }
+        let desktop = &client.desktop;
+        let value = match self.tag.as_str() {
+            SHELL => {
+                let shell = desktop.shell().await?;
+                return Ok(self.shell(shell));
             }
-            return Ok(Some(chunk(&self.id, values)));
-        }
-        if self.tag == LIFECYCLE {
-            return Ok(Some(chunk(&self.id, wire::lifecycle(host.environment))));
-        }
-        let mut v = match self.tag.as_str() {
-            SHELL => host.desktop.shell().await?,
-            THREAD => host.desktop.thread(thread_id(&self.payload)?, None).await?,
-            CONFIG => host.desktop.config(host.environment).await?,
+            THREAD => {
+                let mut thread = desktop.thread(thread_id(&self.payload)?, None).await?;
+                thread["kind"] = json!("snapshot");
+                thread
+            }
+            CONFIG => json!({"config":desktop.config().await?}),
             _ => unreachable!(),
         };
-        if self.tag == SHELL {
-            return Ok(self.shell(v));
-        }
-        let sequence = v.as_object_mut().unwrap().remove("snapshotSequence");
-        let sum = digest(&v.to_string());
+        let sum = digest(&value.to_string());
         if self.last.replace(sum) == Some(sum) {
             return Ok(None);
         }
-        if let Some(sequence) = sequence {
-            v["snapshotSequence"] = sequence;
-        }
-        let marker = json!({"kind":"synchronized","eventLogId":host.desktop.run.to_string()});
-        let values = match self.tag.as_str() {
-            THREAD => {
-                v["kind"] = json!("snapshot");
-                json!([v, marker])
-            }
-            _ => json!([{"version":1,"type":"snapshot","config":v}]),
-        };
-        Ok(Some(chunk(&self.id, values)))
+        Ok(Some(chunk(&self.id, json!([value]))))
     }
 }
 
@@ -140,57 +94,22 @@ fn thread_id(payload: &Value) -> Result<String> {
         .to_owned())
 }
 
-async fn unary(host: &Host, tag: &str, payload: &Value) -> Result<Value> {
-    if tag == "preview.list" {
-        let id = thread_id(payload)?;
-        return host
-            .desktop
-            .request(move |a| Ok(a.remote.streams.list(a, &id)))
-            .await;
-    }
+async fn unary(client: &Client, tag: &str, payload: &Value) -> Result<Value> {
     if tag.starts_with("terminal.") {
-        return terminals::command(host, tag, payload).await;
+        return terminals::command(client, tag, payload).await;
     }
-    let desktop = &host.desktop;
-    if matches!(tag, DISPATCH | LAUNCH) {
-        let message = if tag == LAUNCH || payload["type"] == "thread.create" {
-            &payload["initialMessage"]
-        } else {
-            payload
-        };
-        host.files.retain(message).await?;
-    }
+    let desktop = &client.desktop;
     match tag {
-        "orchestration.getArchivedShellSnapshot" => desktop.archived().await,
-        "attachments.createUploadUrl" => host.files.upload_url(payload).await,
-        "attachments.delete" => host.files.remove(&payload["attachmentId"]).await,
-        "assets.createUrl" => host.files.asset(payload).await,
-        "server.getSettings" => Ok(desktop.config(host.environment).await?["settings"].take()),
-        "server.updateSettings" => {
-            let patch = payload["patch"].clone();
+        "preview.list" => {
+            let id = thread_id(payload)?;
             desktop
-                .request(move |app| super::preferences::update(app, &patch))
-                .await?;
-            Ok(desktop.config(host.environment).await?["settings"].take())
-        }
-        "server.getConfig" => desktop.config(host.environment).await,
-        "server.probe" => {
-            Ok(json!({"serverTime":wire::date(chrono::Utc::now().timestamp_millis())}))
-        }
-        "server.refreshProviders" => {
-            Ok(json!({"providers":desktop.config(host.environment).await?["providers"]}))
-        }
-        "server.getProviderRuntimeModeLimits" => Ok(json!({"limits":[]})),
-        "orchestration.getThreadFamily" => desktop.project(thread_id(payload)?, Read::Family).await,
-        "orchestration.getTurnDiff" | "orchestration.getFullThreadDiff" => {
-            let from = payload["fromTurnCount"].as_u64().unwrap_or_default() as usize;
-            let to = payload["toTurnCount"]
-                .as_u64()
-                .context("Missing review range")? as usize;
-            desktop
-                .project(thread_id(payload)?, Read::Diff { from, to })
+                .request(move |a| Ok(a.remote.streams.list(a, &id)))
                 .await
         }
+        "orchestration.getArchivedShellSnapshot" => desktop.archived().await,
+        "attachments.createUploadUrl" => client.files.upload_url(payload).await,
+        "assets.createUrl" => client.files.asset(payload).await,
+        "orchestration.getThreadFamily" => desktop.project(thread_id(payload)?, Read::Family).await,
         "orchestration.getTurnItem" => {
             let item = payload["itemId"]
                 .as_str()
@@ -202,55 +121,34 @@ async fn unary(host: &Host, tag: &str, payload: &Value) -> Result<Value> {
             Ok(desktop.thread(thread_id(payload)?, None).await?["projection"].take())
         }
         DISPATCH => {
-            desktop
-                .command(payload.clone(), false, host.environment)
-                .await?;
-            Ok(json!({"sequence":wire::sequence()}))
+            let message = if payload["type"] == "thread.create" {
+                &payload["initialMessage"]
+            } else {
+                payload
+            };
+            client.files.retain(message).await?;
+            let id = desktop.command(payload.clone()).await?;
+            Ok(json!({"threadId":id}))
         }
-        LAUNCH => {
-            let id = desktop
-                .command(payload.clone(), true, host.environment)
-                .await?;
-            let projection = desktop.thread(id.clone(), None).await?["projection"].take();
-            Ok(json!({"threadId":id,"projection":projection,"resumed":false}))
-        }
-        _ => bail!("Unavailable on Interlinked"),
+        _ => bail!("Unavailable on this host. Update Interlinked."),
     }
 }
 
-fn failure(id: &Value, tag: &str, p: &Value, err: anyhow::Error) -> Value {
-    let message = err.to_string();
-    let error = match tag {
-        DISPATCH => {
-            json!({"_tag":"OrchestrationV2DispatchCommandError","commandId":p["commandId"],"commandType":p["type"],"message":message})
-        }
-        LAUNCH => {
-            json!({"_tag":"OrchestrationV2ThreadLaunchError","commandId":p["commandId"],"projectId":p["projectId"],"message":message})
-        }
-        t if source::supports(t) => {
-            let scope = if t == "projects.writeFile" {
-                "filesystem:write"
-            } else if t.starts_with("projects.") {
-                "filesystem:read"
-            } else {
-                "source-control:write"
-            };
-            json!({"_tag":"EnvironmentAuthorizationError","message":message,"requiredScope":scope})
-        }
-        t if terminals::stream(t) || t.starts_with("terminal.") => {
-            json!({"_tag":"EnvironmentAuthorizationError","message":message,"requiredScope":"terminal:operate"})
-        }
-        _ => {
-            json!({"_tag":"EnvironmentAuthorizationError","message":message,"requiredScope":"settings:write"})
-        }
-    };
-    json!({"_tag":"Exit","requestId":id,"exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":error}]}})
+fn failure(id: &Value, err: anyhow::Error) -> Value {
+    json!({"_tag":"Exit","requestId":id,"exit":{"_tag":"Failure","message":err.to_string()}})
 }
 
-async fn frame(host: &Host, streams: &mut Vec<Subscription>, m: Value) -> Result<Option<Value>> {
+fn success(id: &Value, value: Value) -> Value {
+    json!({"_tag":"Exit","requestId":id,"exit":{"_tag":"Success","value":value}})
+}
+
+async fn frame(
+    client: &Client,
+    streams: &mut Vec<Subscription>,
+    m: Value,
+) -> Result<Option<Value>> {
     match m["_tag"].as_str() {
         Some("Ping") => return Ok(Some(json!({"_tag":"Pong"}))),
-        Some("Ack") => return Ok(None),
         Some("Interrupt") => {
             streams.retain(|s| s.id != m["requestId"]);
             return Ok(None);
@@ -264,20 +162,13 @@ async fn frame(host: &Host, streams: &mut Vec<Subscription>, m: Value) -> Result
     if !(id.is_string() || id.is_number()) || streams.iter().any(|s| s.id == *id) {
         bail!("Invalid RPC ID");
     }
-    if (matches!(
-        tag,
-        SHELL | THREAD | CONFIG | LIFECYCLE | "subscribePreviewEvents"
-    ) || terminals::stream(tag)
-        || source::stream(tag))
-        && streams.len() < 32
-    {
+    if (matches!(tag, SHELL | THREAD | CONFIG) || terminals::stream(tag)) && streams.len() < 32 {
         if terminals::stream(tag) {
-            if let Err(e) = terminals::command(host, tag, payload).await {
-                return Ok(Some(failure(id, tag, payload, e)));
+            if let Err(e) = terminals::command(client, tag, payload).await {
+                return Ok(Some(failure(id, e)));
             }
         }
         let mut sub = Subscription {
-            preview_revision: 0,
             cursor: None,
             id: id.clone(),
             tag: tag.to_owned(),
@@ -285,16 +176,16 @@ async fn frame(host: &Host, streams: &mut Vec<Subscription>, m: Value) -> Result
             last: None,
             rows: None,
         };
-        let response = match sub.refresh(host).await {
+        let response = match sub.refresh(client).await {
             Ok(value) => value,
-            Err(e) => return Ok(Some(failure(id, tag, payload, e))),
+            Err(e) => return Ok(Some(failure(id, e))),
         };
         streams.push(sub);
         return Ok(response);
     }
-    Ok(Some(match unary(host, tag, payload).await {
-        Ok(value) => json!({"_tag":"Exit","requestId":id,"exit":{"_tag":"Success","value":value}}),
-        Err(e) => failure(id, tag, payload, e),
+    Ok(Some(match unary(client, tag, payload).await {
+        Ok(value) => success(id, value),
+        Err(e) => failure(id, e),
     }))
 }
 
@@ -307,29 +198,34 @@ async fn send(socket: &mut WebSocket, frame: Value) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn socket(host: Arc<Host>, mut socket: WebSocket) {
-    host.desktop.post(|s| {
-        s.remote.connections += 1;
-        s.remote.last_connection = Some(s.now_ms());
-        true
-    });
-    let _ = connected(host.clone(), &mut socket).await;
-    host.desktop.post(|s| {
-        s.remote.connections = s.remote.connections.saturating_sub(1);
-        s.remote.last_connection = Some(s.now_ms());
-        true
-    });
+pub(super) async fn socket(client: Client, mut socket: WebSocket) {
+    let redraw = || client.base().post(|_| true);
+    let online = client.phones.connect(client.phone);
+    redraw();
+    let _ = connected(&client, &mut socket).await;
+    drop(online);
+    redraw();
     let _ = socket.send(Message::Close(None)).await;
 }
 
-async fn connected(host: Arc<Host>, socket: &mut WebSocket) -> Result<()> {
+/// Ends when this phone is forgotten or may do something else, so it reconnects with its new
+/// permissions.
+async fn permissions_changed(client: &Client) {
+    let mut changed = client.phones.changed.subscribe();
+    while client.phones.access_of(client.phone) == Some(client.access) {
+        if changed.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn connected(client: &Client, socket: &mut WebSocket) -> Result<()> {
     let mut source_jobs = tokio::task::JoinSet::new();
-    let mut refresh = tokio::time::interval(Duration::from_secs(12));
-    refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    refresh.tick().await;
-    let mut events = host.shells.updates.subscribe();
+    let revoked = permissions_changed(client);
+    tokio::pin!(revoked);
+    let mut events = client.shells.updates.subscribe();
     let mut streams = vec![];
-    let mut changes = host
+    let mut changes = client
         .desktop
         .request(|s| {
             Ok(s.remote
@@ -361,36 +257,27 @@ async fn connected(host: Arc<Host>, socket: &mut WebSocket) -> Result<()> {
                     _=>continue,
                 };
                 let tag=data["tag"].as_str().unwrap_or_default();
-                if data["_tag"]=="Request" && source::supports(tag) && !source::stream(tag) {
-                    if source_jobs.len()>=12{
-                        send(socket,failure(&data["id"],tag,&data["payload"],anyhow::anyhow!("Too many requests"))).await?;
+                if data["_tag"]=="Request" && source::supports(tag) {
+                    if source_jobs.len()>=12 {
+                        send(socket,failure(&data["id"],anyhow::anyhow!("Too many requests"))).await?;
                         continue
                     }
-                    let h=host.clone();
-                    source_jobs.spawn(async move{
+                    let client=client.clone();
+                    source_jobs.spawn(async move {
                         let id=&data["id"];
-                        let tag=data["tag"].as_str().unwrap();
-                        let p=&data["payload"];
-                        match source::command(&h,tag,p).await{
-                            Ok(value) if tag=="git.runStackedAction"=>vec![chunk(id,json!([value])),json!({"_tag":"Exit","requestId":id,"exit":{"_tag":"Success","value":null}})],
-                            Ok(value)=>vec![json!({"_tag":"Exit","requestId":id,"exit":{"_tag":"Success","value":value}})],
-                            Err(e)=>vec![failure(id,tag,p,e)]
+                        match source::command(&client,data["tag"].as_str().unwrap(),&data["payload"]).await {
+                            Ok(value)=>success(id,value),
+                            Err(e)=>failure(id,e)
                         }
                     });
-                }else if let Some(response)=frame(&host,&mut streams,data).await? {send(socket,response).await?;}
+                } else if let Some(response)=frame(client,&mut streams,data).await? {send(socket,response).await?;}
             }
-            Some(result)=source_jobs.join_next(),if !source_jobs.is_empty()=>{
-                for response in result?{send(socket,response).await?;}
-            }
-            _=refresh.tick(),if host.source=>{
-                for sub in streams.iter_mut().filter(|s|source::stream(&s.tag)){
-                    if let Ok(Some(value))=sub.refresh(&host).await{send(socket,value).await?;}
-                }
-            }
-            event=events.changed(), if host.terminal=>{
+            Some(result)=source_jobs.join_next(),if !source_jobs.is_empty()=>send(socket,result?).await?,
+            _=&mut revoked=>break,
+            event=events.changed(), if client.access.terminal=>{
                 event?;
                 for sub in streams.iter_mut().filter(|s|terminals::stream(&s.tag)){
-                    if let Ok(Some(value))=sub.refresh(&host).await{send(socket,value).await?;}
+                    if let Ok(Some(value))=sub.refresh(client).await{send(socket,value).await?;}
                 }
             }
             changed = async {
@@ -400,8 +287,8 @@ async fn connected(host: Arc<Host>, socket: &mut WebSocket) -> Result<()> {
                 changed?;
                 let revision = *changes.borrow_and_update();
                 for sub in &mut streams {
-                    if terminals::stream(&sub.tag)|| sub.tag==LIFECYCLE || (sub.tag!=THREAD && revision==shell) { continue; }
-                    if let Ok(Some(value))=sub.refresh(&host).await {send(socket,value).await?;}
+                    if terminals::stream(&sub.tag) || (sub.tag!=THREAD && revision==shell) { continue; }
+                    if let Ok(Some(value))=sub.refresh(client).await {send(socket,value).await?;}
                 }
                 shell = revision;
                 next = tokio::time::Instant::now() + Duration::from_millis(350);

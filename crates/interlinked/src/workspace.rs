@@ -73,12 +73,6 @@ pub struct Record {
     pub goal: Option<crate::goal::Goal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fork_run: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub phone_root: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub phone_branch: Option<String>,
     #[serde(skip_serializing_if = "VecDeque::is_empty")]
     pub phone_sends: VecDeque<([u8; 32], [u8; 32], String)>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

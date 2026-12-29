@@ -11,38 +11,46 @@ impl Drop for Host {
     }
 }
 
-#[cfg(target_os = "macos")]
+/// Needs a tailnet with HTTPS certificates, Node, Playwright and Chrome. Uses its own port.
 #[test]
-#[ignore = "uses the T3 Code Effect client over a separate Tailscale port"]
-fn direct_host_serves_a_real_shell_from_a_fixture_home() {
-    let output = Command::new("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
-        .env("TAILSCALE_BE_CLI", "1")
-        .args(["ip", "-4"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let ip = String::from_utf8(output.stdout).unwrap();
-    let busy = std::net::TcpListener::bind((ip.trim(), 0)).unwrap();
-    let port = busy.local_addr().unwrap().port().to_string();
+#[ignore = "serves a fixture home over Tailscale"]
+fn a_host_without_a_window_gives_several_phones_a_real_terminal_and_files() {
     let home = tempfile::tempdir().unwrap();
     let roots = agent_history_lib::fixtures::build_fixture_home(
         home.path(),
         chrono::Utc::now().timestamp_millis(),
     )
     .unwrap();
-    let cli = |arg: &str| {
+    let project = home.path().join("code/acme-api");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("notes.md"), "first draft\n").unwrap();
+    for args in [
+        &["init", "--quiet", "--initial-branch", "main"][..],
+        &["add", "."],
+        &["commit", "--quiet", "--message", "Start"],
+    ] {
+        let status = Command::new("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.test"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&project)
+            .status();
+        assert!(status.unwrap().success());
+    }
+    let cli = |args: &[&str]| {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_interlinked"));
         cmd.env_clear()
             .env("HOME", home.path())
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", std::env::var_os("PATH").unwrap())
             .env("SHELL", "/bin/sh")
-            .env("INTERLINKED_T3_PORT", &port)
-            .arg(arg)
+            .env("INTERLINKED_PHONE_PORT", "3791")
+            .args(args)
             .current_dir(home.path())
             .stdin(Stdio::null());
         cmd
     };
-    let mut host = Host(cli("--serve").spawn().unwrap());
+    assert!(!cli(&["--pair-url"]).status().unwrap().success());
+    let mut host = Host(cli(&["--serve"]).spawn().unwrap());
     for _ in 0..100 {
         assert!(host.0.try_wait().unwrap().is_none());
         if roots.data_dir.join("direct.lock").exists() {
@@ -50,27 +58,37 @@ fn direct_host_serves_a_real_shell_from_a_fixture_home() {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let rejected = cli("--pair-url").output().unwrap();
-    assert!(!rejected.status.success());
-    assert!(String::from_utf8_lossy(&rejected.stderr).contains("Cannot listen"));
-    assert!(host.0.try_wait().unwrap().is_none());
-    drop(busy);
-    let code = cli("--pair-url").arg("--terminal").output().unwrap();
-    assert!(
-        code.status.success(),
-        "{}",
-        String::from_utf8_lossy(&code.stderr)
+    let link = |args: &[&str]| {
+        let link = cli(args).output().unwrap();
+        let error = String::from_utf8_lossy(&link.stderr);
+        assert!(link.status.success(), "{error}");
+        String::from_utf8(link.stdout).unwrap().trim().to_owned()
+    };
+    let first = link(&["--pair-url", "--terminal", "--source-control"]);
+    assert!(first.starts_with("https://") && first.contains(":3791/#pair="));
+    let status = Command::new("node")
+        .arg("tests/phone-work.cjs")
+        .env("PAIRING", first)
+        .status();
+    assert!(status.unwrap().success());
+    assert_eq!(
+        std::fs::read_to_string(project.join("notes.md")).unwrap(),
+        "first draft\nfrom the phone\n"
     );
-    let url = String::from_utf8(code.stdout).unwrap();
-    let client = Command::new("bun")
-        .args(["-e", include_str!("t3-terminal.ts")])
-        .env("PAIR_URL", url.trim())
-        .current_dir(std::env::var("T3_CONTRACTS").unwrap())
-        .status()
-        .unwrap();
-    assert!(client.success());
-    assert!(!cli("--pair-url").output().unwrap().status.success());
-    assert!(cli("--forget-phone").status().unwrap().success());
+    let second = link(&["--pair-url"]);
+    let (url, code) = second.split_once("/#pair=").unwrap();
+    let body = serde_json::json!({"code":code,"name":"iPad"}).to_string();
+    let reply = Command::new("curl")
+        .args(["--fail", "--silent", "--max-time", "40", "--json", &body])
+        .arg(format!("{url}/api/pair"))
+        .status();
+    assert!(reply.unwrap().success());
+    let unnamed = cli(&["--forget-phone"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&unnamed.stderr).contains("iPhone, iPad"));
+    assert!(cli(&["--forget-phone", "ipad"]).status().unwrap().success());
+    assert!(cli(&["--forget-phone"]).status().unwrap().success());
+    let last = cli(&["--forget-phone"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&last.stderr).contains("No phones are paired"));
 }
 
 #[test]

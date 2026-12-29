@@ -1,4 +1,7 @@
-use super::{bridge, server::Host, wire};
+use super::{
+    bridge,
+    server::{Client, Host},
+};
 use crate::{browser::Event, catalog::SessionKey, state::App};
 use anyhow::{ensure, Context, Result};
 use axum::{
@@ -12,17 +15,11 @@ use axum::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{
-    collections::{BTreeMap, VecDeque},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 #[derive(Default)]
 pub(crate) struct Tabs {
     tabs: BTreeMap<u64, (SessionKey, Value)>,
-    revision: u64,
-    history: VecDeque<Value>,
 }
 impl Tabs {
     pub fn ids(&self) -> impl Iterator<Item = u64> + '_ {
@@ -45,30 +42,13 @@ impl Tabs {
         })
     }
     pub(super) fn list(&self, app: &App, thread: &str) -> Value {
-        let sessions: Vec<_> = self
+        let tabs: Vec<_> = self
             .tabs
             .iter()
             .filter(|(id, _)| self.contains(app, thread, **id))
             .map(|(_, (_, s))| s)
             .collect();
-        json!({"revision":self.revision,"serverEpoch":app.remote.run.unwrap_or_default().to_string(),"sessions":sessions})
-    }
-    pub(super) fn events(&self, app: &App, last: u64) -> (u64, Vec<Value>) {
-        let events = self
-            .history
-            .iter()
-            .filter(|e| {
-                e["revision"].as_u64().unwrap_or_default() > last
-                    && (e["type"] == "closed"
-                        || self.contains(
-                            app,
-                            e["threadId"].as_str().unwrap(),
-                            e["tabId"].as_str().unwrap().parse().unwrap(),
-                        ))
-            })
-            .cloned()
-            .collect();
-        (self.revision, events)
+        json!({"tabs":tabs})
     }
 }
 impl App {
@@ -79,26 +59,14 @@ impl App {
         }
         ensure!(
             closing || Tabs::visible(self, &key),
-            "Pair T3 Mobile, allow phone terminals and share this computer first."
+            "Allow a phone to use the terminal in Settings → Phones, and share this computer first."
         );
-        let now = wire::date(self.now_ms());
-        let thread = bridge::thread_id(self, &key);
-        let epoch = self.remote.run.unwrap_or_default().to_string();
-        let tabs = &mut self.remote.streams;
-        tabs.revision += 1;
-        let mut event = json!({"threadId":thread,"tabId":id.to_string(),"createdAt":now,"serverEpoch":epoch,"revision":tabs.revision,"type":"closed"});
         if closing {
-            tabs.tabs.remove(&id);
+            self.remote.streams.tabs.remove(&id);
         } else {
-            let snapshot = json!({"threadId":thread,"tabId":id.to_string(),"navStatus":{"_tag":"Success","url":url,"title":"Interlinked · Live view"},
-            "canGoBack":false,"canGoForward":false,"runtime":"server","headless":true,"updatedAt":now});
-            tabs.tabs.insert(id, (key, snapshot.clone()));
-            event["type"] = json!("opened");
-            event["snapshot"] = snapshot;
-        }
-        tabs.history.push_back(event);
-        if tabs.history.len() > 128 {
-            tabs.history.pop_front();
+            let thread = bridge::thread_id(self, &key);
+            let tab = json!({"threadId":thread,"tabId":id.to_string(),"url":url});
+            self.remote.streams.tabs.insert(id, (key, tab));
         }
         self.remote.notify(false);
         Ok(())
@@ -108,7 +76,7 @@ impl App {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Target {
-    ws_ticket: String,
+    ticket: String,
     thread_id: String,
     tab_id: u64,
     max_width: Option<u64>,
@@ -119,19 +87,19 @@ pub(super) async fn upgrade(
     Query(q): Query<Target>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    if !host.terminal || !host.valid_media(&q.ws_ticket).await {
+    let Some(client) = host.redeem(&q.ticket, true).await else {
         return StatusCode::UNAUTHORIZED.into_response();
-    }
-    let Ok(slot) = host.tunnels.clone().try_acquire_owned() else {
+    };
+    let Ok(slot) = host.previews.clone().try_acquire_owned() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     ws.max_message_size(8192)
         .on_upgrade(move |socket| async move {
             let _slot = slot;
-            let _ = serve(host, socket, q).await;
+            let _ = serve(client, socket, q).await;
         })
 }
-async fn serve(host: Arc<Host>, mut socket: WebSocket, q: Target) -> Result<()> {
+async fn serve(client: Client, mut socket: WebSocket, q: Target) -> Result<()> {
     let id = q.tab_id;
     let width = q.max_width.unwrap_or(1024).clamp(128, 1440);
     let mut paused = q.paused.unwrap_or(false);
@@ -139,7 +107,6 @@ async fn serve(host: Arc<Host>, mut socket: WebSocket, q: Target) -> Result<()> 
     let mut size = Value::Null;
     let mut clock = tokio::time::interval(Duration::from_millis(250));
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    socket.send(Message::Text(json!({"type":"control","canOperate":false,"controller":"unclaimed","generation":1,"dialog":null}).to_string().into())).await?;
     loop {
         tokio::select! {
             msg=socket.recv()=>match msg{
@@ -153,17 +120,17 @@ async fn serve(host: Arc<Host>, mut socket: WebSocket, q: Target) -> Result<()> 
                 _=>break
             },
             _=clock.tick()=>{
-                if !host.valid_media(&q.ws_ticket).await{break;}
+                if !client.phones.access_of(client.phone).is_some_and(|a|a.terminal){break;}
                 let thread=q.thread_id.clone();
                 let capture=!paused&&!waiting;
-                let frame=host.desktop.request(move|a|{
+                let frame=client.desktop.request(move|a|{
                     ensure!(a.remote.streams.contains(a,&thread,id),"Tab no longer shared");
                     Ok(capture.then(||a.stream_frame(id,width)))
                 }).await?;
                 let Some((request,rx))=frame else{continue};
                 let response=tokio::task::spawn_blocking(move||rx.recv_timeout(Duration::from_secs(3))).await?;
                 let Ok(response)=response else{
-                    host.desktop.post(move|a|{a.browser_event(Event::Expired(request));false});break
+                    client.desktop.post(move|a|{a.browser_event(Event::Expired(request));false});break
                 };
                 let body:Value=serde_json::from_str(&response)?;
                 let viewport=json!({"type":"viewport","width":body["width"],"height":body["height"]});
@@ -193,10 +160,8 @@ mod tests {
         let tabs = &s.remote.streams;
         assert!(tabs.contains(&s, &thread, 42));
         assert!(!tabs.contains(&s, "different", 42));
-        assert_eq!(tabs.list(&s, &thread)["sessions"][0]["runtime"], "server");
-        assert_eq!(tabs.events(&s, 0).1[0]["type"], "opened");
+        assert_eq!(tabs.list(&s, &thread)["tabs"][0]["tabId"], "42");
         s.set_phone_tab(42, key, String::new()).unwrap();
         assert!(!s.remote.streams.contains(&s, &thread, 42));
-        assert_eq!(s.remote.streams.events(&s, 1).1[0]["type"], "closed");
     }
 }

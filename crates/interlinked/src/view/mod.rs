@@ -2,7 +2,7 @@
 //! the overlays (search palette, dialogs, toasts).
 
 mod composer;
-mod glyphs;
+pub(crate) mod glyphs;
 pub mod labels;
 mod models;
 mod overlays;

@@ -176,7 +176,7 @@ fn serve() -> Result<()> {
     }
     let mut app = App::new(roots, None, None, true);
     app.restore_computers();
-    app.start_remote(false);
+    app.start_remote();
     let start = Instant::now();
     while !active(&ui)? {
         let clock = start.elapsed().as_secs_f64();
@@ -211,13 +211,14 @@ pub fn command() -> Option<Result<()>> {
         "--serve" => Some(crate::remote::direct::serve()),
         mode @ ("--pair" | "--pair-url") => {
             let flags: Vec<_> = args.collect();
-            Some(crate::remote::direct::pair(
-                flags.iter().any(|a| a == "--terminal"),
-                flags.iter().any(|a| a == "--source-control"),
-                mode == "--pair-url",
-            ))
+            let access = crate::remote::Access {
+                terminal: flags.iter().any(|a| a == "--terminal"),
+                source: flags.iter().any(|a| a == "--source-control"),
+                manage: false,
+            };
+            Some(crate::remote::direct::pair(access, mode == "--pair-url"))
         }
-        "--forget-phone" => Some(crate::remote::direct::revoke()),
+        "--forget-phone" => Some(crate::remote::direct::forget(args.next().as_deref())),
         _ => None,
     }
 }

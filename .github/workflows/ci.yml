@@ -48,7 +48,7 @@ jobs:
           path: target/${{ matrix.target }}/release/${{ matrix.binary }}
           if-no-files-found: error
 
-      - name: Build independent T3 host
+      - name: Build standalone host
         run: cargo build --locked --profile service -p interlinked --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:

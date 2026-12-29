@@ -276,7 +276,7 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
             },
             Binding {
                 command: Command::Remote,
-                description: "T3 Remote pairing",
+                description: "Pair and manage phones",
                 keys: &[],
             },
             Binding {

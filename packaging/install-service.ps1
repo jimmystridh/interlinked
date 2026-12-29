@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param([string] $Executable = "$HOME\.local\bin\interlinked.exe")
 $ErrorActionPreference = 'Stop'
-$taskName = 'Interlinked-T3'
+$taskName = 'Interlinked'
+$formerName = 'Interlinked-T3'
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $binary = (Get-Item -LiteralPath $Executable).FullName
 $action = New-ScheduledTaskAction -Execute $binary -Argument '--serve' -WorkingDirectory $HOME
@@ -15,6 +16,11 @@ $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) 
 $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 if ($existing -and ($existing.Actions.Execute -ne $binary -or $existing.Actions.Arguments -ne '--serve')) {
     throw 'The task name is in use by another command.'
+}
+$former = Get-ScheduledTask -TaskName $formerName -ErrorAction SilentlyContinue
+if ($former -and $former.Actions.Arguments -eq '--serve') {
+    Stop-ScheduledTask -TaskName $formerName
+    Unregister-ScheduledTask -TaskName $formerName -Confirm:$false
 }
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName $taskName

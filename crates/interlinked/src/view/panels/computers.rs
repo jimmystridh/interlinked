@@ -97,9 +97,9 @@ pub fn view(s: &App, k: &'static Kit) -> El {
             controls = controls.child(action(
                 k,
                 if c.host.shared {
-                    "✓ Shared with T3"
+                    "✓ Shared with phones"
                 } else {
-                    "Share with T3"
+                    "Share with phones"
                 },
                 move |s| s.share_computer(&share),
             ));
@@ -123,7 +123,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
             let dest = name.clone();
             item = item
                 .child(controls)
-                .child(action(k, "Pair phone directly…", move |s| {
+                .child(action(k, "Pair a phone with it…", move |s| {
                     s.prepare_direct(&dest)
                 }));
             if let Some(card) = machines.direct.as_ref().filter(|v| v.name == *name) {
@@ -133,21 +133,21 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                     item = item.child(
                         line()
                             .child(
-                                rune_kit::Switch::new(card.source)
+                                rune_kit::Switch::new(card.access.source)
                                     .label("Files and Git")
                                     .on_toggle(|s: &mut App| {
                                         if let Some(card) = s.computers.direct.as_mut() {
-                                            card.source = !card.source
+                                            card.access.source ^= true
                                         }
                                     })
                                     .build(k),
                             )
                             .child(
-                                rune_kit::Switch::new(card.terminal)
+                                rune_kit::Switch::new(card.access.terminal)
                                     .label("Terminal")
                                     .on_toggle(|s: &mut App| {
                                         if let Some(card) = s.computers.direct.as_mut() {
-                                            card.terminal = !card.terminal
+                                            card.access.terminal ^= true
                                         }
                                     })
                                     .build(k),
@@ -158,6 +158,9 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 }
                 buttons = buttons.child(action(k, "Close", |s| s.computers.direct = None));
                 item = item.child(note(k, &card.message));
+                if let Some(code) = &card.code {
+                    item = item.child(super::phones::code(k, code));
+                }
                 if let Some(qr) = &card.qr {
                     item = item.child(
                         row()

@@ -12,58 +12,66 @@ pub(super) fn fixture() -> App {
     app
 }
 
-pub(super) fn start(app: &mut App, ip: Ipv4Addr) -> String {
-    start_client(app, ip, false)
-}
-
-pub(super) fn start_client(app: &mut App, ip: Ipv4Addr, mobile: bool) -> String {
-    let source = app.remote.source;
-    let terminal = app.remote.terminal;
+/// Serves the fixture on loopback and returns a pairing link.
+pub(super) fn start(app: &mut App) -> String {
     let run = Uuid::new_v4();
     let desktop = Desktop {
         out: app.workers.outbox(),
         run,
+        access: None,
     };
     let (tx, rx) = oneshot::channel();
+    let phones = Phones::load(&app.roots.data_dir).unwrap();
     app.remote = Remote {
-        source,
-        terminal,
+        phones: Some(phones.clone()),
         run: Some(run),
         _stop: Some(tx),
         ..Default::default()
     };
-    let mut store = Store::load(&app.roots.data_dir).unwrap();
-    store.pair_mobile = mobile;
-    let code = secret();
-    if source || terminal {
-        store.bootstrap = Some(direct::Pairing {
-            terminal,
-            source,
-            digest: digest(&code),
-            until: Utc::now().timestamp() + 120,
-        });
-    }
-    let addr = SocketAddr::from((ip, 0));
-    std::thread::spawn(move || {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(server::serve(desktop, addr, store, rx))
-            .unwrap();
+    std::thread::spawn({
+        let phones = phones.clone();
+        move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    server::serve(desktop, phones, Some(listener), rx).await
+                })
+                .unwrap();
+        }
     });
+    let code = phones.open_pairing();
+    app.remote.code = Some(code.clone());
     let started = Instant::now();
     loop {
         app.drain();
-        if let Some(addr) = app.remote.address.filter(|_| source || terminal) {
-            return format!("http://{addr}/#token={code}");
-        }
-        if let Some(url) = app.remote.pairing_url.take() {
-            return url;
+        if let Some(url) = &app.remote.url {
+            return site::pairing_link(url, &code);
         }
         assert!(started.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// Another code for a server that is already running.
+fn pair_again(app: &mut App) -> String {
+    let code = app.remote.phones.as_ref().unwrap().open_pairing();
+    site::pairing_link(app.remote.url.as_ref().unwrap(), &code)
+}
+
+fn wait<T: Send + 'static>(
+    app: &mut App,
+    job: impl std::future::Future<Output = T> + Send + 'static,
+) -> T {
+    pump(app, move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(job)
+    })
 }
 
 pub(super) fn pump<T>(app: &mut App, job: impl FnOnce() -> T + Send + 'static) -> T
@@ -81,22 +89,109 @@ where
     handle.join().unwrap()
 }
 
-#[test]
-fn pairing_is_opt_in_and_only_tailnet_addresses_are_accepted() {
-    let mut app = fixture();
-    app.start_remote(true);
-    assert!(!app.remote.started());
-    for ip in [
-        "127.0.0.1",
-        "0.0.0.0",
-        "10.0.0.1",
-        "100.63.255.255",
-        "100.128.0.1",
-    ] {
-        assert!(!tailnet(ip.parse().unwrap()));
+struct Paired {
+    base: String,
+    token: String,
+    http: reqwest::Client,
+}
+
+impl Paired {
+    async fn new(link: String) -> Self {
+        let (base, code) = link.split_once("/#pair=").unwrap();
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let pair = |code: &str| {
+            http.post(format!("{base}/api/pair"))
+                .json(&json!({"code":code,"name":"iPhone"}))
+        };
+        assert_eq!(pair("wrong").send().await.unwrap().status(), 401);
+        let foreign = pair(code).header("origin", "http://other.example");
+        assert_eq!(foreign.send().await.unwrap().status(), 403);
+        let reply = pair(code).send().await.unwrap();
+        let reply = reply.json::<Value>().await.unwrap();
+        assert_eq!(pair(code).send().await.unwrap().status(), 401);
+        Self {
+            base: base.into(),
+            token: reply["token"].as_str().unwrap().into(),
+            http,
+        }
     }
-    assert!(tailnet("100.64.1.2".parse().unwrap()));
-    assert!(tailnet("100.127.255.254".parse().unwrap()));
+
+    async fn session(&self) -> Value {
+        let request = self.http.get(format!("{}/api/session", self.base));
+        let reply = request.bearer_auth(&self.token).send().await.unwrap();
+        reply.json().await.unwrap()
+    }
+
+    async fn ticket(&self, kind: &str) -> std::result::Result<String, u16> {
+        let request = self.http.post(format!("{}/api/ticket{kind}", self.base));
+        let reply = request.bearer_auth(&self.token).send().await.unwrap();
+        if !reply.status().is_success() {
+            return Err(reply.status().as_u16());
+        }
+        let body = reply.json::<Value>().await.unwrap();
+        Ok(body["ticket"].as_str().unwrap().into())
+    }
+
+    fn socket(&self, path: &str) -> String {
+        format!("{}{path}", self.base.replacen("http", "ws", 1))
+    }
+
+    async fn connect(&self) -> Socket {
+        let ticket = self.ticket("").await.unwrap();
+        let url = self.socket(&format!("/ws?ticket={ticket}"));
+        let (socket, _) = connect_async(&url).await.unwrap();
+        assert!(connect_async(&url).await.is_err());
+        Socket { socket, next: 0 }
+    }
+}
+
+struct Socket {
+    socket: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    next: u64,
+}
+
+impl Socket {
+    async fn ask(&mut self, tag: &str, payload: Value) -> Value {
+        self.next += 1;
+        let request = json!({"_tag":"Request","id":self.next,"tag":tag,"payload":payload});
+        let request = Frame::text(request.to_string());
+        self.socket.send(request).await.unwrap();
+        loop {
+            let frame = self.socket.next().await.unwrap().unwrap();
+            let Ok(reply) = serde_json::from_str::<Value>(frame.to_text().unwrap_or_default())
+            else {
+                continue;
+            };
+            if reply["requestId"] == self.next {
+                return reply;
+            }
+        }
+    }
+
+    async fn closed(mut self) -> bool {
+        let end = async {
+            while let Some(Ok(frame)) = self.socket.next().await {
+                if frame.is_close() {
+                    break;
+                }
+            }
+        };
+        let limit = Duration::from_secs(5);
+        tokio::time::timeout(limit, end).await.is_ok()
+    }
+}
+
+#[test]
+fn pairing_is_unavailable_in_the_demo() {
+    let mut app = fixture();
+    app.pair_phone();
+    assert!(!app.remote.started() && app.remote.code.is_none());
 }
 
 #[test]
@@ -104,142 +199,98 @@ fn one_time_pairing_and_socket_ticket_reach_the_same_session() {
     let mut app = fixture();
     let selected = app.selected.clone().unwrap();
     app.composers.get_mut(&selected).unwrap().draft = rune::TextEdit::new("Mac draft");
-    let url = start(&mut app, Ipv4Addr::LOCALHOST);
-    let token = pump(&mut app, move || {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(client(url))
-    });
+    let url = start(&mut app);
+    let id = bridge::thread_id(&app, &selected);
+    let token = wait(&mut app, client(url, id));
     assert!(app.remote.paired);
-    assert!(app.remote.last_connection.is_some());
-    assert!(app.remote.qr.is_none());
+    assert!(app.remote.qr.is_none() && app.remote.code.is_none());
     assert_eq!(app.selected.as_ref(), Some(&selected));
     let c = &app.composers[&selected];
     assert_eq!(c.draft.text, "Mac draft");
     assert_eq!(c.generation, 1);
     assert_eq!(c.preview.as_ref().unwrap().prompt, "From the phone");
-    let saved = std::fs::read_to_string(app.roots.data_dir.join(FILE)).unwrap();
-    assert!(!saved.contains(&token));
-    assert_eq!(
-        Store::load(&app.roots.data_dir)
-            .unwrap()
-            .grant
-            .unwrap()
-            .digest,
-        digest(&token)
-    );
+    let phones = app.remote.phones.clone().unwrap();
+    let (phone, _) = phones.list().remove(0);
+    assert!(phone.seen.is_some());
     let stale = Desktop {
         out: app.workers.outbox(),
         run: app.remote.run.unwrap(),
+        access: None,
     };
-    app.stop_remote();
-    assert!(Store::load(&app.roots.data_dir).unwrap().grant.is_none());
+    app.demo = None;
+    app.forget_phone(phone.id);
+    assert!(phones.authorize(&token).is_none());
+    assert!(!app.remote.started() && !app.remote.paired);
     stale.post(|_| panic!("revoked generation"));
     app.drain();
 }
 
-async fn client(url: String) -> String {
-    let (base, token, http) = exchange(&url).await;
-    let token = token.as_str();
-    let shell = format!("{base}/api/orchestration/shell");
-    assert_eq!(
-        http.post(format!("{base}/api/auth/websocket-ticket/media"))
-            .bearer_auth(token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        401
-    );
-    let state = http
-        .get(format!("{base}/api/auth/session"))
-        .bearer_auth(token)
-        .send()
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
-    assert_eq!(state["auth"]["serverUpdateScope"], "environment:maintain");
-    assert_eq!(
-        state["scopes"],
-        json!(["orchestration:read", "orchestration:operate"])
-    );
-    assert!(state.get("permissions").is_none());
-    let snapshot = http
-        .get(&shell)
-        .bearer_auth(token)
-        .send()
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
-    let rows = snapshot["threads"].as_array().unwrap();
-    let id = &rows
-        .iter()
-        .find(|r| {
-            r["title"]
-                .as_str()
-                .is_some_and(|s| s.contains("Fix flaky webhook"))
-        })
-        .unwrap()["id"];
-    let ticket = http
-        .post(format!("{base}/api/auth/websocket-ticket/rpc"))
-        .bearer_auth(token)
-        .send()
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
-    let ws = format!(
-        "{}/ws?orchestrationProtocol=2&wsTicket={}",
-        base.replacen("http", "ws", 1),
-        ticket["ticket"].as_str().unwrap()
-    );
-    let anonymous = format!("{}/ws", base.replacen("http", "ws", 1));
-    assert!(connect_async(anonymous).await.is_err());
-    let (mut socket, _) = connect_async(&ws).await.unwrap();
-    assert!(connect_async(&ws).await.is_err());
+async fn client(link: String, id: String) -> String {
+    let phone = Paired::new(link).await;
+    let session = phone.session().await;
+    assert_eq!(session["name"], "iPhone");
+    assert_eq!(session["access"]["terminal"], false);
+    assert_eq!(phone.ticket("/preview").await, Err(401));
+    assert!(connect_async(phone.socket("/ws?ticket=")).await.is_err());
+    let mut socket = phone.connect().await;
+    let config = socket.ask("subscribeServerConfig", json!({})).await;
+    let providers = config["values"][0]["config"]["providers"].as_array();
+    assert_eq!(providers.unwrap().len(), crate::models::PROVIDERS.len());
+    let thread = json!({"threadId":id});
+    let thread = socket.ask("orchestration.subscribeThread", thread).await;
+    let thread = &thread["values"][0];
+    assert_eq!(thread["projection"]["thread"]["id"], id);
+    assert_eq!(thread["draft"], "Mac draft");
     let dispatch = json!({"type":"message.dispatch","threadId":id,"commandId":"send","messageId":"m","text":"From the phone",
         "attachments":[],"dispatchMode":{"type":"start_immediately"}});
-    for (n, (tag, payload)) in [
-        ("subscribeServerConfig", json!({})),
-        ("orchestration.subscribeThread", json!({"threadId":id})),
-        ("orchestration.dispatchCommand", dispatch.clone()),
-        ("orchestration.dispatchCommand", dispatch),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let request = json!({"_tag":"Request","id":n,"tag":tag,"payload":payload,"headers":[]});
-        socket.send(Frame::text(request.to_string())).await.unwrap();
-        loop {
-            let frame = socket.next().await.unwrap().unwrap();
-            let reply: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
-            if reply["requestId"] != n {
-                continue;
-            }
-            if n == 0 {
-                assert_eq!(
-                    reply["values"][0]["config"]["providers"]
-                        .as_array()
-                        .unwrap()
-                        .len(),
-                    crate::models::PROVIDERS.len()
-                );
-            } else if n == 1 {
-                assert_eq!(reply["values"][0]["projection"]["thread"]["id"], *id);
-            } else {
-                assert_eq!(reply["exit"]["_tag"], "Success", "{reply}");
-            }
-            break;
-        }
+    for _ in 0..2 {
+        let reply = socket.ask("orchestration.dispatchCommand", dispatch.clone());
+        let reply = reply.await;
+        assert_eq!(reply["exit"]["_tag"], "Success", "{reply}");
     }
-    token.to_string()
+    phone.token
+}
+
+#[test]
+fn each_phone_has_its_own_permissions_and_forgetting_one_leaves_the_other_connected() {
+    let mut app = fixture();
+    let id = bridge::thread_id(&app, app.selected.as_ref().unwrap());
+    let link = start(&mut app);
+    let first = wait(&mut app, Paired::new(link));
+    let link = pair_again(&mut app);
+    let second = wait(&mut app, Paired::new(link));
+    let phones = app.remote.phones.clone().unwrap();
+    let ids: Vec<_> = phones.list().iter().map(|(p, _)| p.id).collect();
+    app.demo = None;
+    app.change_phone(ids[0], |a| a.manage = true);
+    assert!(app.remote.manage);
+    let mode = move |n: &str| json!({"type":"thread.runtime-mode.set","threadId":id,"commandId":n,"runtimeMode":"full-access"});
+    let dispatch = "orchestration.dispatchCommand";
+    let (allowed, refused, mut one, mut two) = wait(&mut app, async move {
+        let mut one = first.connect().await;
+        let mut two = second.connect().await;
+        let refused = two.ask(dispatch, mode("two")).await;
+        let allowed = one.ask(dispatch, mode("one")).await;
+        (allowed, refused, one, two)
+    });
+    assert_eq!(allowed["exit"]["_tag"], "Success", "{allowed}");
+    assert_eq!(refused["exit"]["_tag"], "Failure", "{refused}");
+    assert!(phones.list().iter().all(|(_, online)| *online));
+
+    app.change_phone(ids[1], |a| a.source = true);
+    app.forget_phone(ids[0]);
+    assert!(app.remote.started() && app.remote.paired && !app.remote.manage);
+    let ended = wait(&mut app, async move {
+        // The changed phone reconnects to pick up its new permissions.
+        (
+            one.socket.send(Frame::Ping(Default::default())).await.ok(),
+            one.closed().await,
+            two.socket.flush().await.ok(),
+            two.closed().await,
+        )
+    });
+    assert!(ended.1 && ended.3);
+    assert_eq!(phones.list().len(), 1);
 }
 
 #[test]
@@ -260,7 +311,7 @@ fn phone_mcp_confirmation_has_no_text_input_or_session_grant() {
         });
     let row = bridge::row(&app, app.catalog.live().get(&key).unwrap());
     let id = row.pending.as_ref().unwrap().id.clone();
-    let snapshot = wire::thread(Uuid::nil(), row, &Default::default(), None, None).unwrap();
+    let snapshot = wire::thread(row, &Default::default(), None, None).unwrap();
     let req = snapshot["projection"]["turnItems"]
         .as_array()
         .unwrap()
@@ -309,12 +360,12 @@ fn remote_decisions_are_scoped_to_the_current_request_and_never_raise_the_mode()
             answer: send,
         });
     let mut cmd = json!({"type":"runtime-request.respond","threadId":id,"requestId":"stale","commandId":"a","decision":"accept"});
-    assert!(bridge::execute(&mut app, &cmd, false, [0; 32]).is_err());
+    assert!(bridge::execute(&mut app, &cmd, [0; 32]).is_err());
     assert!(receive.try_recv().is_err());
     cmd["requestId"] = json!(bridge::request_id(&app, &key, 9));
-    bridge::execute(&mut app, &cmd, false, [0; 32]).unwrap();
+    bridge::execute(&mut app, &cmd, [0; 32]).unwrap();
     assert_eq!(receive.try_recv(), Ok(Reply::Allow));
-    assert!(bridge::execute(&mut app,&json!({"type":"thread.runtime-mode.set","threadId":id,"commandId":"b","runtimeMode":"full-access"}),false,[1;32]).is_err());
+    assert!(bridge::execute(&mut app,&json!({"type":"thread.runtime-mode.set","threadId":id,"commandId":"b","runtimeMode":"full-access"}), [1;32]).is_err());
 }
 
 #[test]
@@ -343,13 +394,10 @@ fn the_phone_cannot_answer_private_questions_or_reply_to_the_wrong_id() {
             json!({"tests":["a","b"]}),
         ] {
             cmd["answers"] = answers;
-            assert!(bridge::execute(&mut app, &cmd, false, [0; 32]).is_err());
+            assert!(bridge::execute(&mut app, &cmd, [0; 32]).is_err());
         }
         cmd["answers"] = json!({"tests":"All"});
-        assert_eq!(
-            bridge::execute(&mut app, &cmd, false, [0; 32]).is_err(),
-            secret
-        );
+        assert_eq!(bridge::execute(&mut app, &cmd, [0; 32]).is_err(), secret);
         if secret {
             assert!(receive.try_recv().is_err());
             app.composers.get_mut(&key).unwrap().approvals.clear();
@@ -372,9 +420,9 @@ fn phone_keeps_live_sessions_and_drafts_while_desktop_browses_the_archive() {
     assert!(app.catalog.get(&live).is_none());
     assert_eq!(bridge::lookup(&app, &id).unwrap(), live);
     assert!(app.can_send(&live));
-    let new = json!({"commandId":"create","threadId":"phone","projectId":wire::project_id(&path),
+    let new = json!({"type":"thread.create","commandId":"create","threadId":"phone","projectId":wire::project_id(&path),
         "modelSelection":{"instanceId":"codex","model":wire::DEFAULT},"runtimeMode":"approval-required","interactionMode":"default"});
-    bridge::execute(&mut app, &new, true, [1; 32]).unwrap();
+    bridge::execute(&mut app, &new, [1; 32]).unwrap();
     let draft = bridge::lookup(&app, "phone").unwrap();
     assert!(app.catalog.get(&draft).is_none());
     assert_eq!(app.scope, SessionScope::Archive);
@@ -398,20 +446,20 @@ fn the_phone_loses_access_to_existing_threads_and_projects_when_sharing_stops() 
     let id = format!("{}-{}", key.harness.badge(), key.id);
     let path = entry.meta.path.unwrap();
     let mut visit = json!({"type":"thread.visit","threadId":id,"commandId":"visit"});
-    let new = json!({"commandId":"create","threadId":"phone","projectId":wire::project_id(&path),
+    let new = json!({"type":"thread.create","commandId":"create","threadId":"phone","projectId":wire::project_id(&path),
         "modelSelection":{"instanceId":"codex","model":wire::DEFAULT},"runtimeMode":"approval-required","interactionMode":"default"});
-    assert!(bridge::execute(&mut app, &visit, false, [0; 32]).is_err());
-    assert!(bridge::execute(&mut app, &new, true, [1; 32]).is_err());
+    assert!(bridge::execute(&mut app, &visit, [0; 32]).is_err());
+    assert!(bridge::execute(&mut app, &new, [1; 32]).is_err());
     app.share_computer("dev-linux");
-    bridge::execute(&mut app, &visit, false, [0; 32]).unwrap();
-    bridge::execute(&mut app, &new, true, [1; 32]).unwrap();
+    bridge::execute(&mut app, &visit, [0; 32]).unwrap();
+    bridge::execute(&mut app, &new, [1; 32]).unwrap();
     app.share_computer("dev-linux");
     for thread in [id.as_str(), "phone"] {
         visit["threadId"] = json!(thread);
         visit["commandId"] = json!("revisit");
-        assert!(bridge::execute(&mut app, &visit, false, [2; 32]).is_err());
+        assert!(bridge::execute(&mut app, &visit, [2; 32]).is_err());
         let send = json!({"type":"message.dispatch","threadId":thread,"commandId":"message","messageId":"m","text":"Work"});
-        assert!(bridge::execute(&mut app, &send, false, [3; 32]).is_err());
+        assert!(bridge::execute(&mut app, &send, [3; 32]).is_err());
     }
     assert!(!app.running(&key));
 }
@@ -423,9 +471,8 @@ fn a_paired_phone_can_still_send_the_previous_default_model_id() {
     let id = format!("{}-{}", key.harness.badge(), key.id);
     let command = json!({"commandId":"default","threadId":id,"type":"thread.model-selection.set",
         "modelSelection":{"instanceId":wire::instance(key.harness),"model":"meta-harness-default"}});
-    bridge::execute(&mut app, &command, false, [4; 32]).unwrap();
+    bridge::execute(&mut app, &command, [4; 32]).unwrap();
     assert!(app.choice(&key).model().is_none());
-    assert_eq!(wire::descriptor(Uuid::nil())["label"], "Interlinked");
 }
 
 #[test]
@@ -433,175 +480,20 @@ fn launching_uses_a_catalog_folder_and_does_not_change_desktop_selection() {
     let mut app = fixture();
     let selected = app.selected.clone();
     let path = app.selected_entry().unwrap().meta.path.as_deref().unwrap();
-    let mut cmd = json!({"commandId":"new","threadId":"phone","projectId":"arbitrary","modelSelection":{"instanceId":"claudeAgent","model":wire::DEFAULT},
-        "runtimeMode":"approval-required","interactionMode":"default","workspaceStrategy":{"type":"root"},"initialMessage":{"text":"Hello","attachments":[]}});
+    let mut cmd = json!({"type":"thread.create","commandId":"new","threadId":"phone","projectId":"arbitrary","modelSelection":{"instanceId":"claudeAgent","model":wire::DEFAULT},
+        "runtimeMode":"approval-required","interactionMode":"default","initialMessage":{"text":"Hello","attachments":[]}});
     let project = wire::project_id(path);
-    assert!(bridge::execute(&mut app, &cmd, true, [3; 32]).is_err());
+    assert!(bridge::execute(&mut app, &cmd, [3; 32]).is_err());
     cmd["projectId"] = json!(project);
-    bridge::execute(&mut app, &cmd, true, [4; 32]).unwrap();
+    bridge::execute(&mut app, &cmd, [4; 32]).unwrap();
     assert_eq!(selected, app.selected);
     assert!(app
         .composers
         .values()
         .any(|c| c.record.remote_id.as_deref() == Some("phone") && c.running()));
     app.remote.commands = Default::default();
-    assert_eq!(
-        bridge::execute(&mut app, &cmd, true, [4; 32]).unwrap(),
-        "phone"
-    );
-    assert!(bridge::execute(&mut app, &cmd, true, [5; 32]).is_err());
-}
-
-#[test]
-#[ignore = "requires a T3 Code checkout with the contracts dependencies installed"]
-fn t3_client_interop() {
-    let path = std::env::var("T3_CONTRACTS").expect("path to T3 Code packages/contracts");
-    let mut app = fixture();
-    crate::computers::demo(&mut app);
-    app.share_computer("dev-linux");
-    let external = app
-        .catalog
-        .entries()
-        .find(|e| e.title.contains("Fix flaky webhook"))
-        .unwrap()
-        .key();
-    app.live.owners.insert(
-        external,
-        crate::presence::Owner {
-            activity: agent_history_lib::Activity::Working,
-            attach: false,
-        },
-    );
-    let ip = if std::env::var_os("T3_TEST_TAILSCALE").is_some() {
-        tailscale_ip().unwrap()
-    } else {
-        Ipv4Addr::LOCALHOST
-    };
-    let project = app.roots.data_dir.join("phone repo");
-    std::fs::create_dir_all(&project).unwrap();
-    let git = |args: &[&str]| {
-        assert!(Command::new("git")
-            .current_dir(&project)
-            .args(args)
-            .output()
-            .unwrap()
-            .status
-            .success())
-    };
-    git(&["init", "--initial-branch=main"]);
-    let mock = which::which("gh").is_ok_and(|bin| {
-        bin == std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/mobile-bin/gh")
-    });
-    if mock {
-        git(&[
-            "remote",
-            "add",
-            "origin",
-            "https://github.com/example/mobile-fixture.git",
-        ]);
-    }
-
-    for (name, value) in [
-        ("user.email", "mobile@example.invalid"),
-        ("user.name", "Example"),
-        ("commit.gpgsign", "false"),
-        ("core.hooksPath", "disabled-hooks"),
-        ("core.autocrlf", "false"),
-    ] {
-        git(&["config", name, value]);
-    }
-    std::fs::write(project.join("example.txt"), "one 🪴\n").unwrap();
-    git(&["add", "example.txt"]);
-    git(&["commit", "-m", "fixture"]);
-    let cwd = project.to_str().unwrap().to_owned();
-    app.create_local(
-        cwd.clone(),
-        crate::models::Choice::default_for(agent_history_lib::Harness::Codex),
-        None,
-        None,
-        None,
-        String::new(),
-    );
-    let phone = app.selected.clone().unwrap();
-    scenes::open(&mut app, "Retry billing client");
-    scenes::example_answer(&mut app);
-    let key = app.selected.clone().unwrap();
-    let (answer, mut received) = oneshot::channel();
-    let (stop, stopped) = tokio::sync::watch::channel(false);
-    let c = app.composers.get_mut(&key).unwrap();
-    c.cancel = Some(stop);
-    c.preview = Some(crate::conversation::Preview::new(
-        &Default::default(),
-        "Review changes".into(),
-    ));
-    c.approvals.push_back(Approval {
-        id: 41,
-        title: "Run command".into(),
-        detail: "echo test".into(),
-        prompt: Prompt::Command,
-        answer,
-    });
-    let (answer, mut reply) = oneshot::channel();
-    c.approvals.push_back(Approval {
-        id: 42,
-        title: "Tests".into(),
-        detail: "Which tests?".into(),
-        prompt: Prompt::Question {
-            secret: false,
-            id: "tests".into(),
-            options: vec![
-                crate::runner::QuestionOption {
-                    label: "All tests".into(),
-                    description: "".into(),
-                },
-                crate::runner::QuestionOption {
-                    label: "Quick tests".into(),
-                    description: "Smoke tests only".into(),
-                },
-            ],
-        },
-        answer,
-    });
-    app.remote.source = true;
-    let url = start(&mut app, ip);
-    let status = pump(&mut app, move || {
-        Command::new("bun")
-            .args(["-e", include_str!("../../tests/t3-client.ts")])
-            .env("T3_TEST_PROJECT", cwd)
-            .env("T3_MOCK_GITHUB", if mock { "yes" } else { "no" })
-            .env("PAIR_URL", url)
-            .current_dir(path)
-            .status()
-            .unwrap()
-    });
-    assert!(status.success());
-    if mock {
-        let log = std::fs::read_to_string(project.join(".git/fixture-reviews")).unwrap();
-        assert!(log.contains("event=APPROVE") && log.contains("commit_id="));
-    }
-    assert_ne!(
-        app.work.records[&phone.row_key()]
-            .start
-            .as_ref()
-            .unwrap()
-            .cwd,
-        project.to_str().unwrap()
-    );
-    assert_eq!(
-        std::fs::read_to_string(project.join("example.txt")).unwrap(),
-        "two 🪴\n"
-    );
-    assert_eq!(received.try_recv(), Ok(Reply::Decline));
-    assert_eq!(reply.try_recv(), Ok(Reply::Answer("Quick tests".into())));
-    assert!(*stopped.borrow());
-    assert!(app
-        .work
-        .records
-        .values()
-        .any(|r| r.remote_id.as_deref() == Some("another")
-            && r.start
-                .as_ref()
-                .is_some_and(|s| s.cwd.starts_with("ssh://office-pc/"))));
+    assert_eq!(bridge::execute(&mut app, &cmd, [4; 32]).unwrap(), "phone");
+    assert!(bridge::execute(&mut app, &cmd, [5; 32]).is_err());
 }
 
 #[test]
@@ -654,7 +546,7 @@ fn a_phone_send_reports_the_busy_harness_and_preserves_the_local_draft() {
     );
     app.composers.get_mut(&key).unwrap().draft = rune::TextEdit::new("Mac draft");
     let send = json!({"type":"message.dispatch","threadId": id, "commandId":"message", "messageId":"m","text":"Work"});
-    let error = bridge::execute(&mut app, &send, false, [3; 32]).unwrap_err();
+    let error = bridge::execute(&mut app, &send, [3; 32]).unwrap_err();
     assert!(error.to_string().contains("Open in Codex"), "{error}");
     let c = &app.composers[&key];
     assert!(!c.running());
@@ -662,188 +554,40 @@ fn a_phone_send_reports_the_busy_harness_and_preserves_the_local_draft() {
     assert!(c.record.queue.is_empty());
 }
 
-async fn exchange(url: &str) -> (&str, String, reqwest::Client) {
-    let (base, code) = url.split_once("/#token=").unwrap();
-    let http = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .unwrap();
-    let descriptor = http
-        .get(format!("{base}/.well-known/t3/environment"))
-        .send()
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
-    assert_eq!(descriptor["orchestrationProtocolVersion"], 2);
-    let shell = format!("{base}/api/orchestration/shell");
-    assert_eq!(http.get(&shell).send().await.unwrap().status(), 401);
-    assert_eq!(
-        http.get(&shell)
-            .header("origin", "http://other.example")
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        403
-    );
-    let exchange = |code: &str| {
-        http.post(format!("{base}/oauth/token")).form(&[
-            (
-                "grant_type",
-                "urn:ietf:params:oauth:grant-type:token-exchange",
-            ),
-            (
-                "subject_token_type",
-                "urn:t3:params:oauth:token-type:environment-bootstrap",
-            ),
-            (
-                "requested_token_type",
-                "urn:ietf:params:oauth:token-type:access_token",
-            ),
-            ("subject_token", code),
-        ])
-    };
-    assert_eq!(exchange("wrong").send().await.unwrap().status(), 401);
-    let grant = exchange(code)
-        .send()
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
-    assert_eq!(exchange(code).send().await.unwrap().status(), 401);
-    let token = grant["access_token"].as_str().unwrap();
-    (base, token.to_string(), http)
-}
-
 #[test]
-fn media_tickets_only_tunnel_loopback_and_reader_tickets_only_open_once() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+fn a_preview_ticket_opens_only_the_shared_tab_until_the_phone_loses_terminal_access() {
     let mut app = fixture();
     let key = app.selected.clone().unwrap();
     let id = bridge::thread_id(&app, &key);
-    app.remote.terminal = true;
-    let url = start(&mut app, Ipv4Addr::LOCALHOST);
-    app.remote.paired = true;
-    app.set_phone_tab(77, key.clone(), "https://example.test/".to_owned())
+    let link = start(&mut app);
+    let phone = wait(&mut app, Paired::new(link));
+    let phones = app.remote.phones.clone().unwrap();
+    let device = phones.list()[0].0.id;
+    app.demo = None;
+    app.change_phone(device, |a| a.terminal = true);
+    app.set_phone_tab(77, key, "https://example.test/".to_owned())
         .unwrap();
-    let preview_thread = id.clone();
-    let read = json!({"type":"message.dispatch","commandId":"read","messageId":"m","text":"!read","threadId":id});
-    bridge::execute(&mut app, &read, false, [0; 32]).unwrap();
-    let response = app.remote.controls.notice(&id).unwrap().reply;
-    let ticket = response
-        .split_once('#')
-        .unwrap()
-        .1
-        .split_once(')')
-        .unwrap()
-        .0
-        .to_string();
-    let anchor = pump(&mut app, move || {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let (base, token, http) = exchange(&url).await;
-                let media = http
-                    .post(format!("{base}/api/auth/websocket-ticket/media"))
-                    .bearer_auth(&token)
-                    .send()
-                    .await
-                    .unwrap()
-                    .json::<Value>()
-                    .await
-                    .unwrap();
-                let credential = media["ticket"].as_str().unwrap();
-                let ws = base.replace("http://", "ws://");
-                let preview=format!("{ws}/api/preview-stream/ws?threadId={preview_thread}&tabId=77&paused=true&wsTicket=");
-                assert!(connect_async(format!("{preview}invalid")).await.is_err());
-                let (mut viewer,_)=connect_async(format!("{preview}{credential}")).await.unwrap();
-                let control:Value=serde_json::from_str(viewer.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
-                assert_eq!(control["canOperate"],false);
-                viewer.close(None).await.unwrap();
-                let dial = |port: u16| {
-                    connect_async(format!(
-                        "{ws}/api/preview/tunnel?wsTicket={credential}&port={port}"
-                    ))
-                };
-                let own = base.rsplit_once(':').unwrap().1.parse::<u16>().unwrap();
-                assert!(dial(own).await.is_err());
-                assert!(dial(mobile::PORT).await.is_err());
-                assert!(connect_async(format!("{ws}/ws?wsTicket={credential}"))
-                    .await
-                    .is_err());
-                let echo = loop {
-                    let candidate = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-                        .await
-                        .unwrap();
-                    if tunnel::allowed(candidate.local_addr().unwrap().port(), own) {
-                        break candidate;
-                    }
-                };
-                let port = echo.local_addr().unwrap().port();
-                let echo_task = tokio::spawn(async move {
-                    for _ in 0..2 {
-                        let (mut client, _) = echo.accept().await.unwrap();
-                        let mut buf = [0; 5];
-                        client.read_exact(&mut buf).await.unwrap();
-                        client.write_all(&buf).await.unwrap();
-                    }
-                });
-                for _ in 0..2 {
-                    let (mut socket, _) = dial(port).await.unwrap();
-                    let bytes = Frame::Binary(vec![0, 255, 1, 3, 7].into());
-                    socket.send(bytes.clone()).await.unwrap();
-                    assert_eq!(socket.next().await.unwrap().unwrap(), bytes);
-                }
-                echo_task.await.unwrap();
-                let endpoint = format!("{base}/api/read");
-                let reader = || http.post(&endpoint).bearer_auth(&ticket);
-                let doc = reader()
-                    .send()
-                    .await
-                    .unwrap()
-                    .json::<Value>()
-                    .await
-                    .unwrap();
-                assert_eq!(reader().send().await.unwrap().status(), 401);
-                let anchor = doc["rows"][0]["key"].as_str().unwrap().to_string();
-                let save = || {
-                    http.post(format!("{endpoint}/position"))
-                        .bearer_auth(doc["token"].as_str().unwrap())
-                        .json(&json!({"sequence":1,"anchor":anchor}))
-                };
-                assert_eq!(save().send().await.unwrap().status(), 204);
-                assert_eq!(save().send().await.unwrap().status(), 401);
-                anchor
-            })
+    let viewer = wait(&mut app, async move {
+        let path = |ticket: &str| {
+            phone.socket(&format!(
+                "/api/preview/ws?threadId={id}&tabId=77&paused=true&ticket={ticket}"
+            ))
+        };
+        assert!(connect_async(path("invalid")).await.is_err());
+        let socket = phone.ticket("").await.unwrap();
+        assert!(connect_async(path(&socket)).await.is_err());
+        let ticket = phone.ticket("/preview").await.unwrap();
+        let other = phone.socket(&format!("/ws?ticket={ticket}"));
+        assert!(connect_async(other).await.is_err());
+        let (socket, _) = connect_async(path(&ticket)).await.unwrap();
+        Socket { socket, next: 0 }
     });
-    assert!(!app.running(&key));
-    assert_eq!(
-        app.composers[&key]
-            .record
-            .reading
-            .as_ref()
-            .unwrap()
-            .anchor
-            .as_ref(),
-        Some(&anchor)
-    );
-    app.work.flush().unwrap();
-    let saved = crate::workspace::Workspace::load(&app.roots.data_dir, app.workers.outbox());
-    let saved = saved.records[&key.row_key()].reading.clone().unwrap();
-    assert_eq!(saved.anchor, Some(anchor));
-    assert!(saved.visited.is_some());
-    assert_eq!(reader::from_phone(&app), Some(key));
-    app.stop_remote();
+    app.change_phone(device, |a| a.terminal = false);
+    assert!(wait(&mut app, viewer.closed()));
 }
 
 #[test]
-fn phone_workspace_actions_use_session_ownership_and_separate_grants() {
+fn rewinding_needs_file_access_and_an_idle_shared_session() {
     let mut app = fixture();
     crate::computers::demo(&mut app);
     app.share_computer("dev-linux");
@@ -853,36 +597,25 @@ fn phone_workspace_actions_use_session_ownership_and_separate_grants() {
         .find(|e| e.title == "Linux billing server")
         .unwrap();
     let id = bridge::thread_id(&app, &entry.key());
-    let action = |cmd: &str, text: &str| json!({"type":"message.dispatch","threadId":id,"commandId":cmd,"messageId":cmd,"text":text});
-    let preview = action("preview", "!preview 3000");
-    let rewind = action("rewind", "!rewind");
-    app.remote.address = Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 3774)));
-    assert!(bridge::execute(&mut app, &preview, false, [1; 32]).is_err());
-    app.remote.terminal = true;
-    bridge::execute(&mut app, &preview, false, [1; 32]).unwrap();
-    assert!(app
-        .remote
-        .controls
-        .notice(&id)
-        .unwrap()
-        .reply
-        .contains("localhost:64000"));
-    assert!(bridge::execute(
-        &mut app,
-        &action("blocked", "!preview 3774"),
-        false,
-        [2; 32]
-    )
-    .is_err());
-    assert!(bridge::execute(&mut app, &rewind, false, [3; 32]).is_err());
-    app.share_computer("dev-linux");
-    assert!(bridge::execute(
-        &mut app,
-        &action("unshared", "!preview 3000"),
-        false,
-        [4; 32]
-    )
-    .is_err());
+    let rewind = |cmd: &str, back: u64| json!({"type":"thread.rewind","threadId":id,"commandId":cmd,"back":back});
+    let mut failure = |cmd: Value| {
+        bridge::execute(&mut app, &cmd, [1; 32])
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(failure(rewind("denied", 1)).contains("Files and Git"));
+    assert!(failure(rewind("far", 21)).contains("last 20"));
+}
+
+#[test]
+fn a_phone_replaces_the_shared_draft_without_sending_it() {
+    let mut app = fixture();
+    let key = app.selected.clone().unwrap();
+    let id = bridge::thread_id(&app, &key);
+    let cmd = json!({"type":"thread.draft.set","threadId":id,"commandId":"draft","text":"Later"});
+    bridge::execute(&mut app, &cmd, [1; 32]).unwrap();
+    assert_eq!(app.composers[&key].draft.text, "Later");
+    assert!(!app.running(&key));
 }
 
 #[test]
@@ -937,7 +670,7 @@ fn shared_ssh_session_syncs_text_and_position_but_has_only_one_queue_owner() {
     assert_eq!(row.queue[0].text, "Later");
     let pending = row.pending.unwrap();
     let reply = json!({"type":"runtime-request.respond","requestId":pending.id,"decision":"accept","commandId":"from-phone","threadId":row.id});
-    bridge::execute(&mut relay, &reply, false, [0; 32]).unwrap();
+    bridge::execute(&mut relay, &reply, [0; 32]).unwrap();
     let sent = continuity::snapshot(&relay, Some(&host));
     assert!(continuity::receive(&mut direct, None, sent.clone()));
     assert_eq!(result.try_recv(), Ok(Reply::Allow));
@@ -946,7 +679,7 @@ fn shared_ssh_session_syncs_text_and_position_but_has_only_one_queue_owner() {
     continuity::receive(&mut relay, Some(&host), ack);
     assert!(bridge::row(&relay, &e).pending.is_none());
     let cancel = json!({"type":"queued-run.cancel","runId":bridge::queued_id(&row.queue[0],0),"commandId":"remove","threadId":row.id});
-    bridge::execute(&mut relay, &cancel, false, [1; 32]).unwrap();
+    bridge::execute(&mut relay, &cancel, [1; 32]).unwrap();
     let sent = continuity::snapshot(&relay, Some(&host));
     continuity::receive(&mut direct, None, sent);
     assert!(direct.composers[&native].record.queue.is_empty());
@@ -965,7 +698,7 @@ fn fresh_context_binds_a_new_native_session_and_keeps_the_original_thread() {
         id: "fresh-native".into(),
     };
     let command = json!({"type":"message.dispatch","commandId":"fresh","messageId":"fresh-turn","text":"clean start","threadId":id,"freshContext":true});
-    bridge::execute(&mut app, &command, false, [3; 32]).unwrap();
+    bridge::execute(&mut app, &command, [3; 32]).unwrap();
     let generation = app.composers[&key].generation;
     app.turn_update(
         key.clone(),
@@ -1024,9 +757,9 @@ fn late_reviews_and_equal_approval_numbers_stay_with_their_own_jobs() {
     assert!(b.reviews.is_empty());
     let request = a.pending.as_ref().unwrap().id.clone();
     assert_ne!(request, b.pending.unwrap().id);
-    let snapshot = wire::thread(Uuid::nil(), a, &Default::default(), None, None).unwrap();
+    let snapshot = wire::thread(a, &Default::default(), None, None).unwrap();
     assert_eq!(
-        snapshot["projection"]["messages"]
+        snapshot["projection"]["turnItems"]
             .to_string()
             .matches("Only in the first Session")
             .count(),
