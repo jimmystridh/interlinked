@@ -166,6 +166,12 @@ pub enum Message {
         outcome: ActionOutcome,
     },
     ActionDone(ActionOutcome),
+    RenameDone {
+        key: SessionKey,
+        name: String,
+        queued: bool,
+        result: Result<(), RenameFailure>,
+    },
     Blocker {
         key: SessionKey,
         blocker: Option<Blocker>,
@@ -242,6 +248,12 @@ impl Selection {
             Self::Session(key) | Self::Restored(key) => key,
         }
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct RenameFailure {
+    pub detail: String,
+    pub retryable: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -839,6 +851,30 @@ impl Workers {
         thread::spawn(move || {
             let outcome = work(&history);
             outbox.send(Message::ActionDone(outcome));
+        });
+    }
+
+    pub fn rename(&self, key: SessionKey, meta: ConversationMeta, name: String, queued: bool) {
+        let history = self.history.clone();
+        let outbox = self.outbox();
+        thread::spawn(move || {
+            let result = history.rename(&meta, &name).map(|_| ()).map_err(|error| {
+                let retryable = matches!(
+                    error,
+                    agent_history_lib::HistoryError::SessionRunning(_)
+                        | agent_history_lib::HistoryError::SessionOpen(_)
+                );
+                RenameFailure {
+                    detail: error.to_string(),
+                    retryable,
+                }
+            });
+            outbox.send(Message::RenameDone {
+                key,
+                name,
+                queued,
+                result,
+            });
         });
     }
 }

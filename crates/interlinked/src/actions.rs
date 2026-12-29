@@ -36,20 +36,26 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
             .get(&key.row_key())
             .and_then(|r| r.start.as_ref()?.bound.as_ref())
             .is_some();
+        let mut menu = PopupMenu::new().item(PopupItem::new("source", "Source control…"));
+        if s.supports(key, SessionOperation::Rename) {
+            menu = menu.item(hinted(
+                s,
+                PopupItem::new("rename", "Rename…"),
+                Command::Rename,
+            ));
+        }
         return Some(
-            PopupMenu::new()
-                .item(PopupItem::new("source", "Source control…"))
-                .item(
-                    PopupItem::new(
-                        "discard",
-                        if waiting {
-                            "Remove local draft only"
-                        } else {
-                            "Discard unsent session"
-                        },
-                    )
-                    .enabled(!s.running(key)),
-                ),
+            menu.item(
+                PopupItem::new(
+                    "discard",
+                    if waiting {
+                        "Remove local draft only"
+                    } else {
+                        "Discard unsent session"
+                    },
+                )
+                .enabled(!s.running(key)),
+            ),
         );
     }
     let meta = s.catalog.get(key)?.meta.clone();
@@ -131,7 +137,8 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
         menu = menu.separator();
     }
     if supports(SessionOperation::Rename) {
-        menu = menu.item(hinted(s, change("rename", "Rename…"), Command::Rename));
+        let item = PopupItem::new("rename", "Rename…").enabled(s.rename_blocker(key).is_none());
+        menu = menu.item(hinted(s, item, Command::Rename));
     }
     if supports(SessionOperation::Duplicate) {
         menu = menu.item(change("duplicate", "Duplicate"));
@@ -253,8 +260,10 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
         return;
     };
     if s.work.local(key) {
-        if action == "discard" {
-            s.discard_local(key);
+        match action {
+            "discard" => s.discard_local(key),
+            "rename" if s.supports(key, SessionOperation::Rename) => open_rename_dialog(s, key),
+            _ => {}
         }
         return;
     }
@@ -272,7 +281,7 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
         entry.meta.clone()
     };
     let title = entry.title.clone();
-    if s.running(key) && matches!(action, "archive" | "rename" | "repath" | "duplicate") {
+    if s.running(key) && matches!(action, "archive" | "repath" | "duplicate") {
         s.toast("Wait for the current turn to finish", None, true);
         return;
     }
@@ -322,15 +331,7 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
                 s.name_group(key, &name);
             }
         }
-        "rename" => {
-            let mut edit = TextEdit::new(meta.title().unwrap_or_default());
-            edit.anchor = 0;
-            edit.focused = true;
-            s.dialog = Some(Dialog::Rename {
-                key: key.clone(),
-                edit,
-            });
-        }
+        "rename" => open_rename_dialog(s, key),
         "repath" => {
             let mut edit = TextEdit::new(meta.path.clone().unwrap_or_default());
             edit.focused = true;
@@ -618,24 +619,7 @@ pub fn submit_dialog(s: &mut App) {
     };
     match dialog {
         Dialog::Group { key, edit } => s.name_group(&key, &edit.text),
-        Dialog::Rename { key, edit } => {
-            let Some(entry) = s.catalog.get(&key) else {
-                return;
-            };
-            let meta = entry.meta.clone();
-            let name = edit.text.trim().to_string();
-            if name.is_empty() {
-                return;
-            }
-            run(s, move |history| {
-                let outcome = history.rename(&meta, &name);
-                outcome_of(
-                    outcome.map(|_| None),
-                    &format!("Renamed to “{name}”"),
-                    "Couldn't rename",
-                )
-            });
-        }
+        Dialog::Rename { key, edit } => s.request_rename(&key, &edit.text),
         Dialog::Repath { key, edit } => {
             let Some(entry) = s.catalog.get(&key) else {
                 return;
@@ -657,6 +641,33 @@ pub fn submit_dialog(s: &mut App) {
         }
         Dialog::Settings(_) | Dialog::Shortcuts => {}
     }
+}
+
+fn open_rename_dialog(s: &mut App, key: &SessionKey) {
+    let Some(entry) = s.catalog.get(key) else {
+        return;
+    };
+    let initial = s
+        .pending_rename(key)
+        .or_else(|| {
+            if s.work.local(key) {
+                s.work
+                    .records
+                    .get(&key.row_key())
+                    .and_then(|r| r.relation.as_ref())
+                    .map(|_| entry.title.as_str())
+            } else {
+                entry.meta.title()
+            }
+        })
+        .unwrap_or_default();
+    let mut edit = TextEdit::new(initial);
+    edit.anchor = 0;
+    edit.focused = true;
+    s.dialog = Some(Dialog::Rename {
+        key: key.clone(),
+        edit,
+    });
 }
 
 fn run_export(
@@ -1492,5 +1503,293 @@ mod tests {
             html.contains("Retry billing client"),
             "the export carries the title"
         );
+    }
+
+    #[test]
+    fn renaming_an_in_progress_session_queues_until_turns_settle() {
+        use crate::runner::Update;
+
+        let mut rt = demo();
+        let key = key_titled(&rt, "Fix flaky webhook signature test");
+        let original = live(&rt, Harness::Codex)
+            .into_iter()
+            .find(|m| m.id == key.id)
+            .unwrap()
+            .title()
+            .unwrap()
+            .to_string();
+        select(&mut rt, &key);
+        rt.update({
+            let key = key.clone();
+            move |s, _| {
+                let c = s.composers.get_mut(&key).unwrap();
+                c.generation = 1;
+                c.cancel = Some(tokio::sync::watch::channel(false).0);
+                c.record.queue.push_back(crate::workspace::Draft {
+                    text: "second turn".into(),
+                    ..Default::default()
+                });
+            }
+        });
+
+        let menu = session_menu_for_tests(&rt.state, &key);
+        assert_eq!(menu.find("rename").map(|i| i.is_enabled()), Some(true));
+        for blocked in ["archive", "duplicate", "repath"] {
+            assert_eq!(menu.find(blocked).map(|i| i.is_enabled()), Some(false));
+        }
+
+        press(
+            &mut rt,
+            rune::Key::Command('r'),
+            rune::Mods {
+                cmd: true,
+                alt: true,
+                ..Default::default()
+            },
+        );
+        assert!(matches!(rt.state.dialog, Some(Dialog::Rename { .. })));
+        assert!(rt.state.rename_waits(&key));
+
+        answer_dialog(&mut rt, "Queued during turn");
+        assert_eq!(
+            rt.state.toasts.last().map(|t| t.title.as_str()),
+            Some("Rename queued")
+        );
+        assert_eq!(rt.state.pending_rename(&key), Some("Queued during turn"));
+        assert_eq!(
+            rt.state.catalog.get(&key).map(|e| e.title.as_str()),
+            Some("Queued during turn")
+        );
+        assert_eq!(
+            live(&rt, Harness::Codex)
+                .into_iter()
+                .find(|m| m.id == key.id)
+                .unwrap()
+                .title(),
+            Some(original.as_str()),
+            "disk stays untouched while the turn is running"
+        );
+
+        act(&mut rt, &key, "rename");
+        let prefill = match &rt.state.dialog {
+            Some(Dialog::Rename { edit, .. }) => edit.text.clone(),
+            _ => panic!("expected rename dialog"),
+        };
+        assert_eq!(prefill, "Queued during turn");
+        answer_dialog(&mut rt, "Settled webhook title");
+        assert_eq!(rt.state.pending_rename(&key), Some("Settled webhook title"));
+
+        rt.update({
+            let key = key.clone();
+            move |s, _| {
+                assert!(s.turn_update(key.clone(), 1, Update::Finished(Ok(()))));
+                assert!(s.running(&key), "queued turn started right away");
+                assert_eq!(s.pending_rename(&key), Some("Settled webhook title"));
+                let gen2 = s.composers[&key].generation;
+                assert!(s.turn_update(key, gen2, Update::Finished(Ok(()))));
+            }
+        });
+
+        let done = outcome(&mut rt);
+        assert_eq!(done.title, "Renamed to “Settled webhook title”");
+        assert_eq!(rt.state.pending_rename(&key), None);
+        let renamed = live(&rt, Harness::Codex)
+            .into_iter()
+            .find(|m| m.id == key.id)
+            .unwrap();
+        assert_eq!(renamed.title(), Some("Settled webhook title"));
+    }
+
+    #[test]
+    fn renaming_a_newly_created_session_persists_and_applies_on_promotion() {
+        use crate::runner::Update;
+
+        let mut rt = demo();
+        let target = key_titled(&rt, "Fix flaky webhook signature test");
+        select(&mut rt, &target);
+
+        rt.update(|s, _| {
+            s.open_new();
+            s.start_new();
+        });
+        let local = rt.state.selected.clone().unwrap();
+        assert!(rt.state.work.local(&local));
+        assert!(rt.state.supports(&local, SessionOperation::Rename));
+        assert_eq!(
+            session_menu_for_tests(&rt.state, &local)
+                .find("rename")
+                .map(|i| i.is_enabled()),
+            Some(true)
+        );
+
+        act(&mut rt, &local, "rename");
+        match &rt.state.dialog {
+            Some(Dialog::Rename { edit, .. }) => assert_eq!(edit.text, ""),
+            _ => panic!("expected rename dialog for new session"),
+        }
+        answer_dialog(&mut rt, "Draft feature work");
+        assert_eq!(rt.state.pending_rename(&local), Some("Draft feature work"));
+        assert_eq!(
+            rt.state.catalog.get(&local).map(|e| e.title.as_str()),
+            Some("Draft feature work")
+        );
+        rt.state.work.flush().unwrap();
+        let restored =
+            crate::workspace::Workspace::load(&rt.state.roots.data_dir, rt.state.workers.outbox());
+        assert_eq!(
+            restored.records[&local.row_key()].pending_rename.as_deref(),
+            Some("Draft feature work")
+        );
+
+        rt.update({
+            let local = local.clone();
+            let target = target.clone();
+            move |s, _| {
+                let c = s.composers.get_mut(&local).unwrap();
+                c.generation = 1;
+                c.cancel = Some(tokio::sync::watch::channel(false).0);
+                assert!(s.turn_update(local.clone(), 1, Update::Bound(target.id.clone())));
+                assert!(s.turn_update(local, 1, Update::Finished(Ok(()))));
+            }
+        });
+        // Dialog opened on the local draft follows promotion to the native key.
+        act(&mut rt, &local, "rename");
+        rt.update(|s, _| s.reload_catalog_now());
+        assert!(!rt.state.work.local(&local));
+        assert!(matches!(
+            &rt.state.dialog,
+            Some(Dialog::Rename { key, .. }) if key == &target
+        ));
+        assert_eq!(
+            rt.state.catalog.get(&target).map(|e| e.title.as_str()),
+            Some("Draft feature work")
+        );
+
+        let done = outcome(&mut rt);
+        assert_eq!(done.title, "Renamed to “Draft feature work”");
+        assert_eq!(rt.state.pending_rename(&target), None);
+        let renamed = live(&rt, Harness::Codex)
+            .into_iter()
+            .find(|m| m.id == target.id)
+            .unwrap();
+        assert_eq!(renamed.title(), Some("Draft feature work"));
+    }
+
+    #[test]
+    fn queued_rename_retries_after_external_run_and_transient_lock() {
+        let mut rt = demo();
+        let key = key_titled(&rt, "Fix flaky webhook signature test");
+        select(&mut rt, &key);
+
+        let lock = rt
+            .state
+            .roots
+            .codex_home
+            .join("thread-writer-locks")
+            .join(format!("{}.lock", key.id));
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        let held = std::fs::File::create(&lock).unwrap();
+        fs2::FileExt::lock_exclusive(&held).unwrap();
+
+        rt.update({
+            let key = key.clone();
+            move |s, _| {
+                s.blockers
+                    .insert(key, Some(agent_history_lib::Blocker::RunningIn("Codex")));
+            }
+        });
+        assert_eq!(
+            session_menu_for_tests(&rt.state, &key)
+                .find("rename")
+                .map(|i| i.is_enabled()),
+            Some(true)
+        );
+        act(&mut rt, &key, "rename");
+        answer_dialog(&mut rt, "After external run");
+        assert_eq!(rt.state.pending_rename(&key), Some("After external run"));
+
+        // Clear the cached blocker while the OS lock is still held: the worker
+        // hits a retryable lock error and keeps the rename queued without failing.
+        rt.update({
+            let key = key.clone();
+            move |s, _| {
+                s.blockers.insert(key, None);
+                s.drain_pending_renames();
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while rt.state.renaming.contains_key(&key) {
+            rt.update(|s, _| {
+                s.drain();
+            });
+            assert!(Instant::now() < deadline, "rename worker never finished");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(rt.state.pending_rename(&key), Some("After external run"));
+        assert!(rt.state.toasts.iter().all(|t| !t.failed));
+
+        // Releasing the OS lock and advancing past the retry delay completes it.
+        drop(held);
+        rt.update({
+            let key = key.clone();
+            move |s, _| {
+                s.blockers.insert(key, None);
+                s.tick(s.clock + 3.0);
+            }
+        });
+        let done = outcome(&mut rt);
+        assert_eq!(done.title, "Renamed to “After external run”");
+        assert_eq!(rt.state.pending_rename(&key), None);
+        let renamed = live(&rt, Harness::Codex)
+            .into_iter()
+            .find(|m| m.id == key.id)
+            .unwrap();
+        assert_eq!(renamed.title(), Some("After external run"));
+    }
+
+    #[test]
+    fn renaming_again_while_a_rename_is_in_flight_applies_the_latest_name() {
+        let mut rt = demo();
+        let key = key_titled(&rt, "Fix flaky webhook signature test");
+        select(&mut rt, &key);
+
+        rt.update({
+            let key = key.clone();
+            move |s, _| {
+                s.renaming.insert(key.clone(), "First name".into());
+                s.request_rename(&key, "Final name");
+                assert_eq!(s.pending_rename(&key), Some("Final name"));
+                assert_eq!(
+                    s.catalog.get(&key).map(|e| e.title.as_str()),
+                    Some("Final name")
+                );
+                let _ = s
+                    .workers
+                    .outbox()
+                    .send(crate::workers::Message::RenameDone {
+                        key,
+                        name: "First name".into(),
+                        queued: true,
+                        result: Ok(()),
+                    });
+                s.drain();
+            }
+        });
+        assert!(
+            rt.state
+                .toasts
+                .iter()
+                .all(|t| !t.title.contains("First name")),
+            "stale completion should not announce the superseded name"
+        );
+
+        let done = outcome(&mut rt);
+        assert_eq!(done.title, "Renamed to “Final name”");
+        assert_eq!(rt.state.pending_rename(&key), None);
+        let renamed = live(&rt, Harness::Codex)
+            .into_iter()
+            .find(|m| m.id == key.id)
+            .unwrap();
+        assert_eq!(renamed.title(), Some("Final name"));
     }
 }

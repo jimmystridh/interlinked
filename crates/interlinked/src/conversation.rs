@@ -1342,6 +1342,13 @@ impl App {
                 }
                 self.mark_active(&key);
                 self.live.finished(self.pairs.active_key(&key));
+                if let Some(native) = self
+                    .composers
+                    .get(&key)
+                    .and_then(|c| c.record.start.as_ref()?.bound.clone())
+                {
+                    self.live.finished(&native);
+                }
                 self.save_draft(&key);
                 self.check_blocker(&key);
                 if let Some(name) = self
@@ -1355,6 +1362,7 @@ impl App {
                     self.refresh_computer(&name);
                 }
                 self.drain_queues();
+                self.drain_pending_renames();
                 self.workers.refresh_catalog(self.scope);
             }
         }

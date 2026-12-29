@@ -199,7 +199,8 @@ requests and active turns. For Codex, Stop interrupts the selected Session's
 current turn and its running child turns together. The composer returns to
 editing while slow cleanup continues. A new send still requires the previous
 writer to release the Session. Queued prompts stay paused. The app refuses
-to archive, move or rename a Session during a turn. The progress row above the
+to archive or move a Session during a turn; renaming a newly created or
+in-progress Session queues the rename and applies it once the Session settles. The progress row above the
 composer shows the selected Session's action, elapsed time and pending input.
 The row counts running background agents. Expand it to see their names,
 latest tools and tool counts when available, followed by recent steps.

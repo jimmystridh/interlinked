@@ -330,8 +330,11 @@ pub fn dialog(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
             edit,
             "Group",
         ),
-        Dialog::Rename { edit, .. } => {
-            text_dialog(k, layer, "rename", "Rename session", None, edit, "Rename")
+        Dialog::Rename { key, edit } => {
+            let note = s
+                .rename_waits(key)
+                .then_some("Will be applied once the session settles.");
+            text_dialog(k, layer, "rename", "Rename session", note, edit, "Rename")
         }
         Dialog::Repath { edit, .. } => text_dialog(
             k,

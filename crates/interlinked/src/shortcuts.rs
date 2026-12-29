@@ -835,11 +835,12 @@ fn on_selected(s: &mut App, action: &str, operation: SessionOperation, tx: &mut 
     if !s.supports(&key, operation) {
         return;
     }
-    let changes_it = matches!(
-        operation,
-        SessionOperation::Rename | SessionOperation::Repath
-    );
-    if let Some(blocker) = s.blocker(&key).filter(|_| changes_it) {
+    let blocker = match operation {
+        SessionOperation::Rename => s.rename_blocker(&key),
+        SessionOperation::Repath => s.blocker(&key),
+        _ => None,
+    };
+    if let Some(blocker) = blocker {
         s.toast(
             "Can't change this session",
             Some(blocker.reason("change it")),

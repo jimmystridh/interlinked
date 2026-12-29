@@ -17,7 +17,7 @@ use crate::blocks::{self, Block, BlockKind};
 use crate::catalog::{self, Catalog, Entry, RecentOrder, SessionKey, SidebarItem, SidebarMode};
 use crate::labeling::{LabelFilter, LabelMatch, LabelPicker, PaletteQuery};
 use crate::semantic::SemanticView;
-use crate::workers::{ActionOutcome, Message, SearchRequest, Selection, Workers};
+use crate::workers::{ActionOutcome, Message, RenameFailure, SearchRequest, Selection, Workers};
 
 /// The sidebar re-sorts only after this long without pointer or keys on it.
 pub const SIDEBAR_IDLE_SECONDS: f64 = 0.6;
@@ -299,6 +299,10 @@ pub struct App {
     pub(crate) pending_notification: Option<(String, f64)>,
     pub(crate) reveal_row: Option<String>,
     copied_message: Option<(SessionKey, String, rune_kit::CopyButtonState)>,
+    /// Renames currently executing on a worker thread, by Session key.
+    pub(crate) renaming: HashMap<SessionKey, String>,
+    /// Earliest `clock` time to retry a queued rename that hit a busy lock.
+    pub(crate) rename_retry_after: HashMap<SessionKey, f64>,
 }
 
 impl App {
@@ -486,6 +490,8 @@ impl App {
             pending_notification: None,
             reveal_row: None,
             copied_message: None,
+            renaming: HashMap::new(),
+            rename_retry_after: HashMap::new(),
         }
     }
 
@@ -766,6 +772,7 @@ impl App {
                 self.rejoin_turns();
                 self.link_recorded_sessions();
                 self.drain_queues();
+                self.drain_pending_renames();
                 changed
             }
             Message::Catalog {
@@ -819,6 +826,9 @@ impl App {
                     }
                 }
                 self.drain_queues();
+                if scope == SessionScope::Live {
+                    self.drain_pending_renames();
+                }
                 changed || first_load || selected
             }
             Message::Transcript {
@@ -918,9 +928,19 @@ impl App {
             },
             Message::Presence(sample) => self.apply_presence(sample),
             Message::Blocker { key, blocker } => {
-                !self.running(self.pairs.root(&key))
-                    && self.blockers.insert(key, blocker) != Some(blocker)
+                let changed = !self.running(self.pairs.root(&key))
+                    && self.blockers.insert(key, blocker) != Some(blocker);
+                if blocker.is_none() {
+                    self.drain_pending_renames();
+                }
+                changed
             }
+            Message::RenameDone {
+                key,
+                name,
+                queued,
+                result,
+            } => self.apply_rename_done(key, name, queued, result),
             Message::RemoteMove { name, id, outcome } => {
                 if self
                     .computers
@@ -1370,6 +1390,10 @@ impl App {
         }
         let before = self.toasts.len();
         self.toasts.retain(|toast| toast.until > clock);
+        if self.rename_retry_after.values().any(|&at| clock >= at) {
+            self.rename_retry_after.retain(|_, at| clock < *at);
+            self.drain_pending_renames();
+        }
         changed | (self.toasts.len() != before)
     }
 
@@ -2056,6 +2080,156 @@ impl App {
         })
     }
 
+    /// Renaming can queue through an in-progress run or local draft, but stays
+    /// refused while another app holds the Session open.
+    pub fn rename_blocker(&self, key: &SessionKey) -> Option<Blocker> {
+        if self.work.local(key) {
+            return None;
+        }
+        match self.blocker(key) {
+            Some(Blocker::RunningIn(_)) => None,
+            other => other,
+        }
+    }
+
+    /// Whether a rename for `key` must wait until the Session settles.
+    pub fn rename_waits(&self, key: &SessionKey) -> bool {
+        self.work.local(key)
+            || self.running(key)
+            || self
+                .work
+                .records
+                .get(&key.row_key())
+                .is_some_and(|r| r.job.is_some())
+            || self.blocker(key).is_some()
+            || self.renaming.contains_key(key)
+            || self.catalog.live().get(key).is_none()
+    }
+
+    pub fn pending_rename(&self, key: &SessionKey) -> Option<&str> {
+        self.work
+            .records
+            .get(&key.row_key())
+            .and_then(|r| r.pending_rename.as_deref())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+    }
+
+    pub(crate) fn set_pending_rename(&mut self, key: &SessionKey, name: Option<String>) {
+        self.rename_retry_after.remove(key);
+        if let Some(c) = self.composers.get_mut(key) {
+            c.record.pending_rename = name;
+            self.save_draft(key);
+        } else {
+            let mut record = self
+                .work
+                .records
+                .get(&key.row_key())
+                .cloned()
+                .unwrap_or_default();
+            record.pending_rename = name;
+            self.work.set(key, Some(record));
+            self.remote.notify(false);
+        }
+    }
+
+    pub fn request_rename(&mut self, key: &SessionKey, name: &str) {
+        let name = name.trim().to_string();
+        if name.is_empty() || !self.supports(key, SessionOperation::Rename) {
+            return;
+        }
+        if self.rename_waits(key) {
+            self.set_pending_rename(key, Some(name.clone()));
+            if self.catalog.set_title(key, &name) {
+                self.refresh_open_meta();
+            }
+            self.toast(
+                "Rename queued",
+                Some(format!("Will rename to “{name}” once settled")),
+                false,
+            );
+            return;
+        }
+        let Some(meta) = self.catalog.live().get(key).map(|e| e.meta.clone()) else {
+            return;
+        };
+        if self.pending_rename(key).is_some() {
+            self.set_pending_rename(key, None);
+        }
+        self.rename_retry_after.remove(key);
+        self.renaming.insert(key.clone(), name.clone());
+        self.workers.rename(key.clone(), meta, name, false);
+    }
+
+    pub fn drain_pending_renames(&mut self) {
+        let ready: Vec<_> = self
+            .catalog
+            .live()
+            .entries()
+            .filter_map(|entry| {
+                let key = entry.key();
+                let name = self.pending_rename(&key)?.to_string();
+                (!self.rename_waits(&key)
+                    && self.supports(&key, SessionOperation::Rename)
+                    && self
+                        .rename_retry_after
+                        .get(&key)
+                        .is_none_or(|&at| self.clock >= at))
+                .then(|| (key, name, entry.meta.clone()))
+            })
+            .collect();
+        for (key, name, meta) in ready {
+            self.rename_retry_after.remove(&key);
+            self.renaming.insert(key.clone(), name.clone());
+            self.workers.rename(key, meta, name, true);
+        }
+    }
+
+    fn apply_rename_done(
+        &mut self,
+        key: SessionKey,
+        name: String,
+        queued: bool,
+        result: Result<(), RenameFailure>,
+    ) -> bool {
+        self.renaming.remove(&key);
+        let pending = self.pending_rename(&key).map(str::to_owned);
+        match result {
+            Ok(()) => {
+                if pending.is_some() && pending.as_deref() != Some(name.as_str()) {
+                    self.drain_pending_renames();
+                    return true;
+                }
+                if pending.is_some() {
+                    self.set_pending_rename(&key, None);
+                }
+                if self.catalog.set_title(&key, &name) {
+                    self.refresh_open_meta();
+                }
+                self.toast(&format!("Renamed to “{name}”"), None, false);
+                self.workers.refresh_catalog(self.scope);
+            }
+            Err(error) => {
+                if queued && error.retryable && pending.is_some() {
+                    self.rename_retry_after
+                        .insert(key.clone(), self.clock + 2.0);
+                    self.check_blocker(&key);
+                    return true;
+                }
+                if pending.is_some() && pending.as_deref() != Some(name.as_str()) {
+                    self.drain_pending_renames();
+                    return true;
+                }
+                if pending.as_deref() == Some(name.as_str()) {
+                    self.set_pending_rename(&key, None);
+                }
+                self.toast("Couldn't rename", Some(error.detail), true);
+                self.workers.refresh_catalog(self.scope);
+            }
+        }
+        true
+    }
+
     // ----- settings -----
 
     pub fn set_theme(&mut self, theme: Theme) {
@@ -2190,7 +2364,14 @@ impl App {
             };
         }
         if self.work.local(key) {
-            return operation == SessionOperation::Continue;
+            return match operation {
+                SessionOperation::Continue => true,
+                SessionOperation::Rename => self
+                    .catalog
+                    .any(key)
+                    .is_some_and(|entry| self.history().supports(&entry.meta, operation)),
+                _ => false,
+            };
         }
         if self.pairs.pair(key).is_some()
             && matches!(

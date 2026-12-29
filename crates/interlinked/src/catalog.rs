@@ -246,6 +246,21 @@ impl Catalog {
         self.order.retain(|k| k != key);
         self.rerank();
     }
+    pub fn set_title(&mut self, key: &SessionKey, title: &str) -> bool {
+        let mut changed = false;
+        let display = single_line(title, TITLE_CHARS);
+        if let Some(entry) = self.entries.get_mut(key) {
+            if entry.title != display || entry.meta.custom_title.as_deref() != Some(title) {
+                entry.title = display;
+                entry.meta.custom_title = Some(title.to_string());
+                changed = true;
+            }
+        }
+        if let Some(live) = &mut self.background {
+            changed |= live.set_title(key, title);
+        }
+        changed
+    }
     pub fn retain(&mut self, keep: impl Fn(&Entry) -> bool + Copy) {
         if let Some(live) = &mut self.background {
             live.retain(keep);
@@ -527,7 +542,7 @@ fn date_group(activity_ms: i64, now_ms: i64) -> (String, String) {
 }
 
 const STARTUP_CACHE: &str = "catalog-v1.json";
-const TITLE_CHARS: usize = 120;
+pub(crate) const TITLE_CHARS: usize = 120;
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct FileStamp {

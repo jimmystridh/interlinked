@@ -183,6 +183,18 @@ impl App {
                     }
                 }
                 let viewed: Vec<_> = keys.difference(&self.live.watching).cloned().collect();
+                for entry in self.catalog.live().entries() {
+                    let key = entry.key();
+                    if self.pending_rename(&key).is_some()
+                        && !self.is_ssh(&key)
+                        && !self.work.local(&key)
+                    {
+                        keys.insert(key.clone());
+                        if let Some(p) = self.pairs.pair(&key) {
+                            keys.extend(p.peers().cloned());
+                        }
+                    }
+                }
                 let targets: Vec<_> = keys
                     .into_iter()
                     .filter(|key| {
@@ -190,7 +202,9 @@ impl App {
                             && !self.work.local(key)
                             && !self.running(self.pairs.root(key))
                     })
-                    .filter_map(|key| Some((key.clone(), self.catalog.get(&key)?.meta.clone())))
+                    .filter_map(|key| {
+                        Some((key.clone(), self.catalog.live().get(&key)?.meta.clone()))
+                    })
                     .collect();
                 let history = self.workers.history.clone();
                 let out = self.workers.outbox();
@@ -392,6 +406,9 @@ impl App {
                 self.live.confirming.remove(&key);
                 continue;
             }
+            if previous.flatten().is_some() {
+                self.rename_retry_after.remove(&root);
+            }
             if let Some(id) = sample.source.filter(|_| previous.flatten().is_some()) {
                 self.reload_released(id, &key);
             }
@@ -408,6 +425,7 @@ impl App {
                 changed = true;
             }
         }
+        self.drain_pending_renames();
         changed || synced || joined
     }
 

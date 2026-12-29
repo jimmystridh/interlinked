@@ -111,6 +111,8 @@ pub struct Record {
     pub job_goal: bool,
     pub steering: Option<Draft>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_rename: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub steering_index: Option<usize>,
 }
 impl Record {
@@ -127,10 +129,18 @@ impl Record {
 
     pub(crate) fn entry(&self) -> Option<Entry> {
         let start = self.start.as_ref()?;
-        let title = self
-            .relation
-            .as_ref()
-            .map(|r| format!("{} · {}", r.kind.label(), r.name))
+        let pending = self
+            .pending_rename
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        let title = pending
+            .map(|name| crate::catalog::single_line(name, crate::catalog::TITLE_CHARS))
+            .or_else(|| {
+                self.relation
+                    .as_ref()
+                    .map(|r| format!("{} · {}", r.kind.label(), r.name))
+            })
             .unwrap_or_else(|| "New session".into());
         let meta = ConversationMeta {
             id: start.key.id.clone(),
@@ -141,7 +151,7 @@ impl Record {
             created_at: Some(start.created),
             updated_at: Some(start.created),
             summary: Some(title.clone()),
-            custom_title: None,
+            custom_title: pending.map(str::to_string),
             git_branch: None,
             model: None,
             archived: false,
@@ -326,6 +336,18 @@ impl Workspace {
             entries.retain(|e| !hidden.contains(&e.key()));
         }
         entries.extend(self.records.values().filter_map(Record::entry));
+        for entry in entries {
+            if let Some(name) = self
+                .records
+                .get(&entry.key().row_key())
+                .and_then(|r| r.pending_rename.as_deref())
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+            {
+                entry.title = crate::catalog::single_line(name, crate::catalog::TITLE_CHARS);
+                entry.meta.custom_title = Some(name.to_string());
+            }
+        }
     }
 }
 
@@ -759,7 +781,18 @@ impl App {
             }
             if let Some(mut c) = self.composers.remove(&key) {
                 c.record.start = None;
+                c.record.pending_rename = r.pending_rename.clone();
                 self.composers.insert(native.clone(), c);
+            }
+            if let Some(
+                crate::state::Dialog::Rename { key: target, .. }
+                | crate::state::Dialog::Group { key: target, .. }
+                | crate::state::Dialog::Repath { key: target, .. },
+            ) = &mut self.dialog
+            {
+                if *target == key {
+                    *target = native.clone();
+                }
             }
             #[cfg(target_os = "macos")]
             for tab in self.terminals.tabs.iter_mut().filter(|t| t.session == key) {
