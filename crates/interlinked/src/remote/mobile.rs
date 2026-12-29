@@ -10,6 +10,15 @@ use axum::{
 use std::net::SocketAddr;
 
 pub(super) const PORT: u16 = 3775;
+/// Ends Tailscale Serve when its stdin closes, so the route never outlives Interlinked.
+#[cfg(unix)]
+const TIED_TO_STDIN: &str = r#"exec 3<&0
+"$0" "$@" 3<&- &
+served=$!
+(read -r _ <&3; kill $served) &
+watcher=$!
+wait $served
+kill $watcher"#;
 
 fn authority(status: &serde_json::Value, port: u16) -> Result<String> {
     let name = status["Self"]["DNSName"]
@@ -57,9 +66,33 @@ async fn inspect(args: &[&str]) -> Result<serde_json::Value> {
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 
+fn tied_command(program: &std::path::Path) -> tokio::process::Command {
+    #[cfg(unix)]
+    let command = {
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.args(["-c", TIED_TO_STDIN]).arg(program);
+        command
+    };
+    #[cfg(not(unix))]
+    let command = tokio::process::Command::new(program);
+    command
+}
+
+async fn wait_for_free_port(port: u16) -> Result<()> {
+    for _ in 0..12 {
+        if !port_busy(&inspect(&["serve", "status", "--json"]).await?, port) {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    anyhow::bail!("Tailscale port {port} is already in use. Existing routes were left alone.")
+}
+
 pub(super) struct Proxy {
     pub authority: String,
     child: tokio::process::Child,
+    /// Held here because `Child::wait` closes a stdin it still owns.
+    _lifeline: Option<tokio::process::ChildStdin>,
 }
 
 impl Proxy {
@@ -67,23 +100,20 @@ impl Proxy {
         use std::process::Stdio;
         let port = super::port();
         let authority = authority(&inspect(&["status", "--json"]).await?, port)?;
-        let config = inspect(&["serve", "status", "--json"]).await?;
-        ensure!(
-            !port_busy(&config, port),
-            "Tailscale port {port} is already in use. Existing routes were left alone."
-        );
-        let mut command = tokio::process::Command::from(super::tailscale_command()?);
-        let mut child = command
+        wait_for_free_port(port).await?;
+        let mut child = tied_command(&super::tailscale_cli()?)
+            .env("TAILSCALE_BE_CLI", "1")
             .args([
                 "serve",
                 &format!("--https={port}"),
                 &format!("http://127.0.0.1:{PORT}"),
             ])
             .kill_on_drop(true)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
+        let lifeline = child.stdin.take();
         for _ in 0..20 {
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             ensure!(
@@ -92,7 +122,11 @@ impl Proxy {
             );
             let state = inspect(&["serve", "status", "--json"]).await?;
             if has_proxy(&state, &authority) {
-                return Ok(Self { authority, child });
+                return Ok(Self {
+                    authority,
+                    child,
+                    _lifeline: lifeline,
+                });
             }
         }
         anyhow::bail!("Tailscale did not confirm the private HTTPS address. Check Tailscale Serve permissions.")
@@ -288,6 +322,24 @@ mod tests {
             3774
         ));
         assert!(!port_busy(&json!({"TCP":{"443":{"HTTPS":true}}}), 3774));
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn serve_ends_when_interlinked_exits() {
+        let mut child = tied_command(std::path::Path::new("/bin/sleep"))
+            .arg("30")
+            .stdin(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let lifeline = child.stdin.take();
+        let early = std::time::Duration::from_millis(300);
+        assert!(tokio::time::timeout(early, child.wait()).await.is_err());
+        drop(lifeline);
+        tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+            .await
+            .expect("Serve outlived its owner")
+            .unwrap();
     }
     #[tokio::test]
     async fn only_the_configured_https_origin_can_use_the_proxy() {
