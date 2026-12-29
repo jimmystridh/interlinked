@@ -381,6 +381,7 @@ fn the_phone_cannot_answer_private_questions_or_reply_to_the_wrong_id() {
             title: "Question".into(),
             detail: "Which tests?".into(),
             prompt: Prompt::Question {
+                multi: false,
                 secret,
                 id: "tests".into(),
                 options: vec![],
@@ -771,4 +772,68 @@ fn late_reviews_and_equal_approval_numbers_stay_with_their_own_jobs() {
     bridge::answer(&mut app, &first, &cmd).unwrap();
     assert_eq!(replies[0].try_recv(), Ok(Reply::Allow));
     assert!(bridge::answer(&mut app, &first, &cmd).is_err());
+}
+
+#[test]
+fn phone_plan_mode_preserves_desktop_drafts_and_shows_checklists() {
+    use crate::runner::{PlanUpdate, Update};
+    use crate::workspace::Mode;
+    let mut app = fixture();
+    let key = app.selected.clone().unwrap();
+    let id = bridge::thread_id(&app, &key);
+    app.composers.get_mut(&key).unwrap().draft.text = "Personal draft".into();
+    let mode = json!({"type":"thread.interaction-mode.set","commandId":"plan","threadId":id,"interactionMode":"plan"});
+    bridge::execute(&mut app, &mode, [1; 32]).unwrap();
+    let message = json!({"type":"message.dispatch","threadId":id,"commandId":"phone-message","messageId":"m","text":"Plan work"});
+    bridge::execute(&mut app, &message, [2; 32]).unwrap();
+    let c = &app.composers[&key];
+    assert_eq!(c.draft.text, "Personal draft");
+    assert!(!c.record.draft.plan);
+    assert!(c.record.active.as_ref().unwrap().plan);
+    assert_eq!(c.current_mode(), Mode::ReadOnly);
+    app.turn_update(
+        key.clone(),
+        c.generation,
+        Update::Plan(PlanUpdate::Proposal("- [x] Check\n- [ ] Test".into())),
+    );
+    let row = bridge::row(&app, app.catalog.live().get(&key).unwrap());
+    let snapshot = wire::thread(row, &Default::default(), None, None).unwrap();
+    let thread = &snapshot["projection"]["thread"];
+    assert_eq!(thread["interactionMode"], "plan");
+    let work = &snapshot["work"];
+    assert_eq!(work["title"], "Plan · 1/2");
+    assert_eq!(work["summary"], "Test");
+    assert_eq!(work["steps"][0]["status"], "completed");
+    assert_eq!(work["steps"][1]["status"], "pending");
+}
+
+#[test]
+fn multi_answer_on_phone_replaces_unsubmitted_mac_picks() {
+    let mut app = fixture();
+    let key = app.selected.clone().unwrap();
+    let id = bridge::thread_id(&app, &key);
+    let (send, mut receive) = oneshot::channel();
+    let c = app.composers.get_mut(&key).unwrap();
+    c.approvals.push_back(Approval {
+        id: 77,
+        title: "Select".into(),
+        detail: "Which?".into(),
+        prompt: Prompt::Question {
+            multi: true,
+            secret: false,
+            id: "scope".into(),
+            options: vec![],
+        },
+        answer: send,
+    });
+    c.pick(77, "local");
+    assert_eq!(c.answer_picks, ["local"]);
+    assert!(receive.try_recv().is_err());
+    let cmd = json!({"type":"runtime-request.respond","threadId":id,"requestId":bridge::request_id(&app,&key,77),"commandId":"multi","answers":{"scope":["first","second"]}});
+    bridge::execute(&mut app, &cmd, [0; 32]).unwrap();
+    assert_eq!(
+        receive.try_recv(),
+        Ok(Reply::Answer("first, second".into()))
+    );
+    assert!(app.composers[&key].answer_picks.is_empty());
 }

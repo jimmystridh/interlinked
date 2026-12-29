@@ -32,6 +32,8 @@ pub enum Command {
     Sidebar,
 
     New,
+    Scratch,
+    QuickPrompt,
     Providers,
     Permissions,
     Stash,
@@ -113,6 +115,16 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
                 command: Command::ToggleSidebar,
                 description: "Show or hide sidebar",
                 keys: &[Keys::Cmd('b'), Keys::ShiftCmd('b')],
+            },
+            Binding {
+                command: Command::QuickPrompt,
+                description: "Quick prompt (global)",
+                keys: &[Keys::Modified(' ', CTRL | ALT)],
+            },
+            Binding {
+                command: Command::Scratch,
+                description: "New Scratch Session",
+                keys: &[Keys::ShiftCmd('n')],
             },
             Binding {
                 command: Command::New,
@@ -381,6 +393,7 @@ impl Keys {
 
     pub fn glyph(self) -> String {
         match self {
+            Keys::Modified(' ', bits) => format!("{}Space", modifiers(bits, true)),
             Keys::Modified(ENTER, bits) => format!("{}↩", modifiers(bits, true)),
             Keys::Modified(ch, bits) => {
                 format!("{}{}", modifiers(bits, true), ch.to_ascii_uppercase())
@@ -422,6 +435,7 @@ impl Keys {
 fn key_name(c: char) -> Option<String> {
     match c {
         'a'..='z' | '0'..='9' => Some(c.to_string()),
+        ' ' => Some("space".into()),
         ENTER => Some("enter".into()),
         ',' => Some("comma".into()),
         '.' => Some("period".into()),
@@ -568,6 +582,9 @@ impl App {
         self.shortcuts.overrides = next;
         self.shortcuts.recording = None;
         self.shortcuts.error = None;
+        if command == Command::QuickPrompt {
+            self.bind_quick();
+        }
     }
 
     pub fn record_key(&mut self, cmd: Command, event: &KeyEvent) {
@@ -590,7 +607,7 @@ impl App {
             self.change_binding(cmd, Some(Some((ch, bits))));
         } else {
             self.shortcuts.error = Some(
-                "Use Command or Control with Return, a letter, digit, slash, comma or period"
+                "Use Command or Control with Return, Space, a letter, digit, slash, comma or period"
                     .into(),
             );
         }
@@ -623,6 +640,8 @@ pub fn works_anywhere(command: Command) -> bool {
     matches!(
         command,
         Command::New
+            | Command::Scratch
+            | Command::QuickPrompt
             | Command::Buffer
             | Command::Commands
             | Command::Tab
@@ -728,11 +747,19 @@ pub fn run(s: &mut App, command: Command, tx: &mut Tx) -> bool {
             s.compact = !s.compact;
             s.save_view_settings();
         }
-        Command::New | Command::Permissions | Command::Providers | Command::Stash => {
+        Command::QuickPrompt => s.show_quick(),
+        Command::New
+        | Command::Scratch
+        | Command::Permissions
+        | Command::Providers
+        | Command::Stash => {
             if s.dialog.is_some() || s.palette.is_some() || s.label_picker.is_some() {
                 return false;
             }
-            if command == Command::New {
+            if command == Command::Scratch {
+                s.open_new();
+                s.new_scratch();
+            } else if command == Command::New {
                 s.open_new();
             } else if command == Command::Providers {
                 s.show_providers();

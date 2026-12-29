@@ -739,6 +739,13 @@ fn settings_dialog(
                         .key("sidebar-labels"),
                 ),
         )
+        .child(section("Scratch Sessions"))
+        .child(
+            Button::new("Manage storage and automatic archiving…")
+                .on_press(App::manage_scratch)
+                .build(k)
+                .key("manage-scratch"),
+        )
         .child(section("Follow-up suggestions"))
         .child(suggestions)
         .child(

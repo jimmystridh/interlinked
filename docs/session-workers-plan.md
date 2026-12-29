@@ -13,11 +13,14 @@ The implementation and compatibility limits are recorded in [ADR 0007](adr/0007-
 behavior. Give the [implementation prompt](session-workers-prompt.md) to an
 agent working from the repository root.
 
-[Current behavior](#what-exists-today) · [T3 Code](#design-borrowed-from-t3-code) ·
+[Original baseline](#original-baseline) · [T3 Code](#design-borrowed-from-t3-code) ·
 [Runtime contract](#runtime-contract) · [Implementation sequence](#implementation-sequence) ·
 [Verification and release](#verification-and-release)
 
-## What exists today
+## Original baseline
+
+This table describes the checkout before implementation. For current behavior
+and regression tests see [Developing and debugging Session workers](developing-session-workers.md).
 
 | Area | Starting point | Change needed |
 |---|---|---|
@@ -31,7 +34,7 @@ Preserve [Session, Child Session, Related Session and Logical Session](../CONTEX
 as separate concepts. An Interlinked Delegate already has its own Session
 and worker. A native Child Session remains reachable through its parent.
 Listing, searching, reading, selecting a row and opening a draft must never
-start a Session worker. Antigravity keeps its current per-turn ACP connection. Droid,
+start a Session worker. Antigravity reuses ACP per Session (ADR 0007). Droid,
 OpenCode, external terminals and model discovery keep their current behavior.
 
 ## Design borrowed from T3 Code
@@ -312,7 +315,7 @@ Start with T3's defaults. These are proposed internal constants.
 |---|---|
 | Resumable, unviewed Session | Check after 2 minutes of genuine inactivity. |
 | Viewed Claude or Codex Session | Allow up to 8 minutes total from idle start. Use expiring view signals from visible panes, including split views and connected clients. |
-| Runtime with no reliable resume | Allow 30 minutes if such a runtime opts into reuse. Keep Antigravity on its existing path. |
+| Runtime with no reliable resume | Allow 30 minutes if such a runtime opts into reuse. Antigravity uses the normal deadlines with a native activity check. |
 | Active turn, request, pending delivery, process-dependent task or verified listening child server | Keep alive for as long as that condition holds. Start the idle clock when work settles. |
 | Work independently verified to survive release | If retained for convenience, cap that extension at 4 hours. Never apply this cap to work that would die on release. |
 

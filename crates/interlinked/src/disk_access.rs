@@ -335,7 +335,6 @@ mod tests {
                 harness: Harness::Codex,
                 dest: (!local).then(|| "linux".into()),
                 id: 12,
-                missing: false,
             });
             s.checked_folder(12, Err(Error::from(ErrorKind::PermissionDenied).into()));
             assert_eq!(
@@ -348,6 +347,7 @@ mod tests {
         let Some(Panel::New {
             path,
             harness: Harness::Codex,
+            ..
         }) = &s.panel
         else {
             panic!("expected the new session draft");

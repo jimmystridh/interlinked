@@ -1,5 +1,5 @@
 //! Opportunistic sidebar status plus explicit, one-shot checks for availability.
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use agent_history_lib::{Activity, Blocker, Harness, LiveSession};
@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use crate::catalog::SessionKey;
 use crate::computers::{self, Host};
+use crate::runner::{AgentMessage, AgentStop, BackgroundAgent, TurnCommand};
 use crate::state::App;
 use crate::workers::Message;
 
@@ -15,6 +16,16 @@ use crate::workers::Message;
 pub struct Owner {
     pub activity: Activity,
     pub attach: bool,
+}
+
+pub(crate) struct Subagent<'a> {
+    pub harness: Harness,
+    pub id: &'a str,
+    pub name: &'a str,
+    pub detail: &'a str,
+    pub stop: Option<AgentStop>,
+    pub task: bool,
+    pub snapshot: Option<&'a BackgroundAgent>,
 }
 
 impl Owner {
@@ -52,6 +63,11 @@ pub struct Sample {
 #[derive(Default)]
 pub struct Live {
     pub owners: HashMap<SessionKey, Owner>,
+    /// Computer-scoped parent → native child ID → Codex task name.
+    pub children: HashMap<SessionKey, BTreeMap<String, String>>,
+    pub inspecting: Option<String>,
+    pub agent_drafts: HashMap<Uuid, rune::TextEdit>,
+    pub sending_to: HashSet<Uuid>,
     pub watching: HashSet<SessionKey>,
     confirming: HashSet<SessionKey>,
     pending: HashMap<Source, HashSet<SessionKey>>,
@@ -62,6 +78,37 @@ pub struct Live {
 }
 
 impl Live {
+    pub(crate) fn retire_agent_controls(
+        &mut self,
+        old: Option<&crate::runner::AgentActivity>,
+        current: Option<&crate::runner::AgentActivity>,
+    ) {
+        if self.agent_drafts.is_empty() && self.sending_to.is_empty() {
+            return;
+        }
+        let token = |message: AgentMessage| match message {
+            AgentMessage::Ready(id) | AgentMessage::Sending(id) | AgentMessage::Unconfirmed(id) => {
+                id
+            }
+            AgentMessage::Accepted(_, id) => id,
+        };
+        let active = current
+            .into_iter()
+            .flat_map(|a| &a.running)
+            .filter_map(|a| a.message.map(token))
+            .collect::<HashSet<_>>();
+        for id in old
+            .into_iter()
+            .flat_map(|a| &a.running)
+            .filter_map(|a| a.message.map(token))
+        {
+            if !active.contains(&id) {
+                self.agent_drafts.remove(&id);
+                self.sending_to.remove(&id);
+            }
+        }
+    }
+
     pub(crate) fn sync_soon(&mut self) {
         self.next_remote = 0.;
     }
@@ -84,6 +131,7 @@ impl Live {
 
     pub fn disconnect(&mut self, id: Uuid) {
         let prefix = format!("ssh-{}-", id.simple());
+        self.children.retain(|k, _| !k.id.starts_with(&prefix));
         self.owners.retain(|k, _| !k.id.starts_with(&prefix));
         self.watching.retain(|k| !k.id.starts_with(&prefix));
         self.confirming.retain(|k| !k.id.starts_with(&prefix));
@@ -117,6 +165,9 @@ fn remote_sample(
             sync = incoming;
             for owner in &mut owners {
                 owner.id = host.scope(&owner.id);
+                if let Some(child) = &mut owner.child {
+                    child.root_id = host.scope(&child.root_id);
+                }
             }
             let checks = checked
                 .into_iter()
@@ -140,6 +191,159 @@ fn remote_sample(
 }
 
 impl App {
+    pub(crate) fn subagent_parents(&self) -> impl Iterator<Item = &SessionKey> {
+        self.composers
+            .iter()
+            .filter(|(_, c)| c.agents.as_ref().is_some_and(|a| !a.running.is_empty()))
+            .map(|(key, _)| key)
+            .chain(self.live.children.keys().map(|key| self.pairs.root(key)))
+            .filter(|key| self.computers.reachable(key) && self.catalog.live().get(key).is_some())
+    }
+
+    pub(crate) fn subagents(&self, parent: &SessionKey) -> Vec<Subagent<'_>> {
+        self.live_work(parent)
+            .into_iter()
+            .filter(|a| !a.task)
+            .collect()
+    }
+
+    pub(crate) fn show_live_tasks(&mut self) {
+        if self
+            .subagent_parents()
+            .any(|key| !self.live_work(key).is_empty())
+        {
+            self.agent_pane.set_open(true);
+        } else {
+            self.toast("No active subagents or tasks", None, false);
+        }
+    }
+
+    pub(crate) fn live_work(&self, parent: &SessionKey) -> Vec<Subagent<'_>> {
+        let mut running = BTreeMap::new();
+        if let Some((composer, agents)) = self
+            .composers
+            .get(parent)
+            .filter(|c| c.running() && !c.disconnected && !c.restoring && !c.rejoining)
+            .and_then(|c| Some((c, c.agents.as_ref()?)))
+        {
+            let active = composer
+                .record
+                .running_choice
+                .as_ref()
+                .map_or_else(|| self.pairs.active(parent), |choice| choice.id.harness);
+            let controllable = !composer.stopping()
+                && composer
+                    .turn_commands
+                    .as_ref()
+                    .is_some_and(|tx| !tx.is_closed());
+            for agent in &agents.running {
+                // Older Codex helpers have no task flag and use this fixed title.
+                let task = agent.is_task
+                    || (active == Harness::Codex && agent.description == "Background task");
+                running.insert(
+                    (task, active.badge(), agent.id.as_str()),
+                    Subagent {
+                        harness: active,
+                        id: &agent.id,
+                        name: &agent.description,
+                        detail: &agent.detail,
+                        stop: agent.stop.filter(|_| controllable),
+                        task,
+                        snapshot: Some(agent),
+                    },
+                );
+            }
+        }
+        let peers = self.pairs.pair(parent).into_iter().flat_map(|p| p.peers());
+        for native in std::iter::once(parent).chain(peers) {
+            let Some(children) = self.live.children.get(native) else {
+                continue;
+            };
+            for (id, name) in children {
+                let agent = running
+                    .entry((false, native.harness.badge(), id.as_str()))
+                    .or_insert(Subagent {
+                        harness: native.harness,
+                        id,
+                        name,
+                        detail: "",
+                        stop: None,
+                        task: false,
+                        snapshot: None,
+                    });
+                if !name.is_empty() {
+                    agent.name = name;
+                }
+            }
+        }
+        running.into_values().collect()
+    }
+
+    pub(crate) fn stop_subagent(&mut self, parent: &SessionKey, token: Uuid) {
+        if !self.computers.reachable(parent)
+            || !self
+                .live_work(parent)
+                .iter()
+                .any(|a| a.stop.and_then(AgentStop::token) == Some(token))
+        {
+            return;
+        }
+        let Some(c) = self.composers.get_mut(parent) else {
+            return;
+        };
+        let Some(agent) = c.agents.as_mut().and_then(|a| {
+            a.running
+                .iter_mut()
+                .find(|a| a.stop.and_then(AgentStop::token) == Some(token))
+        }) else {
+            return;
+        };
+        if c.turn_commands
+            .as_ref()
+            .is_some_and(|tx| tx.send(TurnCommand::StopAgent(token)).is_ok())
+        {
+            agent.stop = Some(AgentStop::Stopping(token));
+        } else {
+            self.toast("Couldn't send Stop", None, true);
+        }
+    }
+
+    pub(crate) fn message_subagent(&mut self, parent: &SessionKey, token: Uuid) {
+        let Some(draft) = self
+            .live
+            .agent_drafts
+            .get(&token)
+            .filter(|draft| !draft.text.trim().is_empty())
+        else {
+            return;
+        };
+        if self.live.sending_to.contains(&token) {
+            return;
+        }
+        let valid = self.computers.reachable(parent)
+            && self.subagents(parent).iter().any(|a| {
+                matches!(a.stop, Some(AgentStop::Ready(_)))
+                    && a.snapshot
+                        .and_then(|a| a.message)
+                        .and_then(AgentMessage::token)
+                        == Some(token)
+            });
+        if valid
+            && self
+                .composers
+                .get(parent)
+                .and_then(|c| c.turn_commands.as_ref())
+                .is_some_and(|tx| {
+                    tx.send(TurnCommand::MessageAgent(token, draft.text.clone()))
+                        .is_ok()
+                })
+        {
+            self.live.sending_to.insert(token);
+        } else {
+            self.toast("This subagent is no longer available", None, true);
+        }
+    }
+
     pub fn owner(&self, key: &SessionKey) -> Option<(&SessionKey, Owner)> {
         let get = |key| self.live.owners.get_key_value(key).map(|(k, o)| (k, *o));
         get(self.pairs.active_key(key))
@@ -340,12 +544,33 @@ impl App {
         if let Some(loaded) = sample.loaded {
             self.live.loaded = loaded
         }
+        let prefix = sample.source.map(|id| format!("ssh-{}-", id.simple()));
+        let from_sample = |key: &SessionKey| {
+            prefix
+                .as_ref()
+                .map_or_else(|| !key.id.starts_with("ssh-"), |p| key.id.starts_with(p))
+        };
+        let mut children = HashMap::<SessionKey, BTreeMap<String, String>>::new();
         let mut next = HashMap::new();
         for owner in owners {
             let key = SessionKey {
                 harness: owner.harness,
                 id: owner.id,
             };
+            if let Some(child) = owner.child.filter(|_| owner.activity == Activity::Working) {
+                let parent = SessionKey {
+                    harness: key.harness,
+                    id: child.root_id,
+                };
+                let native = key
+                    .id
+                    .strip_prefix(prefix.as_deref().unwrap_or(""))
+                    .unwrap_or(&key.id);
+                children
+                    .entry(parent)
+                    .or_default()
+                    .insert(native.into(), child.name);
+            }
             let root = self.pairs.root(&key);
             if finished.contains(&key)
                 || (self.running(root) && self.pairs.active_key(root) == &key)
@@ -368,13 +593,17 @@ impl App {
                 },
             );
         }
-        let prefix = sample.source.map(|id| format!("ssh-{}-", id.simple()));
         let mut changed = false;
+        self.live.children.retain(|key, old| {
+            let remove = from_sample(key) && children.get(key) != Some(old);
+            changed |= remove;
+            !remove
+        });
+        for (parent, agents) in children {
+            changed |= self.live.children.insert(parent, agents).is_none();
+        }
         self.live.owners.retain(|key, old| {
-            let same = prefix
-                .as_ref()
-                .map_or_else(|| !key.id.starts_with("ssh-"), |p| key.id.starts_with(p));
-            if same && next.get(key) != Some(old) {
+            if from_sample(key) && next.get(key) != Some(old) {
                 changed = true;
                 return false;
             }
@@ -460,6 +689,7 @@ mod tests {
                 id: key.id.clone(),
                 activity,
                 background: false,
+                child: None,
             })
             .collect();
         Sample {
@@ -475,6 +705,49 @@ mod tests {
             )),
             loaded: Some(HashSet::from([key.id.clone()])),
         }
+    }
+
+    #[test]
+    fn live_children_merge_with_worker_updates_and_outlast_the_parent_reply() {
+        use crate::runner::{AgentActivity, BackgroundAgent};
+        let mut s = demo_app(false);
+        scenes::open(&mut s, "Fix flaky webhook");
+        let key = s.selected.clone().unwrap();
+        let child = SessionKey {
+            harness: Harness::Codex,
+            id: "child".into(),
+        };
+        let mut snapshot = sample(None, &child, Some(Activity::Working));
+        snapshot.data.as_mut().unwrap().0[0].child = Some(agent_history_lib::LiveChild {
+            root_id: key.id.clone(),
+            name: "test_runner".into(),
+        });
+        let c = s.composers.get_mut(&key).unwrap();
+        c.cancel = Some(tokio::sync::watch::channel(false).0);
+        c.agents = Some(AgentActivity {
+            waiting: false,
+            running: vec![
+                BackgroundAgent {
+                    id: "child".into(),
+                    detail: "Read".into(),
+                    ..Default::default()
+                },
+                BackgroundAgent {
+                    id: "command".into(),
+                    is_task: true,
+                    ..Default::default()
+                },
+            ],
+        });
+        assert_eq!(s.subagents(&key).len(), 1);
+        s.apply_presence(snapshot);
+        let agents = s.subagents(&key);
+        assert_eq!(agents.len(), 1);
+        assert_eq!((agents[0].name, agents[0].detail), ("test_runner", "Read"));
+        s.composers.get_mut(&key).unwrap().cancel = None;
+        assert_eq!(s.subagents(&key).len(), 1);
+        s.apply_presence(sample(None, &child, Some(Activity::Idle)));
+        assert!(s.subagents(&key).is_empty());
     }
 
     #[test]

@@ -138,7 +138,16 @@ impl Mode {
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize)]
 #[serde(default)]
+pub struct Guidance {
+    pub instructions: String,
+    pub without_managed_tools: bool,
+}
+
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Draft {
+    pub guidance: Guidance,
+    pub plan: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phone: Option<PhoneMessage>,
     pub text: String,

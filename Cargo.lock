@@ -918,7 +918,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 [[package]]
 name = "claude-agents-sdk"
 version = "0.2.1"
-source = "git+https://github.com/jimmystridh/claude-agents-sdk?rev=bde33f79cf92367d8629ff303e5eec0dee26ebc4#bde33f79cf92367d8629ff303e5eec0dee26ebc4"
+source = "git+https://github.com/jimmystridh/claude-agents-sdk?rev=f853671ef6f7369026feeb4f7f67459df31a6b37#f853671ef6f7369026feeb4f7f67459df31a6b37"
 dependencies = [
  "async-trait",
  "futures",
@@ -965,9 +965,9 @@ dependencies = [
 
 [[package]]
 name = "codex-sdk-rs"
-version = "0.2.1"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44876e6d80a10632228ac0a75e39f78a4393842824f846901d9876a259d9adbe"
+checksum = "86a9e3d74da473262a2e268bf16ac008549b7b39dd6d40fbda6d83b2edf51a75"
 dependencies = [
  "futures-core",
  "rand",

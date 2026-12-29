@@ -54,6 +54,7 @@ pub struct Composer {
     pub approvals: VecDeque<Approval>,
     pub(crate) changes: HashMap<String, String>,
     pub answer_input: TextEdit,
+    pub answer_picks: Vec<String>,
     pub error: Option<String>,
     pub preview: Option<Preview>,
     pub follow_up: crate::followup::FollowUp,
@@ -253,7 +254,20 @@ impl Composer {
             cancel.send_replace(true);
             self.approvals.clear();
             self.answer_input = TextEdit::default();
+            self.answer_picks.clear();
             self.status = "Stopping…".into();
+        }
+    }
+
+    pub fn pick(&mut self, id: u64, label: &str) {
+        if let Some(a) = self.approvals.front().filter(|a| a.id == id) {
+            if !a.prompt.multi() {
+                self.answer(id, Reply::Answer(label.into()));
+            } else if let Some(i) = self.answer_picks.iter().position(|p| p == label) {
+                self.answer_picks.remove(i);
+            } else {
+                self.answer_picks.push(label.into());
+            }
         }
     }
 
@@ -266,6 +280,7 @@ impl Composer {
             return;
         }
         self.answer_input = TextEdit::default();
+        self.answer_picks.clear();
         if let Some(approval) = self.approvals.pop_front() {
             let _ = approval.answer.send(reply);
         }
@@ -281,7 +296,11 @@ impl App {
             return;
         }
         c.record.mode = mode;
-        if c.running() && c.current_mode() != mode && c.turn_commands.is_some() {
+        if c.running()
+            && !c.record.scoped_read_only()
+            && c.current_mode() != mode
+            && c.turn_commands.is_some()
+        {
             if c.live_permissions() {
                 c.send_permissions();
             } else if c
@@ -379,7 +398,8 @@ impl App {
     }
 
     pub(crate) fn can_send(&self, key: &SessionKey) -> bool {
-        self.computers.transferring.as_ref() != Some(key)
+        !self.scratch_session(key).is_some_and(|x| x.cleaned)
+            && self.computers.transferring.as_ref() != Some(key)
             && self.catalog.live().get(key).is_some()
             && self.supports(key, SessionOperation::Continue)
             && self.snoozes.until(key).is_none()
@@ -406,16 +426,19 @@ impl App {
         }
     }
 
-    pub fn compact(&mut self, key: &SessionKey) {
-        if self.running(key) || self.work.local(key) {
-            self.toast("Compact an idle session after its first turn", None, true);
-            return;
-        }
-        self.panel = None;
-        self.dispatch(key, false, true);
+    pub(crate) fn dispatch(&mut self, key: &SessionKey, queued: bool, compact: bool) {
+        self.dispatch_turn(key, queued, compact.then_some(""));
     }
 
-    pub(crate) fn dispatch(&mut self, key: &SessionKey, queued: bool, compact: bool) {
+    pub(crate) fn dispatch_turn(&mut self, key: &SessionKey, queued: bool, focus: Option<&str>) {
+        let compact = focus.is_some();
+        let Some(team) = self.team_context(key) else {
+            if let Some(c) = self.composers.get_mut(key).filter(|_| queued) {
+                c.paused = true;
+            }
+            self.toast("Waiting for prerequisite tasks", None, true);
+            return;
+        };
         let started_ms = self.now_ms();
         if !self.can_send(key) || self.running(key) {
             return;
@@ -600,8 +623,11 @@ impl App {
                 return;
             };
             prompt
-        } else if compact {
-            Default::default()
+        } else if let Some(focus) = focus {
+            crate::workspace::Draft {
+                text: focus.into(),
+                ..Default::default()
+            }
         } else if queued {
             let Some(next) = c.record.queue.pop_front() else {
                 return;
@@ -622,12 +648,15 @@ impl App {
         c.record.activity = None;
         c.record.parent_replied = false;
         c.record.accepted = None;
-        c.record.turn_mode = Some(c.record.mode);
+        let is_review = c.record.is_review(&draft);
+        let turn_mode = if draft.plan || is_review || crate::questions::requested(&draft) {
+            Mode::ReadOnly
+        } else {
+            c.record.mode
+        };
+        c.record.turn_mode = Some(turn_mode);
         let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
-        c.turn_commands = ((route.is_none() || ticket.is_some())
-            && !compact
-            && choice.id.harness != Harness::Antigravity)
-            .then_some(sender);
+        c.turn_commands = ((route.is_none() || ticket.is_some()) && !compact).then_some(sender);
         if !c.goal_turn {
             if let Some(goal) = &mut c.record.goal {
                 goal.finish("", true);
@@ -647,6 +676,7 @@ impl App {
         c.agents = None;
         c.show_steps = false;
         c.record.active = (!compact && !c.goal_turn).then(|| draft.clone());
+        c.record.plan.awaiting_answer = draft.plan;
         c.error = None;
         c.pending = None;
         c.choice = Some(choice.clone());
@@ -658,9 +688,9 @@ impl App {
                 .as_ref()
                 .filter(|o| o.key == *key)
                 .and_then(|o| o.transcript.as_deref());
-            if let Some(t) = transcript
-                .filter(|_| !c.goal_turn && self.followups.model != crate::followup::Model::Off)
-            {
+            if let Some(t) = transcript.filter(|_| {
+                !is_review && !c.goal_turn && self.followups.model != crate::followup::Model::Off
+            }) {
                 c.follow_up = crate::followup::FollowUp::begin(t, &draft);
             }
             c.preview = Some(Preview::new(
@@ -715,6 +745,22 @@ impl App {
             .filter(|k| self.pairs.pair(key).and_then(|p| p.member(k.harness)) == Some(*k))
             .cloned()
             .collect();
+        let mut draft = draft;
+        if !compact {
+            if let Some(task) = c.record.task.as_mut() {
+                task.progress = crate::team::Progress::Running;
+                task.reply.clear();
+                draft.guidance.without_managed_tools = !task.role.managed_tools;
+            }
+            let notes = self
+                .memory
+                .instructions(source.path.as_deref().unwrap_or_default());
+            draft.guidance.instructions = format!("{notes}{team}");
+            if c.record.summary.is_some() {
+                draft.guidance.without_managed_tools = true;
+            }
+        }
+        crate::questions::prepare(&mut draft);
         let spec = runner::RunSpec {
             browser: self.browser.access(key),
             linked,
@@ -723,7 +769,7 @@ impl App {
             target,
             choice,
             draft,
-            mode: c.record.mode,
+            mode: turn_mode,
             start,
             usage,
             commands,
@@ -836,9 +882,11 @@ impl App {
             let Some(c) = self.composers.get_mut(&key) else {
                 continue;
             };
-            let Some(choice) = &c.choice else { continue };
+            if c.choice.is_none() {
+                continue;
+            }
             let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
-            c.turn_commands = (choice.id.harness != Harness::Antigravity).then_some(sender);
+            c.turn_commands = Some(sender);
             c.generation += 1;
             c.follow_up = Default::default();
             c.record.turn_mode.get_or_insert(c.record.mode);
@@ -974,9 +1022,16 @@ impl App {
         match update {
             Update::Foreground(_) | Update::Awaiting(_) => return false,
             Update::Settled => {
+                composer.finish_plan(true);
+                composer.finish_question();
+                composer.finish_review(true);
                 composer.record.parent_replied = true;
                 composer.record.accepted = None;
                 self.request_suggestion(&key, harness);
+                self.save_draft(&key);
+            }
+            Update::Plan(plan) => {
+                composer.record.plan.update(plan);
                 self.save_draft(&key);
             }
             Update::Review(review) => {
@@ -1012,6 +1067,8 @@ impl App {
                 self.save_draft(&key);
             }
             Update::Agents(agents) => {
+                self.live
+                    .retire_agent_controls(composer.agents.as_ref(), Some(&agents));
                 composer.agents = Some(agents);
             }
             Update::Restoring => {
@@ -1108,7 +1165,9 @@ impl App {
                     self.save_draft(&key);
                     return true;
                 }
-                if previous == PermissionControl::OnConnect && composer.record.mode != report.active
+                if previous == PermissionControl::OnConnect
+                    && !composer.record.scoped_read_only()
+                    && composer.record.mode != report.active
                 {
                     composer.send_permissions();
                 } else if let Some(error) = report
@@ -1194,6 +1253,7 @@ impl App {
             Update::Withdraw(id) => {
                 if composer.approvals.front().is_some_and(|p| p.id == id) {
                     composer.answer_input = TextEdit::default();
+                    composer.answer_picks.clear();
                 }
                 composer.approvals.retain(|p| p.id != id);
             }
@@ -1219,12 +1279,31 @@ impl App {
                 self.set_snooze(&key, None);
             }
             Update::Finished(result) => {
+                if let Some(text) = &mut composer.record.summary {
+                    if !stopped && result.is_ok() && text.is_empty() {
+                        if let Some(p) = &composer.preview {
+                            *text = p.reply.chars().take(16_000).collect();
+                        }
+                    }
+                }
+                if let Some(task) = &mut composer.record.task {
+                    task.finish(
+                        !stopped && result.is_ok(),
+                        composer.preview.as_ref().map_or("", |p| p.reply.as_str()),
+                    );
+                }
+                composer.finish_plan(!stopped && result.is_ok());
+                if !stopped && result.is_ok() {
+                    composer.finish_question();
+                }
                 let historical = composer.rejoining && composer.restoring;
                 composer.paused |= historical;
                 composer.rejoining = false;
                 composer.disconnected = false;
                 composer.restoring = false;
                 composer.record.running_choice = None;
+                self.live
+                    .retire_agent_controls(composer.agents.as_ref(), None);
                 composer.agents = None;
                 if let Some(time) = &mut composer.record.work_time {
                     let outcome = if stopped {
@@ -1236,12 +1315,16 @@ impl App {
                     };
                     time.finish = Some((now.saturating_sub(time.started_ms).max(0), outcome));
                 }
+                if let Some(x) = &mut composer.record.scratch {
+                    x.last = now;
+                }
                 composer.record.job = None;
                 composer.record.job_goal = false;
                 composer.cancel = None;
                 composer.approvals.clear();
                 composer.changes.clear();
                 composer.answer_input = TextEdit::default();
+                composer.answer_picks.clear();
                 composer.status = if stopped { "Stopped" } else { "" }.into();
                 composer.turn_commands = None;
                 composer.permissions = PermissionControl::NextTurn;
@@ -1269,11 +1352,12 @@ impl App {
                         );
                     }
                 }
+                let review = composer.finish_review(!stopped && result.is_ok());
                 let active = composer
                     .record
                     .active
                     .take()
-                    .filter(|_| !composer.record.parent_replied);
+                    .filter(|_| !review && !composer.record.parent_replied);
                 composer.record.activity = None;
                 if stopped || result.is_err() {
                     composer.paused = true;
@@ -1868,6 +1952,7 @@ mod tests {
                 id: "agent-1".into(),
                 description: "Review library".into(),
                 detail: "Read · 7 tool calls".into(),
+                ..Default::default()
             }];
             assert!(s.turn_update(
                 key.clone(),

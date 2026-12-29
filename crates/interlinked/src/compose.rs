@@ -16,11 +16,17 @@ const COMMANDS: &[(&str, &str)] = &[
     ("permissions", "Change access"),
     ("browser", "Open the session browser"),
     ("git", "Source control and branches"),
+    (
+        "review",
+        "Review changes, a commit, a branch or a pull request",
+    ),
     ("files", "Browse and edit files"),
     ("worktree", "Isolate a new session"),
     ("pr", "GitHub pull requests and CI"),
     ("usage", "Usage dashboard"),
     ("goal", "Set or review a session goal"),
+    ("plan", "Plan a change or review the current steps"),
+    ("ask", "Request a choice about a topic"),
     ("voice", "Dictate or read a reply aloud"),
     ("computers", "Manage remote computers"),
     ("jira", "Search Jira Cloud issues"),
@@ -29,10 +35,13 @@ const COMMANDS: &[(&str, &str)] = &[
     ("accounts", "Accounts and limits"),
     ("mcp", "Manage servers and project skills"),
     ("context", "Context usage"),
+    ("memory", "Saved instructions and project rules"),
     ("visual", "Ask for a visual reply"),
     ("compact", "Compact this provider’s session"),
     ("fork", "Continue in a fork"),
     ("side", "Start a side chat"),
+    ("team", "Specialists and shared tasks"),
+    ("tasks", "Inspect running agents and tasks"),
     ("delegate", "Delegate a task"),
     ("queue", "Review messages"),
     ("stash", "Save a draft for later"),
@@ -161,10 +170,22 @@ impl Composer {
             Some("Wait for the worker to reconnect")
         } else if self.turn_commands.as_ref().is_none_or(|s| s.is_closed()) {
             Some("This turn doesn’t support steering")
+        } else if self
+            .record
+            .running_choice
+            .as_ref()
+            .or(self.choice.as_ref())
+            .is_some_and(|c| c.id.harness == Harness::Antigravity)
+            && !self.waiting_for_agents()
+        {
+            Some("Wait for the Antigravity reply before sending")
         } else if self.record.steering.is_some() {
             Some("Waiting for the previous instruction")
         } else if !self.approvals.is_empty() {
             Some("Respond to the pending request before steering")
+        } else if draft.plan || crate::questions::requested(draft) || self.record.scoped_read_only()
+        {
+            Some("This read-only request needs a separate turn")
         } else if !draft.files.is_empty()
             || !draft.skills.is_empty()
             || draft
@@ -671,16 +692,26 @@ impl App {
         }
         c.prompt_history = None;
         let branch = matches!(cmd, "side" | "fork" | "delegate");
-        let args = if cmd == "visual" {
+        let args = if cmd == "ask" && !args.is_empty() {
+            c.record.draft.plan = false;
+            crate::questions::request(&args)
+        } else if cmd == "visual" {
             crate::visual::request(&args)
         } else {
             args
         };
-        c.draft = TextEdit::new(if branch || matches!(cmd, "goal" | "jira" | "browser") {
-            ""
-        } else {
-            &args
-        });
+        c.draft = TextEdit::new(
+            if branch
+                || matches!(
+                    cmd,
+                    "team" | "memory" | "compact" | "context" | "goal" | "jira" | "browser"
+                )
+            {
+                ""
+            } else {
+                &args
+            },
+        );
         c.request += 1;
         c.suggestions.clear();
         self.save_draft(key);
@@ -693,20 +724,28 @@ impl App {
             "permissions" => self.panel = Some(Panel::Permissions(false)),
             "browser" => self.open_browser(&args),
             "git" => self.show_source(crate::source::Tab::Changes),
+            "review" => self.show_code_review(),
             "files" => self.show_source(crate::source::Tab::Files),
             "worktree" => self.show_source(crate::source::Tab::Worktrees),
             "pr" => self.show_source(crate::source::Tab::Pulls),
             "usage" => self.show_dashboard(),
             "goal" => self.edit_goal(&args),
+            "plan" if args.is_empty() => self.open_plan(),
+            "plan" => self.plan_draft(true, false),
+            "ask" if args.is_empty() => self.panel = Some(Panel::Question),
+            "ask" => self.focus_prompt(key),
             "computers" => self.show_computers(),
             "jira" => self.show_jira(&args),
             "voice" => self.show_voice(),
             "activity" => self.panel = Some(Panel::Activity),
+            "team" => self.show_team(&args),
+            "tasks" => self.show_live_tasks(),
             "external" => self.show_external(),
             "accounts" => self.show_providers(),
             "mcp" => self.show_mcp(),
-            "context" => self.panel = Some(Panel::Context),
-            "compact" => self.compact(key),
+            "context" => self.inspect_context(None, &args),
+            "memory" => self.show_memory(&args),
+            "compact" => self.compact_with(key, &args),
             "queue" => self.panel = Some(Panel::Queue),
             "stash" => self.stash(key),
             "recover" => self.recover_delivery(key),

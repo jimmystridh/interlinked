@@ -1,4 +1,5 @@
 use super::*;
+use crate::code_review::Location;
 use review::{Diff, Request as Review};
 
 pub fn diff(source: Diff, path: Option<&str>) -> Request {
@@ -336,6 +337,17 @@ pub fn patch(w: &Window, k: &'static Kit) -> El {
         };
         head = head.child(title(k, label));
     }
+    if !w.patch.is_empty() && w.tab != Tab::Review {
+        head = head.child(action(
+            k,
+            "Review with agent",
+            update(|w| {
+                w.watch = false;
+                w.line = None;
+                w.tab = Tab::Review;
+            }),
+        ));
+    }
     let mut right = col().w_full().gap(7.).child(head);
     if w.patch.is_empty() {
         let hint = if w.source.is_none() {
@@ -349,53 +361,7 @@ pub fn patch(w: &Window, k: &'static Kit) -> El {
     right
 }
 
-#[derive(Default)]
-struct Location<'a> {
-    old: &'a str,
-    new: &'a str,
-    before: usize,
-    after: usize,
-    in_hunk: bool,
-}
-impl<'a> Location<'a> {
-    fn next(&mut self, line: &'a str) -> Option<(&'a str, usize)> {
-        if line.starts_with("diff --git ") {
-            *self = Self::default();
-        } else if let Some(header) = line.strip_prefix("@@ -") {
-            let (a, b) = header.split_once(" +")?;
-            self.before = a.split([',', ' ']).next()?.parse().ok()?;
-            self.after = b.split([',', ' ']).next()?.parse().ok()?;
-            self.in_hunk = true;
-        } else if self.in_hunk {
-            let removed = line.starts_with('-');
-            let context = line.starts_with(' ');
-            if !removed && !context && !line.starts_with('+') {
-                return None;
-            }
-            let point = if removed {
-                (self.old, self.before)
-            } else {
-                (self.new, self.after)
-            };
-            if removed || context {
-                self.before += 1;
-            }
-            if !removed {
-                self.after += 1;
-            }
-            if !point.0.is_empty() {
-                return Some(point);
-            }
-        } else if let Some(path) = line.strip_prefix("--- a/") {
-            self.old = path.trim_end_matches('\t');
-        } else if let Some(path) = line.strip_prefix("+++ b/") {
-            self.new = path.trim_end_matches('\t');
-        }
-        None
-    }
-}
-
-fn lines(w: &Window, k: &'static Kit, body: &str, file: Option<&str>) -> El {
+pub(super) fn lines(w: &Window, k: &'static Kit, body: &str, file: Option<&str>) -> El {
     const LIMIT: usize = 160;
     let query = w.value(Field::Find).to_lowercase();
     let mut loc = Location::default();
@@ -438,7 +404,7 @@ fn lines(w: &Window, k: &'static Kit, body: &str, file: Option<&str>) -> El {
                     .grow(1.)
                     .min_w(0.),
             );
-        if let Some((path, n)) = pos {
+        if let Some((path, n)) = pos.filter(|_| w.tab != Tab::Review) {
             let location = format!("{path}:{n}");
             if w.line
                 .as_ref()
@@ -517,7 +483,7 @@ fn lines(w: &Window, k: &'static Kit, body: &str, file: Option<&str>) -> El {
                 }
             }
         }
-    } else {
+    } else if w.tab != Tab::Review {
         view = view.child(note(
             k,
             "Select a line to add a comment to the session draft.",

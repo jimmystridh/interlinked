@@ -239,12 +239,13 @@ mod mac {
     pub fn notify(_: u64, _: &str, _: &str, _: &str) {}
 }
 
-pub use mac::ready;
+pub use mac::{ready, show as show_main};
 
 impl App {
-    pub fn setup_native(&self) {
+    pub fn setup_native(&mut self) {
         if self.demo.is_none() {
             mac::setup(self.workers.outbox());
+            self.bind_quick();
             mac::configure(&self.voice.hotkey.text);
         }
     }
@@ -504,6 +505,10 @@ impl App {
         #[cfg(target_os = "macos")]
         if kind == "mac-active" {
             self.check_disk_access();
+            return;
+        }
+        if kind.starts_with("quick-") {
+            self.quick_event(token, &kind, &value);
             return;
         }
         if kind == "talk-start"

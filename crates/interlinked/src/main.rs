@@ -20,8 +20,10 @@ mod background;
 mod blocks;
 mod browser;
 mod catalog;
+mod code_review;
 mod compose;
 mod computers;
+mod context;
 mod conversation;
 mod dashboard;
 #[cfg(target_os = "macos")]
@@ -36,13 +38,17 @@ mod links;
 mod mcp;
 mod models;
 mod native;
+mod plan;
 mod presence;
 mod providers;
+mod questions;
 mod remote;
 mod rewind;
 use interlinked_host::runner;
 mod pr_watch;
+mod quick;
 mod scenes;
+mod scratch;
 mod semantic;
 mod service;
 #[path = "terminal/shell.rs"]
@@ -52,6 +58,7 @@ mod snooze;
 mod source;
 mod state;
 mod status_menu;
+mod team;
 #[cfg(target_os = "macos")]
 mod terminal;
 mod view;
@@ -129,7 +136,10 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if active {
         tx.wake_after(Duration::from_secs(1));
     }
-    let ticked = s.tick(clock);
+    if let Some(delay) = s.poll_new_folder() {
+        tx.wake_after(delay);
+    }
+    let ticked = s.tick(clock) | s.poll_scratch(tx);
     if s.poll_source(clock) || s.watches.active {
         tx.wake_after(Duration::from_secs(5));
     }
@@ -195,7 +205,7 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
-    if s.panel.is_some() {
+    if s.panel.is_some() && s.models.picker.is_none() {
         if event.key == Key::Escape {
             if s.source_window().is_some() {
                 s.close_source();

@@ -10,6 +10,7 @@ Read these first:
 | [`docs/history.md`](docs/history.md) | How the project got here, what the user decided and why, and what is still open. |
 | [`docs/harness-storage.md`](docs/harness-storage.md) | Where and how each Harness stores its history, including the reverse-engineered parts. |
 | [`docs/desktop-spec.md`](docs/desktop-spec.md) | The desktop app's behaviour, decided in design interviews with the user. |
+| [`docs/developing-session-workers.md`](docs/developing-session-workers.md) | Trace a send, reproduce worker failures with fake CLIs and verify host upgrades. |
 | [`docs/adr/`](docs/adr/) | Decisions that are hard to reverse, with the alternatives that were rejected. |
 | [`skills/agent-history/SKILL.md`](skills/agent-history/SKILL.md) | How an agent should use the `ah` CLI on the user's behalf. |
 

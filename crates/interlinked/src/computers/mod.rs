@@ -73,6 +73,7 @@ pub struct Route {
     pub(crate) native: Option<SessionKey>,
     pub jobs: bool,
     pub lifecycle: bool,
+    pub team_turns: bool,
     pub archived: bool,
     pub pair: Option<(crate::handoff::Pair, Vec<Route>)>,
     cache: Cache,
@@ -263,6 +264,14 @@ impl Route {
 
     pub fn run(mut self, spec: RunSpec, channel: Channel, ticket: Option<Uuid>) -> Result<()> {
         ensure!(
+            ticket.is_some() && self.team_turns
+                || (!spec.draft.plan
+                    && !spec.draft.guidance.without_managed_tools
+                    && spec.draft.guidance.instructions.is_empty()
+                    && !(spec.compact && !spec.draft.text.is_empty())),
+            "Update the remote helper for this turn. Nothing was sent."
+        );
+        ensure!(
             spec.draft.skills.is_empty(),
             "Use skills installed on the remote computer"
         );
@@ -326,6 +335,8 @@ impl Route {
                 live_agents: true,
                 lifecycle: self.lifecycle,
                 job: Box::new(interlinked_host::protocol::Job {
+                    plan: spec.draft.plan,
+                    guidance: spec.draft.guidance,
                     browser: spec.browser,
                     target,
                     choice: spec.choice,
@@ -341,6 +352,7 @@ impl Route {
         } else {
             ensure!(
                 !spec.compact
+                    && !spec.draft.plan
                     && spec.draft.files.is_empty()
                     && matches!(target, Target::New { .. } | Target::Resume { .. }),
                 "Update interlinked-host for this action"
@@ -402,6 +414,7 @@ pub struct Computer {
     pub transfers: bool,
     pub jobs: bool,
     pub lifecycle: bool,
+    pub team_turns: bool,
     pub retry_at: Option<Instant>,
     pub failures: u32,
     pub loading: bool,
@@ -435,6 +448,7 @@ impl Computer {
             transfers: false,
             jobs: false,
             lifecycle: false,
+            team_turns: false,
             retry_at: None,
             failures: 0,
             loading: false,
@@ -454,6 +468,7 @@ impl Computer {
             presence,
             jobs,
             lifecycle,
+            team_turns,
             archived,
             os,
             home,
@@ -467,6 +482,7 @@ impl Computer {
             || self.codex_default != codex_default
             || self.transfers != transfers
             || self.jobs != jobs
+            || self.team_turns != team_turns
             || self.presence != presence
             || self.providers != available;
         self.codex_default = codex_default;
@@ -474,6 +490,7 @@ impl Computer {
         self.transfers = transfers;
         self.jobs = jobs;
         self.lifecycle = lifecycle;
+        self.team_turns = team_turns;
         self.os = os;
         self.home = home;
         self.providers = available;
@@ -669,6 +686,7 @@ impl Computers {
             host: c.host.clone(),
             jobs: c.jobs,
             lifecycle: c.lifecycle,
+            team_turns: c.team_turns,
             archived: entry.meta.archived,
             pair: None,
             cwd: cwd.into(),
@@ -1059,7 +1077,11 @@ impl App {
         self.computers.new_on = name;
         let mut path = TextEdit::new(path);
         path.focused = true;
-        self.panel = Some(Panel::New { path, harness });
+        self.panel = Some(Panel::New {
+            path,
+            harness,
+            preview: crate::workspace::FolderPreview::Ready,
+        });
         self.folder_changed();
     }
 }
@@ -1099,6 +1121,7 @@ pub fn demo(s: &mut App) {
             presence: true,
             jobs: true,
             lifecycle: true,
+            team_turns: true,
             archived: vec![],
             os: os.into(),
             home: cwd.into(),
@@ -1268,6 +1291,7 @@ mod tests {
             presence: true,
             jobs: true,
             lifecycle: true,
+            team_turns: true,
             os: "windows".into(),
             home: r"C:\Users\Sam".into(),
             available: vec![Harness::Codex, Harness::Claude],

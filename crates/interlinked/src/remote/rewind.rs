@@ -58,6 +58,7 @@ impl Rewinds {
             title: "Rewind files".into(),
             detail: r.question.clone(),
             prompt: Prompt::Question {
+                multi: false,
                 id: "rewind".into(),
                 secret: false,
                 options: vec![

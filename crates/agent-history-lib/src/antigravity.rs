@@ -192,7 +192,8 @@ impl AntigravityReader {
         ids
     }
 
-    fn not_fully_idle(&self, id: &str) -> bool {
+    /// The native activity flag, independent of recent writes to the transcript.
+    pub fn not_fully_idle(&self, id: &str) -> bool {
         let db = self.summaries_db();
         db.exists()
             && connect(&db)
@@ -630,7 +631,16 @@ fn system_message_text(message: &str) -> String {
     message
         .split_once(" content=")
         .filter(|(head, _)| head.starts_with("[Message]"))
-        .map(|(_, content)| format!("Message from another agent: {}", content.trim()))
+        .map(|(_, content)| {
+            let text = content.trim();
+            if let Some(notice) = text.strip_prefix("[Notice] ") {
+                if notice.starts_with("All your subagents and background tasks have been stopped due to server restart") {
+                    return "Antigravity restarted and stopped background work. Check unfinished tasks before restarting them.".into();
+                }
+                return notice.to_owned();
+            }
+            format!("Message from another agent: {text}")
+        })
         .unwrap_or_else(|| message.trim().to_string())
 }
 
@@ -901,6 +911,16 @@ mod tests {
     use super::*;
     use crate::fixtures::antigravity::{conversation, Conversation};
     use crate::transcript::{EditChange, ToolStatus};
+
+    #[test]
+    fn restart_is_a_system_notice_and_agent_messages_keep_their_source() {
+        let notice = system_message_text("[Message] timestamp=123 content=[Notice] All your subagents and background tasks have been stopped due to server restart. If resuming work, please check on status.");
+        assert!(notice.starts_with("Antigravity restarted"));
+        assert_eq!(
+            system_message_text("[Message] timestamp=123 content=Review finished"),
+            "Message from another agent: Review finished"
+        );
+    }
 
     fn reader(home: &Path) -> AntigravityReader {
         AntigravityReader::with_home(home.join(".gemini"))

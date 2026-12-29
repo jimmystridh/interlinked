@@ -399,6 +399,8 @@ fn live_claude_permissions_reach_the_worker_and_replay_without_answering_a_promp
         live_agents: true,
         lifecycle: false,
         job: Box::new(Job {
+            plan: false,
+            guidance: Default::default(),
             browser: None,
             target: Target::New {
                 cwd: root.display().to_string(),
@@ -502,6 +504,8 @@ fn reconnecting_after_approval_never_restarts_the_turn() {
         live_agents: true,
         lifecycle: false,
         job: Box::new(Job {
+            plan: false,
+            guidance: Default::default(),
             browser: None,
             target: Target::Resume {
                 key: key.clone(),
@@ -924,6 +928,126 @@ fn code_and_conversation_arrive_together_at_the_verified_worktree() {
 
 #[test]
 #[cfg(unix)]
+fn individual_stop_after_follow_keeps_the_codex_parent_and_sibling_approval_alive() {
+    use interlinked_host::runner::{AgentMessage, AgentStop, TurnCommand};
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let key = sample(root);
+    fs::write(root.join("fixture"), include_str!("fixtures/codex.sh")).unwrap();
+    fs::set_permissions(root.join("fixture"), fs::Permissions::from_mode(0o700)).unwrap();
+    for flag in ["concurrent-child", "individual-stop"] {
+        fs::write(root.join(flag), "").unwrap();
+    }
+    let job = uuid::Uuid::new_v4();
+    let (mut child, mut out, input) = start(root, resume_job(root, &key, job));
+    let (token, message) = loop {
+        match protocol::read(&mut out).unwrap() {
+            Event::Agents(a) if a.waiting && a.running.len() == 2 => {
+                let first = a.running.iter().find(|r| r.id == "early").unwrap();
+                let Some(AgentStop::Ready(token)) = first.stop else {
+                    panic!("{a:?}")
+                };
+                break (token, first.message.and_then(AgentMessage::token).unwrap());
+            }
+            Event::Done(r) => panic!("ended early {r:?}"),
+            Event::Heartbeat => panic!("missing reviews"),
+            _ => {}
+        }
+    };
+    child.kill().unwrap();
+    child.wait().unwrap();
+    drop((input, out));
+    let (mut follower, mut events, mut controls) = start(
+        root,
+        Request::Follow {
+            id: job,
+            live_permissions: true,
+            live_agents: true,
+            lifecycle: true,
+        },
+    );
+    let mut approval = None;
+    let mut reviews = Vec::new();
+    let mut answered = false;
+    let mut accepted = false;
+    loop {
+        match protocol::read(&mut events).unwrap() {
+            Event::CaughtUp => {
+                for _ in 0..2 {
+                    protocol::write(&mut controls, &Control::Turn(TurnCommand::MessageAgent(message, "inspect tests".into()))).unwrap();
+                }
+            }
+            Event::Agents(a) if !accepted && a.running.iter().any(|r| matches!(r.message,Some(AgentMessage::Accepted(token,_)) if token==message)) => {
+                assert!(a.waiting);
+                accepted = true;
+                protocol::write(&mut controls,&Control::Turn(TurnCommand::Steer("continue".into()))).unwrap();
+            }
+            Event::Approval { id, .. } => {
+                approval = Some(id);
+                for target in [uuid::Uuid::new_v4(), token, token] {
+                    protocol::write(
+                        &mut controls,
+                        &Control::Turn(TurnCommand::StopAgent(target)),
+                    )
+                    .unwrap();
+                }
+            }
+            Event::Agents(a) if approval.is_some() && a.running.len() == 1 && !answered => {
+                assert_eq!(a.running[0].id, "later");
+                assert!(!a.waiting);
+                assert!(!fs::read_to_string(root.join("requests"))
+                    .unwrap()
+                    .contains("sibling"));
+                answered = true;
+                protocol::write(
+                    &mut controls,
+                    &Control::Answer {
+                        id: approval.unwrap(),
+                        reply: Reply::Allow,
+                    },
+                )
+                .unwrap();
+            }
+            Event::Review(r) => reviews.push(r.text),
+            Event::Done(r) => {
+                r.unwrap();
+                break;
+            }
+            Event::Heartbeat => panic!("stalled while stopping one agent"),
+            _ => {}
+        }
+    }
+    assert!(follower.wait().unwrap().success());
+    assert!(answered);
+    assert!(accepted);
+    assert_eq!(reviews, ["Second result"]);
+    let requests = fs::read_to_string(root.join("requests")).unwrap();
+    assert_eq!(requests.matches("turn/steer").count(), 1);
+    let direct: serde_json::Value = serde_json::from_str(
+        requests
+            .lines()
+            .find(|line| line.contains("turn/steer"))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(direct["params"]["threadId"], "early");
+    assert_eq!(direct["params"]["expectedTurnId"], "e");
+    let interrupts: Vec<_> = requests
+        .lines()
+        .filter(|l| l.contains("turn/interrupt"))
+        .collect();
+    assert_eq!(interrupts.len(), 1);
+    let call: serde_json::Value = serde_json::from_str(interrupts[0]).unwrap();
+    assert_eq!(
+        call["params"],
+        serde_json::json!({"threadId":"early","turnId":"e"})
+    );
+    assert_eq!(requests.matches("turn/start").count(), 2);
+}
+
+#[test]
+#[cfg(unix)]
 fn stopping_a_codex_follow_up_finishes_the_job_before_shared_cleanup() {
     check_stopped_follow_up(false);
 }
@@ -1090,6 +1214,8 @@ fn resume_job(root: &Path, key: &SessionKey, id: uuid::Uuid) -> Request {
         live_agents: true,
         lifecycle: true,
         job: Box::new(interlinked_host::protocol::Job {
+            plan: false,
+            guidance: Default::default(),
             browser: None,
             target: Target::Resume {
                 key: key.clone(),
@@ -1313,6 +1439,8 @@ fn a_dead_worker_and_torn_journal_cannot_restart_or_offer_a_stale_approval() {
         .spawn()
         .unwrap();
     let job = Job {
+        plan: false,
+        guidance: Default::default(),
         browser: None,
         target: Target::Resume {
             key,
@@ -1359,4 +1487,29 @@ fn a_dead_worker_and_torn_journal_cannot_restart_or_offer_a_stale_approval() {
     let log = fs::read_to_string(root.join("requests")).unwrap();
     assert_eq!(log.matches("once at most").count(), 1);
     assert!(!log.contains("\"decision\""));
+}
+
+#[test]
+fn scratch_workspace_is_owned_and_recovered_on_the_remote_computer() {
+    use interlinked_host::scratch::Operation;
+    let home = tempfile::tempdir().unwrap();
+    let id = uuid::Uuid::new_v4();
+    let run = |op| {
+        let (mut child, mut rx, _stdin) = start(home.path(), Request::Scratch(id, op));
+        let event: Event = protocol::read(&mut rx).unwrap();
+        assert!(child.wait().unwrap().success());
+        let Event::Scratch(report) = event else {
+            panic!("Unexpected reply {event:?}")
+        };
+        report
+    };
+    let cwd = run(Operation::Create).path;
+    assert!(Path::new(&cwd)
+        .canonicalize()
+        .unwrap()
+        .starts_with(home.path().canonicalize().unwrap()));
+    fs::remove_dir(&cwd).unwrap();
+    assert!(run(Operation::Inspect).missing);
+    assert_eq!(run(Operation::Recover).path, cwd);
+    assert!(Path::new(&cwd).is_dir());
 }

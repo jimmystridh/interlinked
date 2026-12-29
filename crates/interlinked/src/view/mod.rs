@@ -10,6 +10,7 @@ mod panels;
 pub(crate) mod progress;
 pub mod sidebar;
 mod split;
+mod subagents;
 mod tabs;
 #[cfg(target_os = "macos")]
 mod terminal;
@@ -40,13 +41,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .on_layout(|s: &mut App, [_, _, _, h]| s.terminals.max_height = (h * 0.55).max(100.))
         .children(terminal::drawer(s, k));
     let main = main.child(footer(s, k));
-    let shell = SplitView::new(main)
-        .sidebar(
-            &s.sidebar,
-            |s: &mut App| &mut s.sidebar,
-            sidebar::view(s, k),
-        )
-        .toolbar(toolbar(s, k))
+    let shell = SplitView::new(main).sidebar(
+        &s.sidebar,
+        |s: &mut App| &mut s.sidebar,
+        sidebar::view(s, k),
+    );
+    let (shell, agents) = subagents::view(s, k, cx.window_size(), shell, &mut layer);
+    let shell = shell
+        .toolbar(toolbar(s, k, agents))
         .titlebar_inset(cx.titlebar_inset())
         .frame_inset(8.0)
         .toolbar_in_panel()
@@ -75,14 +77,12 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     rune_kit::root(shell, layer)
 }
 
-fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
+fn toolbar(s: &App, k: &'static Kit, agents: Option<El>) -> Toolbar {
     let Some(entry) = s.selected_entry() else {
-        let toolbar = Toolbar::new().title("Interlinked");
+        let tools = row().gap(6.).center_y().children(agents);
         #[cfg(target_os = "macos")]
-        if !s.terminals.tabs.is_empty() {
-            return toolbar.trailing(terminal::toggle(s, k));
-        }
-        return toolbar;
+        let tools = tools.children((!s.terminals.tabs.is_empty()).then(|| terminal::toggle(s, k)));
+        return Toolbar::new().title("Interlinked").trailing(tools);
     };
     let project = entry.project_key().into_owned();
     let title = row()
@@ -191,7 +191,7 @@ fn toolbar(s: &App, k: &'static Kit) -> Toolbar {
     let tools = tools.child(terminal::toggle(s, k));
     Toolbar::new()
         .leading(title)
-        .trailing(tools.children(snooze).child(menu))
+        .trailing(tools.children(snooze).children(agents).child(menu))
 }
 
 fn footer(s: &App, k: &'static Kit) -> El {
@@ -244,10 +244,13 @@ fn footer(s: &App, k: &'static Kit) -> El {
     if let Some(branch) = &meta.git_branch {
         left = left.child(
             row()
+                .key("footer-branch")
+                .shrink()
                 .center_y()
                 .gap(6.)
                 .role("button")
                 .label("Source control")
+                .help(branch.clone())
                 .cursor(rune::Cursor::Pointer)
                 .hover_fill(k.c.surface_hover)
                 .on_press(|s: &mut App| s.show_source(crate::source::Tab::Changes))
@@ -256,6 +259,7 @@ fn footer(s: &App, k: &'static Kit) -> El {
                     text(branch.clone())
                         .font(k.ty.small)
                         .color(k.c.text_faint)
+                        .shrink()
                         .truncate(),
                 ),
         );

@@ -26,10 +26,17 @@ struct Table {
 }
 
 #[derive(Clone)]
+struct PendingStart {
+    events: mpsc::Sender<Notification>,
+    confirmed: watch::Receiver<Option<String>>,
+}
+
+#[derive(Clone)]
 struct Route {
     root: String,
     turn: Option<String>,
     starting: bool,
+    confirmation: Option<PendingStart>,
     mode: Mode,
     ui: watch::Receiver<Option<Channel>>,
     events: mpsc::Sender<Notification>,
@@ -37,6 +44,65 @@ struct Route {
 }
 
 struct PendingRequest(watch::Sender<usize>);
+
+struct ChildRun {
+    agent: BackgroundAgent,
+    turn: Option<String>,
+}
+
+impl ChildRun {
+    fn new(id: String, description: &str) -> Self {
+        Self {
+            agent: BackgroundAgent {
+                id,
+                description: description.into(),
+                ..Default::default()
+            },
+            turn: None,
+        }
+    }
+
+    fn bind(&mut self, root: &str, table: &Table) {
+        let current = table
+            .routes
+            .get(&self.agent.id)
+            .filter(|route| route.root == root && self.agent.id != root)
+            .and_then(|route| route.turn.as_ref())
+            .filter(|turn| !turn.is_empty());
+        if self.turn.as_ref() != current {
+            if self.turn.is_some() {
+                self.agent.recent.clear();
+                self.agent.detail.clear();
+            }
+            self.turn = current.cloned();
+            self.agent.stop = current.map(|_| AgentStop::ready());
+            self.agent.message = current.map(|_| AgentMessage::ready());
+        }
+    }
+
+    fn begin_message(
+        &mut self,
+        root: &str,
+        table: &Table,
+        token: Uuid,
+    ) -> Option<(String, String)> {
+        self.bind(root, table);
+        let turn = self.turn.clone()?;
+        self.agent
+            .begin_message(token)
+            .then(|| (self.agent.id.clone(), turn))
+    }
+
+    fn begin_stop(&mut self, root: &str, table: &Table, token: Uuid) -> Option<(String, String)> {
+        self.bind(root, table);
+        if self.agent.stop.and_then(AgentStop::token) != Some(token) {
+            return None;
+        }
+        let turn = self.turn.clone()?;
+        self.agent.stop = Some(AgentStop::Stopping(token));
+        Some((self.agent.id.clone(), turn))
+    }
+}
 
 impl Drop for PendingRequest {
     fn drop(&mut self) {
@@ -109,13 +175,28 @@ impl Table {
             return;
         }
         if let Some(turn) = ev.turn_id() {
-            if self.retired.contains(&(id.into(), turn.into())) && ev.method != "item/completed" {
+            // turn/start is authoritative. A previous turn can still publish
+            // items here. Replay through the normal filters once the ID is known.
+            if let Some(start) = &route.confirmation {
+                if start.events.try_send(ev.clone()).is_err() {
+                    let key = route.root.clone();
+                    self.routes.retain(|_, r| r.root != key);
+                }
+                return;
+            }
+            if self.retired.contains(&(id.into(), turn.into())) {
+                // A background tool can finish after its parent. It may clear
+                // outstanding work but must never bind a turn or register children.
+                if ev.method == "item/completed" && route.events.try_send(ev.clone()).is_err() {
+                    let key = route.root.clone();
+                    self.routes.retain(|_, r| r.root != key);
+                }
                 return;
             }
             if route.turn.is_none() && (route.starting || ev.method == "turn/started") {
                 route.turn = Some(turn.into());
             }
-            if route.turn.as_deref() != Some(turn) && ev.method != "item/completed" {
+            if route.turn.as_deref() != Some(turn) {
                 return;
             }
         }
@@ -139,6 +220,7 @@ impl Table {
                 Route {
                     turn: None,
                     starting: true,
+                    confirmation: None,
                     ..from.clone()
                 },
             );
@@ -167,19 +249,21 @@ impl Table {
             if self.retired.contains(&(thread.clone(), turn.clone())) {
                 return None;
             }
-            if route.starting && route.turn.is_none() {
+            if route.confirmation.is_none() && route.starting && route.turn.is_none() {
                 route.turn = Some(turn.clone())
             }
-            if route.turn.as_ref() != Some(turn) {
+            if route.confirmation.is_none() && route.turn.as_ref() != Some(turn) {
                 return None;
             }
         } else if route.turn.is_none() {
             return None;
         }
+        let mut target = route.clone();
+        target.turn = turn.cloned().or_else(|| route.turn.clone());
         route.requests.send_modify(|count| *count += 1);
         Some((
             thread.clone(),
-            route.clone(),
+            target,
             PendingRequest(route.requests.clone()),
         ))
     }
@@ -192,6 +276,14 @@ async fn answer(
     let Some((id, mut r, _pending)) = target else {
         return ApprovalResponse::Decline;
     };
+    if let Some(mut confirmation) = r.confirmation.take() {
+        let Ok(bound) = confirmation.confirmed.wait_for(Option::is_some).await else {
+            return ApprovalResponse::Decline;
+        };
+        if *bound != r.turn {
+            return ApprovalResponse::Decline;
+        }
+    }
     let ui = {
         let Ok(ready) = r.ui.wait_for(Option::is_some).await else {
             return ApprovalResponse::Decline;
@@ -528,7 +620,7 @@ impl Connection {
             return Ok(());
         };
         let (sandbox, approval) = policy(req.mode);
-        let options = TurnOptions {
+        let mut options = TurnOptions {
             approval_mode: Some(approval),
             sandbox: Some(sandbox),
             model: req.choice.model(),
@@ -542,6 +634,19 @@ impl Connection {
                 .transpose()?,
             ..Default::default()
         };
+        // The app-server remembers the previous mode. Explicitly leave Plan on normal turns.
+        if let Some(model) = options.model.clone().or_else(|| self.thread.model.clone()) {
+            use codex_sdk_rs::{CollaborationMode, CollaborationSettings};
+            let settings = CollaborationSettings {
+                model,
+                reasoning_effort: options.effort.clone(),
+            };
+            options.collaboration_mode = Some(if req.draft.plan {
+                CollaborationMode::Plan(settings)
+            } else {
+                CollaborationMode::Default(settings)
+            });
+        }
         let mut route = self.route(req.mode, ui)?;
         let result = self
             .turns(
@@ -568,7 +673,8 @@ impl Connection {
             ui: channel,
             root: id.clone(),
             turn: None,
-            starting: true,
+            starting: false,
+            confirmation: None,
         };
         let mut table = self.server().routes.lock().unwrap();
         ensure!(
@@ -679,14 +785,22 @@ impl Connection {
         let thread = &self.thread;
         let table = &self.server().routes;
         let start = |input: Vec<codex_sdk_rs::InputItem>| async {
+            let (confirmed, confirmation) = watch::channel(None);
+            let (events, mut early) = mpsc::channel(2048);
             {
                 let mut routes = table.lock().unwrap();
                 let r = routes
                     .routes
                     .get_mut(&thread.id)
                     .context("Codex disconnected")?;
-                r.starting = true;
-                r.turn = None;
+                ensure!(
+                    r.turn.is_none(),
+                    "Native work just started. Wait for the Session to reconnect."
+                );
+                r.confirmation = Some(PendingStart {
+                    events,
+                    confirmed: confirmation,
+                });
             }
             let start = thread.turn_with(input, options);
             tokio::pin!(start);
@@ -705,8 +819,16 @@ impl Connection {
                     r.turn.as_ref().is_none_or(|t| t == &turn.id),
                     "Mismatched Codex turn"
                 );
-                r.starting = false;
+                r.confirmation = None;
                 r.turn = Some(turn.id.clone());
+                while let Ok(event) = early.try_recv() {
+                    routes.observe(Some(&event));
+                }
+                ensure!(
+                    routes.routes.contains_key(&thread.id),
+                    "Codex disconnected during turn start"
+                );
+                confirmed.send_replace(Some(turn.id.clone()));
             }
             ui.send(Update::Foreground(turn.id.clone()));
             Ok::<_, anyhow::Error>(turn)
@@ -725,16 +847,26 @@ impl Connection {
         ui.working("Working");
         let mut summary = String::new();
         let mut questions = tokio::task::JoinSet::<Option<String>>::new();
-        let mut pending = BTreeMap::<String, BackgroundAgent>::new();
+        let mut pending = BTreeMap::<String, ChildRun>::new();
+        let mut stops = futures_util::stream::FuturesUnordered::new();
+        let mut messages = futures_util::stream::FuturesUnordered::new();
         let mut results = HashMap::<String, String>::new();
         let mut outstanding = BTreeMap::<(String, String, String), BackgroundAgent>::new();
+        let mut sampled = HashMap::new();
         let mut launches = HashSet::new();
         let mut last = AgentActivity::default();
         loop {
+            if !pending.is_empty() {
+                let routes = table.lock().unwrap();
+                for child in pending.values_mut() {
+                    child.bind(&thread.id, &routes);
+                }
+            }
             let next = AgentActivity {
                 waiting: turn.is_none() && automatic.is_none(),
                 running: pending
                     .values()
+                    .map(|child| &child.agent)
                     .chain(outstanding.values())
                     .cloned()
                     .collect(),
@@ -766,6 +898,18 @@ impl Connection {
             let event = tokio::select! {
                 biased;
                 _=ui.stopped()=>return Ok(()),
+                Some((token,accepted)) = futures_util::StreamExt::next(&mut messages), if !messages.is_empty() => {
+                    for child in pending.values_mut() {
+                        child.agent.receipt(token, accepted);
+                    }
+                    continue;
+                }
+                Some(token) = futures_util::StreamExt::next(&mut stops), if !stops.is_empty() => {
+                    for stop in pending.values_mut().filter_map(|child| child.agent.stop.as_mut()) {
+                        stop.unconfirmed(token);
+                    }
+                    continue;
+                }
                 Some(reply)=questions.join_next(), if !questions.is_empty()=>{
                     if let (Some(text),Some(active))=(reply?,turn.as_ref()){
                         match Self::steer(active,text,ui).await{
@@ -777,7 +921,37 @@ impl Connection {
                 }
                 Ok(()) = requests.changed() => continue,
                 event=events.recv()=>event.context("Codex disconnected before completing the turn")?,
-                Some(TurnCommand::Steer(text))=commands.recv()=>{
+                Some(command)=commands.recv()=>{
+                    let text = match command {
+                        TurnCommand::MessageAgent(token, text) => {
+                            if text.trim().is_empty() {continue}
+                            let target = {
+                                let routes = table.lock().unwrap();
+                                pending.values_mut().find_map(|run| run.begin_message(&thread.id, &routes, token))
+                            };
+                            let Some((child, turn_id)) = target else { continue };
+                            let client = &self.server().client;
+                            messages.push(async move {
+                                let result = timeout(Duration::from_secs(10),client.steer_turn(&child,&turn_id,text)).await;
+                                (token, matches!(result, Ok(Ok(reply)) if reply.turn_id==turn_id))
+                            });
+                            continue;
+                        }
+                        TurnCommand::StopAgent(token) => {
+                            let target = {
+                                let routes = table.lock().unwrap();
+                                pending.values_mut().find_map(|run| run.begin_stop(&thread.id, &routes, token))
+                                };
+                            let Some((child, turn_id)) = target else { continue };
+                            let client = &self.server().client;
+                            stops.push(agent_stop::watch(token, async move {
+                                client.interrupt_turn(&child, &turn_id).await
+                            }));
+                            continue;
+                        }
+                        TurnCommand::Steer(text) => text,
+                        TurnCommand::SetPermissions { .. } => continue,
+                    };
                     if native_activity || automatic.is_some(){ui.send(Update::Steered(Err("Wait for the native response before sending.".into())));continue}
                     if let Some(active)=&turn{
                         let result=Self::steer(active,text,ui).await;
@@ -795,6 +969,20 @@ impl Connection {
             let origin = event.thread_id().unwrap_or_default().to_owned();
             let native = event.turn_id().unwrap_or_default().to_owned();
             if event.method == "thread/closed" {
+                if origin != thread.id
+                    && pending.get(&origin).is_some_and(|run| {
+                        matches!(
+                            run.agent.stop,
+                            Some(AgentStop::Stopping(_) | AgentStop::Unconfirmed(_))
+                        )
+                    })
+                {
+                    pending.remove(&origin);
+                    results.remove(&origin);
+                    outstanding.retain(|(id, _, _), _| id != &origin);
+                    table.lock().unwrap().routes.remove(&origin);
+                    continue;
+                }
                 if origin != thread.id && !pending.contains_key(&origin) {
                     continue;
                 }
@@ -816,7 +1004,37 @@ impl Connection {
                 }
             }
             let params = event.payload.params();
+            if matches!(
+                event.method.as_str(),
+                "item/commandExecution/outputDelta" | "item/mcpToolCall/progress"
+            ) {
+                if let (Some(id), Some(text)) = (
+                    params["itemId"].as_str(),
+                    params["delta"]
+                        .as_str()
+                        .or_else(|| params["message"].as_str()),
+                ) {
+                    let key = (origin.clone(), native.clone(), id.into());
+                    if let Some(task) = outstanding.get_mut(&key) {
+                        let now = std::time::Instant::now();
+                        if sampled.get(&key).is_none_or(|last| {
+                            now.duration_since(*last) >= Duration::from_millis(500)
+                        }) {
+                            sampled.insert(key, now);
+                            task.note(text);
+                            if let Some(child) = pending.get_mut(&origin) {
+                                child.agent.note(text);
+                            }
+                        }
+                    }
+                }
+            }
             let item = &params["item"];
+            let label = item["command"]
+                .as_str()
+                .or_else(|| item["tool"].as_str())
+                .or_else(|| item["path"].as_str())
+                .unwrap_or_default();
             if let Some(item_id) = item["id"].as_str() {
                 let key = (origin.clone(), native.clone(), item_id.to_string());
                 if event.method == "item/started"
@@ -828,12 +1046,20 @@ impl Connection {
                     outstanding.insert(
                         key,
                         BackgroundAgent {
-                            id: item_id.into(),
-                            description: "Background task".into(),
-                            detail: item["tool"].as_str().unwrap_or("Running command").into(),
+                            id: format!("{origin}/{native}/{item_id}"),
+                            description: if item["type"] == "commandExecution" {
+                                "Command"
+                            } else {
+                                "Tool call"
+                            }
+                            .into(),
+                            detail: label.chars().take(500).collect(),
+                            is_task: true,
+                            ..Default::default()
                         },
                     );
                 } else if event.method == "item/completed" {
+                    sampled.remove(&key);
                     outstanding.remove(&key);
                     if !turn.as_ref().is_some_and(|active| active.id == native)
                         && table
@@ -855,48 +1081,66 @@ impl Connection {
                 )) {
                     continue;
                 }
-                if table
-                    .lock()
-                    .unwrap()
-                    .routes
-                    .get(&child)
-                    .is_some_and(|r| r.root == thread.id)
+                if child != thread.id
+                    && table
+                        .lock()
+                        .unwrap()
+                        .routes
+                        .get(&child)
+                        .is_some_and(|r| r.root == thread.id)
                 {
-                    pending.entry(child.clone()).or_insert(BackgroundAgent {
-                        id: child,
-                        description: "Background review".into(),
-                        detail: String::new(),
-                    });
+                    pending
+                        .entry(child.clone())
+                        .or_insert_with(|| ChildRun::new(child, "Background review"));
                 }
             }
             if origin != thread.id {
                 if native.is_empty() {
                     continue;
                 }
-                let work = pending
+                let work = &mut pending
                     .entry(origin.clone())
-                    .or_insert_with(|| BackgroundAgent {
-                        id: origin.clone(),
-                        description: "Background agent".into(),
-                        detail: String::new(),
-                    });
+                    .or_insert_with(|| ChildRun::new(origin.clone(), "Background agent"))
+                    .agent;
                 match event.payload {
                     NotificationPayload::AgentMessageDelta(d) => {
                         let text = results.entry(origin).or_default();
                         if text.len() < 262144 {
+                            let prior = text.len();
                             text.push_str(&d.delta);
+                            if prior == 0 || prior / 256 != text.len() / 256 {
+                                let start =
+                                    text.floor_char_boundary(text.len().saturating_sub(600));
+                                work.detail = text[start..].to_string();
+                            }
                         }
                     }
                     NotificationPayload::ItemStarted(item) => {
-                        work.detail = item.item.kind().unwrap_or("Working").to_string()
+                        let kind = item.item.kind().unwrap_or("Working");
+                        work.detail = if label.is_empty() {
+                            kind.to_owned()
+                        } else {
+                            label.chars().take(500).collect()
+                        };
+                        if !label.is_empty() {
+                            work.note(label);
+                        }
                     }
                     NotificationPayload::ItemCompleted(item) => {
                         if let ThreadItem::AgentMessage(m) = item.item {
+                            work.note(&m.text);
                             results.insert(origin, m.text);
+                        } else if let Some(output) = params["item"]["aggregatedOutput"].as_str() {
+                            work.note(output);
                         }
                     }
                     NotificationPayload::TurnCompleted(done) => {
                         pending.remove(&origin);
+                        if done.turn.status == TurnStatus::Interrupted {
+                            results.remove(&origin);
+                            outstanding.retain(|(id, turn, _), _| id != &origin || turn != &native);
+                            continue;
+                        }
                         let text = results
                             .remove(&origin)
                             .filter(|s| !s.is_empty())
@@ -926,6 +1170,11 @@ impl Connection {
                 continue;
             }
             match event.payload {
+                NotificationPayload::Known(raw) | NotificationPayload::Unknown(raw)
+                    if event.method == "turn/plan/updated" =>
+                {
+                    ui.plan_steps(raw.params.get("plan"));
+                }
                 NotificationPayload::Known(raw) | NotificationPayload::Unknown(raw)
                     if event.method == "item/reasoning/summaryTextDelta" =>
                 {
@@ -1010,6 +1259,9 @@ impl Connection {
                 }
                 NotificationPayload::ItemCompleted(item) => {
                     if let ThreadItem::Other(raw) = &item.item {
+                        if raw.kind() == Some("plan") {
+                            ui.proposal(raw.fields.get("text"));
+                        }
                         if raw.kind() == Some("reasoning") {
                             let provided = raw
                                 .fields

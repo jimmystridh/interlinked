@@ -231,10 +231,13 @@ pub struct App {
     pub pairs: crate::handoff::Pairs,
     pub composers: HashMap<SessionKey, crate::conversation::Composer>,
     pub watches: crate::pr_watch::Watches,
+    pub quick: crate::quick::State,
+    pub scratch: crate::scratch::State,
     pub snoozes: crate::snooze::Snoozes,
     pub workers: Workers,
     pub roots: HistoryRoots,
     pub settings: Settings,
+    pub memory: crate::context::Memory,
     pub computers: crate::computers::Computers,
     pub jira: crate::jira::Jira,
     pub browser: crate::browser::Browser,
@@ -260,6 +263,7 @@ pub struct App {
     pub project_picker: Option<ProjectPicker>,
     pub collapsed: HashSet<String>,
     pub sidebar: PaneState,
+    pub agent_pane: PaneState,
     pub sidebar_busy_until: f64,
     pub sidebar_hovered: bool,
     pub clock: f64,
@@ -425,6 +429,7 @@ impl App {
             dashboard: crate::dashboard::Dashboard::load(&settings),
             pairs: crate::handoff::Pairs::load(&settings),
             models: crate::models::Models::load(&settings, demo.is_some()),
+            memory: crate::context::Memory::load(&settings),
             shortcuts: crate::shortcuts::Shortcuts::load(&settings),
             default_mode: section
                 .get("default_permissions")
@@ -433,6 +438,8 @@ impl App {
                 .unwrap_or_default(),
             composers: HashMap::new(),
             watches: Default::default(),
+            quick: Default::default(),
+            scratch: crate::scratch::State::load(&settings),
             snoozes: crate::snooze::Snoozes::load(
                 &settings,
                 fixed_now_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
@@ -452,6 +459,7 @@ impl App {
             project_picker: None,
             collapsed: HashSet::new(),
             sidebar: PaneState::new(300.0).range(220.0, 520.0),
+            agent_pane: PaneState::new(268.).range(220., 420.).collapsed(),
             sidebar_busy_until: 0.0,
             sidebar_hovered: false,
             clock: 0.0,
@@ -676,6 +684,14 @@ impl App {
             Message::Usage(update) => {
                 self.dashboard.apply(update);
                 matches!(self.panel, Some(crate::workspace::Panel::Usage))
+            }
+            Message::QuickReady(done) => {
+                self.quick_ready(*done);
+                true
+            }
+            Message::Scratch(done) => {
+                self.scratch_done(*done);
+                true
             }
             Message::ProjectFolder(id, result) => {
                 self.checked_folder(id, result);
@@ -971,6 +987,7 @@ impl App {
             }
             Message::ActionDone(outcome) => {
                 if let Some(undo) = &outcome.undo {
+                    self.scratch_moved(&undo.key, undo.from);
                     self.set_snooze(&undo.key, None);
                 }
                 self.toast(&outcome.message, outcome.detail.clone(), outcome.failed);
@@ -1269,6 +1286,9 @@ impl App {
         let keep = |entry: &Entry| {
             let key = entry.key();
             self.matches_location(entry)
+                && (!self.scratch.only
+                    || self.scope != SessionScope::Archive
+                    || self.scratch_session(&key).is_some())
                 && self.row_for(&key) == &key
                 && (self.scope == SessionScope::Archive || self.snoozes.visible(&entry.key()))
                 && harness.is_none_or(|h| self.pairs.active(&entry.key()) == h)
@@ -1386,6 +1406,14 @@ impl App {
     pub fn tick(&mut self, clock: f64) -> bool {
         self.clock = clock;
         let mut changed = self.wake_due() | self.poll_pulls();
+        if self.agent_pane.is_open()
+            && !self
+                .subagent_parents()
+                .any(|key| !self.live_work(key).is_empty())
+        {
+            self.agent_pane.set_open(false);
+            changed = true;
+        }
         if self
             .copied_message
             .as_mut()
@@ -1451,6 +1479,9 @@ impl App {
     }
 
     pub fn set_scope(&mut self, scope: SessionScope) {
+        if scope == SessionScope::Live {
+            self.scratch.only = false;
+        }
         if self.scope == scope {
             return;
         }

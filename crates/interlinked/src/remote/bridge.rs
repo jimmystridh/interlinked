@@ -54,6 +54,9 @@ fn computer_group(app: &App, entry: &Entry) -> Option<ComputerGroup> {
 }
 
 pub(super) struct Row {
+    pub plan: crate::plan::Plan,
+    pub planning: bool,
+    pub work: Vec<Work>,
     pub reviews: Vec<crate::runner::Review>,
     pub background: usize,
     pub id: String,
@@ -153,6 +156,31 @@ pub(super) fn request_id(app: &App, key: &SessionKey, id: u64) -> String {
     ))
 }
 
+/// Running agents, background commands and shared team tasks.
+pub(super) struct Work {
+    pub title: String,
+    pub detail: String,
+}
+
+fn work(app: &App, key: &SessionKey) -> Vec<Work> {
+    let agents = app.live_work(key).into_iter().map(|agent| Work {
+        title: agent.name.to_owned(),
+        detail: agent.detail.to_owned(),
+    });
+    let tasks = app.team_tasks(key);
+    let shared = tasks
+        .iter()
+        .filter(|(key, _)| {
+            let entry = app.catalog.live().get(key);
+            entry.is_some_and(|entry| exposed(app, entry))
+        })
+        .map(|(key, task)| Work {
+            title: task.title.clone(),
+            detail: format!("{} · {}", task.role.name, task.status(app, key, &tasks)),
+        });
+    agents.chain(shared).collect()
+}
+
 pub(super) fn row(app: &App, entry: &Entry) -> Row {
     let key = entry.key();
     let composer = app.composers.get(&key);
@@ -179,6 +207,9 @@ pub(super) fn row(app: &App, entry: &Entry) -> Row {
         .map(|p| p.started_ms);
     let id = thread_id(app, &key);
     Row {
+        plan: record.map(|r| r.plan.clone()).unwrap_or_default(),
+        planning: record.is_some_and(|r| r.phone_plan),
+        work: work(app, &key),
         reviews: record.map(|r| r.reviews.clone()).unwrap_or_default(),
         background: composer
             .and_then(|c| c.agents.as_ref())
@@ -758,6 +789,7 @@ fn phone_draft(app: &App, message: &Value, model: Choice, old: Option<&Draft>) -
         ..Default::default()
     };
     if let Some(old) = old {
+        draft.plan = old.plan;
         draft.skills.clone_from(&old.skills);
         if message["attachments"].is_null() {
             draft.files.clone_from(&old.files)
@@ -868,8 +900,8 @@ pub(super) fn validate_id(app: &App, id: &str) -> Result<()> {
 fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
     validate_id(app, id)?;
     ensure!(
-        cmd["interactionMode"] == "default",
-        "Choose default interaction"
+        matches!(cmd["interactionMode"].as_str(), Some("default" | "plan")),
+        "Choose Default or Plan"
     );
     let mode = super::preferences::permission(app, &cmd["runtimeMode"])?;
     let project = field(cmd, "projectId")?;
@@ -908,6 +940,7 @@ fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
         choice: Some(model),
         mode,
         remote_id: Some(id.to_owned()),
+        phone_plan: cmd["interactionMode"] == "plan",
         ..Default::default()
     };
     app.catalog.live_mut().insert_local(record.entry().unwrap());
@@ -928,7 +961,8 @@ pub(super) fn send(app: &mut App, key: &SessionKey, message: &Value) -> Result<(
         "Use a side chat for a third harness"
     );
     ensure!(app.can_send(key), "Wake this session before sending");
-    let draft = phone_draft(app, message, model.clone(), None)?;
+    let mut draft = phone_draft(app, message, model.clone(), None)?;
+    draft.plan = app.composers.get(key).is_some_and(|c| c.record.phone_plan);
     if !app.running(key) {
         if let Some(blocker) = app.resume_blocker(key, model.id.harness) {
             bail!("{}", blocker.reason("continue here"));
@@ -1049,8 +1083,18 @@ pub(super) fn answer(app: &mut App, key: &SessionKey, cmd: &Value) -> Result<()>
         }
         None if a.prompt.needs_answer() => {
             let value = &cmd["answers"][a.prompt.question_id()];
+            let selected;
             let answer = match value.as_array().map(Vec::as_slice) {
                 Some([one]) => one.as_str(),
+                Some(many) if a.prompt.multi() => {
+                    let parts = many
+                        .iter()
+                        .map(|v| v.as_str().filter(|s| !s.trim().is_empty()))
+                        .collect::<Option<Vec<_>>>()
+                        .context("Expected text answers")?;
+                    selected = parts.join(", ");
+                    Some(selected.as_str())
+                }
                 _ => value.as_str(),
             }
             .filter(|s| !s.trim().is_empty())
@@ -1223,7 +1267,15 @@ pub(super) fn execute(app: &mut App, cmd: &Value, hash: [u8; 32]) -> Result<Stri
                 app.save_draft(&key);
             }
         }
-        "thread.interaction-mode.set" if cmd["interactionMode"] == "default" => {}
+        "thread.interaction-mode.set" => {
+            let planning = match cmd["interactionMode"].as_str() {
+                Some("plan") => true,
+                Some("default") => false,
+                _ => bail!("Choose Default or Plan"),
+            };
+            app.composers.get_mut(&key).unwrap().record.phone_plan = planning;
+            app.save_draft(&key);
+        }
         "thread.visit" => {
             let at = cmd["visitedAt"]
                 .as_str()

@@ -220,6 +220,7 @@ async fn transfer(
                     Event::Settled => ui.send(Update::Settled),
                     Event::Activity(a) => ui.send(Update::Activity(a)),
                     Event::Review(r) => ui.send(Update::Review(r)),
+                    Event::Plan(p) => ui.send(Update::Plan(p)),
                     Event::Steered(result) => ui.send(Update::Steered(result)),
                     Event::Compacted => ui.send(Update::Compacted),
                     Event::Bound(id) => {
@@ -378,6 +379,7 @@ mod tests {
             cwd,
             native: None,
             jobs: true,
+            team_turns: true,
             lifecycle: true,
             archived: false,
             pair: None,

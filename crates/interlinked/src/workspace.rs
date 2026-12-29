@@ -27,6 +27,15 @@ pub enum Kind {
     Delegate,
 }
 impl Kind {
+    pub(crate) fn initial_mode(self, default: Mode, parent: Mode) -> Mode {
+        match self {
+            Self::Fork => default,
+            Self::Side => Mode::ReadOnly,
+            Self::New | Self::Delegate | Self::Rewind if parent == Mode::ReadOnly => Mode::ReadOnly,
+            Self::New | Self::Delegate | Self::Rewind => Mode::Supervised,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::New => "New session",
@@ -56,6 +65,20 @@ pub struct BufferedDraft {
 #[derive(Default, Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Record {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scratch: Option<crate::scratch::Session>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<crate::team::Task>,
+    #[serde(skip_serializing_if = "crate::plan::Plan::empty")]
+    pub plan: crate::plan::Plan,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<crate::questions::Question>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub phone_plan: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_review: Option<crate::code_review::Review>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub buffers: Vec<BufferedDraft>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -160,6 +183,9 @@ impl Record {
     }
 
     pub fn allows(&self, mode: Mode) -> bool {
+        if self.summary.is_some() {
+            return mode == Mode::ReadOnly;
+        }
         match self
             .relation
             .as_ref()
@@ -173,7 +199,16 @@ impl Record {
     }
 }
 
+pub enum FolderPreview {
+    Waiting(std::time::Instant),
+    Checking(u64),
+    Ready,
+    Notice(String),
+}
+
 pub enum Panel {
+    Scratch,
+    PreparingScratch(uuid::Uuid),
     #[cfg(target_os = "macos")]
     DiskAccess(Option<Box<Panel>>),
     #[cfg(target_os = "macos")]
@@ -187,11 +222,12 @@ pub enum Panel {
         harness: Harness,
         dest: Option<String>,
         id: u64,
-        missing: bool,
     },
     Source(Box<crate::source::Window>),
     Rewind(Box<crate::rewind::Editor>),
     Goal(crate::goal::Editor),
+    Plan,
+    Question,
     Activity,
     Computers,
     Transfer(Box<crate::computers::transfer::Editor>),
@@ -203,14 +239,17 @@ pub enum Panel {
     Remote,
     Providers,
     New {
+        preview: FolderPreview,
         path: TextEdit,
         harness: Harness,
     },
     Permissions(bool),
     PermissionDefaults(bool),
     Queue,
+    Team(Box<crate::team::Board>),
     Related,
-    Context,
+    Context(Box<crate::context::Inspector>),
+    Memory(Box<crate::context::Editor>),
     Manage(Harness),
     Rename(crate::models::ModelId, TextEdit),
 }
@@ -424,20 +463,27 @@ impl App {
             .unwrap_or(Harness::Codex);
         let mut path = TextEdit::new(path);
         path.focused = true;
-        self.panel = Some(Panel::New { path, harness });
+        self.panel = Some(Panel::New {
+            path,
+            harness,
+            preview: FolderPreview::Ready,
+        });
+        self.folder_changed();
     }
 
     pub fn folder_changed(&mut self) {
-        if let Some(Panel::New { path, .. }) = &self.panel {
+        if let Some(Panel::New { path, preview, .. }) = &mut self.panel {
+            *preview = FolderPreview::Waiting(std::time::Instant::now());
+            let path = path.text.trim().to_owned();
             let computer = self
                 .computers
                 .new_on
                 .as_ref()
                 .and_then(|name| self.computers.hosts.get(name));
-            let remote = computer.map(|c| c.host.location(path.text.trim()));
+            let remote = computer.map(|c| c.host.location(path.as_str()));
             let choice = self
                 .models
-                .default_choice(self.project_folder(remote.as_deref().unwrap_or(path.text.trim())))
+                .default_choice(self.project_folder(remote.as_deref().unwrap_or(path.as_str())))
                 .filter(|choice| computer.is_none_or(|c| c.providers.contains(&choice.id.harness)));
             if let (Some(c), Some(Panel::New { harness, .. })) = (choice, &mut self.panel) {
                 *harness = c.id.harness;
@@ -445,8 +491,31 @@ impl App {
         }
     }
 
+    pub fn poll_new_folder(&mut self) -> Option<std::time::Duration> {
+        let Some(Panel::New {
+            path,
+            harness,
+            preview: FolderPreview::Waiting(at),
+        }) = &self.panel
+        else {
+            return None;
+        };
+        if let Some(delay) = std::time::Duration::from_millis(300).checked_sub(at.elapsed()) {
+            return Some(delay);
+        }
+        let path = path.text.trim().to_owned();
+        if path.is_empty()
+            || (self.computers.new_on.is_none()
+                && (!Path::new(&path).is_absolute() || !self.demo_path(Path::new(&path))))
+        {
+            return None;
+        }
+        self.check_new_folder(path, *harness, self.computers.new_on.clone(), false);
+        None
+    }
+
     pub fn start_new(&mut self) {
-        let Some(Panel::New { path, harness }) = &self.panel else {
+        let Some(Panel::New { path, harness, .. }) = &self.panel else {
             return;
         };
         let path = path.text.trim().to_owned();
@@ -484,7 +553,7 @@ impl App {
             self.toast("Choose an absolute project folder", None, true);
             return;
         }
-        self.check_new_folder(path, *harness, self.computers.new_on.clone(), false);
+        self.check_new_folder(path, *harness, self.computers.new_on.clone(), true);
     }
 
     fn check_new_folder(
@@ -499,13 +568,20 @@ impl App {
         {
             self.disk_access.denied_folder = None;
         }
-        self.panel = Some(Panel::CheckFolder {
-            path: path.clone(),
-            harness,
-            dest: dest.clone(),
-            id,
-            missing: false,
-        });
+        if create {
+            self.panel = Some(Panel::CheckFolder {
+                path: path.clone(),
+                harness,
+                dest: dest.clone(),
+                id,
+            });
+        } else if let Some(Panel::New { preview, .. }) = &mut self.panel {
+            *preview = FolderPreview::Checking(id);
+        }
+        if self.scratch.project_next {
+            self.scratch.project_token = Some(id);
+            self.scratch.project_next = false;
+        }
         if let Some(demo) = self.demo.as_ref() {
             let result = if dest.is_some() {
                 Ok(true)
@@ -541,41 +617,40 @@ impl App {
         });
     }
 
-    pub fn confirm_folder(&mut self, create: bool) {
-        let Some(Panel::CheckFolder {
-            path,
-            harness,
-            dest,
-            missing,
-            ..
-        }) = &self.panel
-        else {
+    fn restore_new_folder(&mut self, message: String) {
+        let Some(Panel::CheckFolder { path, harness, .. }) = &self.panel else {
             return;
         };
-        if create && *missing {
-            self.check_new_folder(path.clone(), *harness, dest.clone(), true);
-        } else if !create {
-            let mut path = TextEdit::new(path);
-            path.focused = true;
-            self.panel = Some(Panel::New {
-                path,
-                harness: *harness,
-            });
-        }
+        let mut path = TextEdit::new(path);
+        path.focused = true;
+        self.panel = Some(Panel::New {
+            path,
+            harness: *harness,
+            preview: FolderPreview::Notice(message),
+        });
     }
 
     pub fn checked_folder(&mut self, token: u64, result: Result<bool>) {
+        if let Some(Panel::New { preview, .. }) = &mut self.panel {
+            if matches!(preview, FolderPreview::Checking(id) if *id == token) {
+                *preview = match result {
+                    Ok(true) => FolderPreview::Ready,
+                    Ok(false) => FolderPreview::Notice("This folder doesn’t exist. It will be created with any missing parent folders.".into()),
+                    Err(error) => FolderPreview::Notice(error.to_string()),
+                };
+            }
+            return;
+        }
         let Some(Panel::CheckFolder {
             path,
             harness,
             dest,
             id,
-            missing,
-        }) = &mut self.panel
+        }) = &self.panel
         else {
             return;
         };
-        if *id != token || *missing {
+        if *id != token {
             return;
         }
         match result {
@@ -584,16 +659,11 @@ impl App {
                 if dest.is_none() && crate::disk_access::denied(&message) {
                     self.disk_access.denied_folder = Some(path.clone());
                 }
-                self.confirm_folder(false);
-                self.toast(
-                    "Couldn’t open project folder",
-                    Some(message.to_string()),
-                    true,
-                );
+                self.restore_new_folder(message.to_string());
                 return;
             }
             Ok(false) => {
-                *missing = true;
+                self.restore_new_folder("Couldn’t create the project folder.".into());
                 return;
             }
             Ok(true) => {}
@@ -606,8 +676,7 @@ impl App {
                 .get(dest)
                 .filter(|c| c.online() && c.providers.contains(&harness))
             else {
-                self.confirm_folder(false);
-                self.toast("Computer unavailable", None, true);
+                self.restore_new_folder("Computer unavailable".into());
                 return;
             };
             host.host.location(path)
@@ -619,7 +688,11 @@ impl App {
             .default_choice(self.project_folder(&location))
             .filter(|c| c.id.harness == harness)
             .unwrap_or_else(|| Choice::default_for(harness));
-        self.create_local(location, choice, None, None, None, String::new());
+        let project = self.scratch.project_token.take() == Some(token);
+        self.create_local(location.clone(), choice, None, None, None, String::new());
+        if project {
+            self.mark_scratch(location, None);
+        }
     }
 
     pub fn demo_path(&self, path: &Path) -> bool {
@@ -632,6 +705,15 @@ impl App {
     }
 
     pub fn branch(&mut self, kind: Kind, until: Option<usize>, prompt: String) {
+        self.branch_as(kind, until, prompt, None);
+    }
+    pub(crate) fn branch_as(
+        &mut self,
+        kind: Kind,
+        until: Option<usize>,
+        prompt: String,
+        choice: Option<Choice>,
+    ) {
         let Some(open) = &self.open else {
             return;
         };
@@ -658,7 +740,7 @@ impl App {
             ceiling: c.record.mode,
         };
         let seed = crate::handoff::excerpt(&open.key, t, until);
-        let choice = self.choice(&open.key);
+        let choice = choice.unwrap_or_else(|| self.choice(&open.key));
         let fork = (kind == Kind::Fork
             && choice.id.harness != Harness::Antigravity
             && until.is_none()
@@ -675,7 +757,7 @@ impl App {
         seed: Option<String>,
         fork: Option<SessionKey>,
         prompt: String,
-    ) {
+    ) -> SessionKey {
         let key = SessionKey {
             harness: choice.id.harness,
             id: self.computers.draft_id(&cwd),
@@ -688,11 +770,9 @@ impl App {
             fork,
             bound: None,
         };
-        let mode = match &relation {
-            None => self.default_mode,
-            Some(r) if r.kind == Kind::Side || r.ceiling == Mode::ReadOnly => Mode::ReadOnly,
-            Some(_) => Mode::Supervised,
-        };
+        let mode = relation.as_ref().map_or(self.default_mode, |r| {
+            r.kind.initial_mode(self.default_mode, r.ceiling)
+        });
         let record = Record {
             start: Some(start),
             relation,
@@ -725,6 +805,7 @@ impl App {
         if let Some(c) = self.composers.get_mut(&key) {
             c.draft.focused = true;
         }
+        key
     }
 
     pub fn discard_local(&mut self, key: &SessionKey) {
@@ -762,6 +843,9 @@ impl App {
             }
             self.browser.rebind(&key, &native);
             r.start = None;
+            if let Some(x) = &mut r.scratch {
+                x.key = native.clone();
+            }
             if let Some(recording) = self.voice.recording.as_mut().filter(|r| r.key == key) {
                 recording.key = native.clone();
             }
@@ -775,6 +859,7 @@ impl App {
             }
             if let Some(mut c) = self.composers.remove(&key) {
                 c.record.start = None;
+                c.record.scratch = r.scratch.clone();
                 c.record.pending_rename = r.pending_rename.clone();
                 self.composers.insert(native.clone(), c);
             }
@@ -900,6 +985,10 @@ impl Composer {
         }
         record.turn_mode = None;
         record.running_choice = None;
+        record.interrupt_review();
+        if let Some(t) = &mut record.task {
+            t.finish(false, "");
+        }
         if let Some(goal) = &mut record.goal {
             goal.finish("", true);
         }
@@ -946,31 +1035,74 @@ mod tests {
         s
     }
     #[test]
-    fn refusing_a_missing_directory_keeps_the_new_session_unstarted() {
+    fn missing_folder_is_previewed_and_created_only_on_submit() {
         let mut s = app();
         let before = s.selected.clone();
         let folder = s.demo.as_ref().unwrap().path().join("fresh/nested");
         s.panel = Some(Panel::New {
             path: TextEdit::new(folder.to_str().unwrap()),
             harness: Harness::Codex,
+            preview: FolderPreview::Waiting(
+                std::time::Instant::now() - std::time::Duration::from_secs(1),
+            ),
         });
-        s.start_new();
-        let Some(Panel::CheckFolder {
-            missing: true, id, ..
-        }) = s.panel
-        else {
-            panic!("no confirmation")
-        };
-        s.confirm_folder(false);
-        s.checked_folder(id, Ok(true));
+        s.poll_new_folder();
+        s.checked_folder(999, Ok(true));
+        assert!(
+            matches!(&s.panel,Some(Panel::New{preview:FolderPreview::Notice(msg),..}) if msg.contains("will be created"))
+        );
         assert_eq!(s.selected, before);
         assert!(!folder.exists());
-        assert!(matches!(s.panel, Some(Panel::New { .. })));
         s.start_new();
-        s.confirm_folder(true);
         assert!(folder.is_dir());
         assert_ne!(s.selected, before);
         assert!(s.work.local(s.selected.as_ref().unwrap()));
+    }
+
+    #[test]
+    fn creating_under_a_file_keeps_the_path_editable() {
+        let mut s = app();
+        let original = s.selected.clone();
+        let file = s.demo.as_ref().unwrap().path().join("file");
+        std::fs::write(&file, "keep").unwrap();
+        s.panel = Some(Panel::New {
+            path: TextEdit::new(file.join("nested").to_str().unwrap()),
+            harness: Harness::Codex,
+            preview: FolderPreview::Ready,
+        });
+        s.start_new();
+        assert_eq!(s.selected, original);
+        assert!(
+            matches!(&s.panel,Some(Panel::New{path,preview:FolderPreview::Notice(_),..}) if path.focused && path.text.ends_with("/nested"))
+        );
+    }
+
+    #[test]
+    fn forks_use_the_profile_default_even_from_read_only_parents() {
+        for (until, default, parent) in [
+            (None, Mode::Auto, Mode::ReadOnly),
+            (Some(0), Mode::Edits, Mode::ReadOnly),
+            (None, Mode::ReadOnly, Mode::Full),
+        ] {
+            let mut s = app();
+            let original = s.selected.clone().unwrap();
+            s.composers.get_mut(&original).unwrap().record.mode = parent;
+            s.set_default_permissions(default);
+            s.branch(Kind::Fork, until, String::new());
+            let fork = s.selected.as_ref().unwrap();
+            assert_ne!(fork, &original);
+            assert_eq!(s.composers[fork].record.mode, default);
+            assert_eq!(s.work.records[&fork.row_key()].mode, default);
+            assert_eq!(s.composers[&original].record.mode, parent);
+        }
+        assert_eq!(
+            Kind::Side.initial_mode(Mode::Auto, Mode::Full),
+            Mode::ReadOnly
+        );
+        assert_eq!(
+            Kind::Delegate.initial_mode(Mode::Auto, Mode::ReadOnly),
+            Mode::ReadOnly
+        );
     }
 
     #[test]

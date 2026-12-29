@@ -86,6 +86,7 @@ fn list(history: &AgentHistory, roots: &HistoryRoots) -> Event {
         transfers: true,
         jobs: true,
         lifecycle: true,
+        team_turns: true,
         archived: sessions(history, true),
         presence: true,
         os: std::env::consts::OS.into(),
@@ -469,6 +470,9 @@ fn serve() -> Result<()> {
                 )?,
             ))
         }
+        Request::Scratch(id, op) => send(Event::Scratch(interlinked_host::scratch::run(
+            &history, id, op,
+        )?)),
         Request::ProjectFolder { cwd, create } => send(Event::ProjectFolder(
             interlinked_host::workspace::project_folder(std::path::Path::new(&cwd), create)?,
         )),
@@ -586,6 +590,8 @@ fn main() -> Result<()> {
                 );
                 let mut spec = prepare(&history, job.target, job.choice, job.mode, job.text)?;
                 spec.compact = job.compact;
+                spec.draft.plan = job.plan;
+                spec.draft.guidance = job.guidance;
                 spec.usage = job.usage;
                 spec.browser = job.browser;
                 spec.commands = commands;

@@ -35,6 +35,7 @@ pub enum Request {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Diff {
+    Uncommitted,
     Unstaged,
     Staged,
     Branch(String),
@@ -122,6 +123,7 @@ fn patch(repo: &Repo, source: &Diff, path: Option<&str>) -> Result<String> {
     ];
     let range;
     match source {
+        Diff::Uncommitted => args.push("HEAD"),
         Diff::Unstaged => {}
         Diff::Staged => args.push("--cached"),
         Diff::Branch(name) => {

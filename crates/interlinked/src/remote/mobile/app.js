@@ -12,7 +12,7 @@ import {
   guard,
   ago,
 } from "./dom.js";
-import { onFile } from "./markdown.js";
+import { onFile, render as markdown } from "./markdown.js";
 import {
   Connection,
   applyUpdates,
@@ -521,6 +521,8 @@ function open(id) {
   feed.replaceChildren();
   $("queue").replaceChildren();
   $("request").hidden = true;
+  $("work").hidden = true;
+  $("work").open = false;
   $("request").dataset.id = "";
   $("latest").hidden = true;
   $("shared-draft").hidden = true;
@@ -559,6 +561,7 @@ function subscribe() {
       showQueue(
         snapshot.projection.runs.filter((run) => run.status === "queued"),
       );
+      showWork(snapshot.work);
       sharedDraft = snapshot.draft?.trim() ? snapshot.draft : "";
       updateShared();
       if (first) visit();
@@ -625,6 +628,51 @@ function show(first, prepend = false) {
     feed.scrollTop += top.getBoundingClientRect().top - offset;
   $("latest").hidden = atEnd();
   showRequest(items.find(isRequest));
+}
+
+/** The plan and running agents stay above the message box while they matter. */
+function showWork({ title, summary, proposal, steps, tasks } = { tasks: [] }) {
+  const box = $("work");
+  box.hidden = !title && !tasks.length;
+  if (box.hidden) return;
+  const content = JSON.stringify([title, summary, proposal, steps, tasks]);
+  if (box.dataset.content === content) return;
+  const follow = atEnd();
+  box.dataset.content = content;
+  const count = tasks.length + (tasks.length === 1 ? " task" : " tasks");
+  box.replaceChildren(
+    el(
+      "summary",
+      {},
+      icon("chevron", "chevron"),
+      el("strong", {}, title ?? count),
+      el("span", {}, title ? summary : tasks[0].title),
+      title && tasks.length > 0 && el("small", {}, count),
+    ),
+    el(
+      "div",
+      { class: "work-body" },
+      proposal && markdown(el("div", { class: "markdown" }), proposal),
+      (!proposal || steps.some((step) => step.status !== "pending")) &&
+        steps.map((step) =>
+          el(
+            "div",
+            { class: "work-step " + step.status },
+            icon(step.status === "completed" ? "check" : "unread"),
+            step.text,
+          ),
+        ),
+      tasks.map((task) =>
+        el(
+          "div",
+          { class: "work-task" },
+          task.title,
+          el("small", {}, task.detail),
+        ),
+      ),
+    ),
+  );
+  if (follow) feed.scrollTop = feed.scrollHeight;
 }
 
 function showRequest(waiting) {

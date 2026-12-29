@@ -52,10 +52,20 @@ computer running the previous version before reconnecting.
 
 ## Start a session
 
+Press **Control–Option–Space** from any Mac app while Interlinked is running.
+Type a prompt and press **Return** to send it in a fresh local
+[Scratch Session](docs/scratch.md). **Shift–Return** inserts a line break.
+**Escape** hides the panel and keeps the unsent draft in memory.
+Optionally choose a model, effort or project folder before sending. A folder
+starts a regular Session there. Change or disable **Quick prompt (global)**
+in Keyboard shortcuts.
+
 Press **⌘N** or click **+** beside Search. Choose a working folder and agent.
 On **This Mac**, click **Choose folder…** to browse for a directory in macOS.
-If the folder is missing, choose **Create folder** to create it and any
-missing parents on that computer. Declining returns you to the path field.
+Choose **Use existing project…** to search projects on the selected computer
+by name or path. The path stays editable so you can add a subfolder.
+An inline notice identifies missing folders. **Create** or **Enter** creates
+the folder and any missing parents on that computer, then opens the draft.
 The new row is a local draft until you send the first message. To use a
 particular model for new sessions in this project, select it in the composer,
 then open the picker again and choose **Manage**. This saves the model,
@@ -75,8 +85,11 @@ the list and leaves its local data and CLI login intact.
 On the Mac, click the folder beside search to filter by project. Search by
 folder, path or computer. Enter several words in any order to narrow the list.
 Use ↑, ↓ and Return to choose, or Escape to cancel. The × in the search
-field clears your typing. **All projects** removes the filter. Click a star
-to pin a project. Interlinked remembers the computer, project and pins.
+field clears your typing. **All projects** removes the filter. Click the star beside
+a project in either picker or beside the active sidebar filter to favorite it.
+Matching favorites appear first in both **Filter by project** and **New session**
+even while searching. Click the gold star to remove a favorite. Interlinked
+remembers favorites across launches.
 
 Use **Session group → New group…** on a session to name a group. Drag a row
 by its grip to change its position or move it into a group. Click a group
@@ -383,6 +396,21 @@ request, Return sends a plain-text follow-up to the live Session. Claude
 delivers its own reply. Codex child results appear as **Background review**
 on the Mac and paired phones. Interlinked never sends review text as a prompt.
 
+On the Mac, click the agent count in the top-right toolbar to open
+the [live work inspector](docs/agent-controls.md) on the right. Drag the divider to resize the panel. In a
+narrow window the list floats over the chat. Agents are grouped by parent
+Session, including Sessions hidden by a filter. Click a group to open its
+parent or expand a row for activity, messages and controls. Type `/tasks`
+to check active work. The count disappears when the last task finishes.
+
+Click **Stop** beside a Codex or Claude Code agent to stop just that run.
+The parent and other agents can keep working. **Stopping…** stays visible
+until the Harness confirms the outcome. If Stop is unconfirmed, check the
+agent before clicking **Retry**. Interlinked never retries a stop automatically.
+Agents detected only through activity, jobs started by older workers and
+agents without a live native target have no Stop button. The composer's
+**Stop** still applies to the whole turn.
+
 Enable **Background service** before starting work to keep local jobs alive
 across a Mac app restart. Without it, local workers live in the app. SSH jobs
 and direct hosts run on the owning computer. After work settles, the connection
@@ -596,7 +624,11 @@ to another provider for a failed suggestion.
 | Attach files | Use the composer **+**, paste files or an image, or type **@** to search the project. Files and folders are referenced by local path. Codex also receives supported images as image inputs. Claude reads them via its tools. Access depends on provider permissions. |
 | Mention context | **@** also suggests the project, local session transcripts and models. **$** finds skills in project and account skill folders. Codex receives native skill inputs. Claude receives the skill name and file path. |
 | Run a command | Type **/** and a prefix, then use **↑**, **↓** and **Tab** to complete it. Try `/model`, `/usage`, `/queue`, `/stash` or `/permissions`. |
-| Manage context | Open **Context** for the selected agent's last reported usage or an estimate based on visible text. **Compact context** or `/compact` asks the selected CLI to summarize the session, which can consume usage. |
+| Plan and track work | Use [`/plan`](docs/planning.md) to create and revise a read-only proposal with a checklist. **Implement** prepares an editable draft. |
+| Answer questions | Respond to native Codex and Claude Code requests or use [`/ask topic`](docs/planning.md#choosing-an-approach) with any runnable Harness. |
+| Review changes | Open [`/review`](docs/code-review.md) to inspect a diff, run a read-only review and draft fixes. |
+| Assign specialists | Use [`/team`](docs/teams-and-context.md) for role presets, parallel tasks, dependencies and reviewed messages across agents. |
+| Manage context | Open [`/context`](docs/teams-and-context.md#decide-what-to-keep) for an estimated breakdown, use `/memory` to manage instructions or `/compact` to summarize. Summaries can consume model usage. |
 
 Above the composer, the current action and elapsed time follow the selected
 session. Click the row to review commands and any reasoning summaries
@@ -620,7 +652,9 @@ turn workers, changes apply on the next turn.
 
 Choose **Change default…** here or **Default permissions** in Settings
 to set the initial mode for new sessions started from this Mac in the current
-profile, including sessions on connected computers. Existing sessions keep
+profile, including sessions on connected computers. New forks use this
+default even when the parent is read-only. This includes forks created
+from a paired phone. Existing sessions keep
 their settings. **Supervised** is the initial default. **Read only** uses
 Codex's read-only sandbox or Claude's Plan mode. **Accept edits** allows
 ordinary file edits. **Auto** requests the provider's automatic approval
@@ -733,7 +767,7 @@ session before continuing it.
 
 ## What runs and where
 
-- [codex-sdk-rs 0.2.1](https://crates.io/crates/codex-sdk-rs/0.2.1) starts the local
+- [codex-sdk-rs 0.2.2](https://crates.io/crates/codex-sdk-rs/0.2.2) starts the local
   Codex app server on stdio, resumes the selected thread and starts a turn
   with workspace-write sandboxing and on-request approvals by default.
   Its observer keeps following child turns after the parent replies. Each
@@ -743,8 +777,11 @@ session before continuing it.
   prompt, the selected permission mode and user, project and local settings.
 - Antigravity uses `agy acp --stdio` and your current `agy login`. Set
   `AGY_BINARY` to override the executable. Select a model listed by `agy models`
-  or enter a custom ID. A failed resume never creates a replacement session.
-  Use the CLI for compaction. New forks use a context snapshot. Sessions linked to
+  or enter a custom ID. Compatible follow-ups reuse the Session’s ACP process.
+  Interlinked continues listening for background work after the parent replies.
+  After idle release the next prompt resumes the same native Session.
+  A failed resume never creates a replacement Session.
+  Use the Context panel for a read-only summary. New forks use a context snapshot. Sessions linked to
   Antigravity are ineligible for Copy or Move to computer.
 - All three agents use the local CLI's authentication. Sending a message can
   transmit session context to that agent's service, incur usage and change
@@ -768,6 +805,9 @@ session before continuing it.
   `profiles/<id>/` directories under the settings and data roots.
 
 ## Development
+
+See [Developing and debugging Session workers](docs/developing-session-workers.md)
+for a send trace, regression tests by symptom and host upgrade checks.
 
 To exercise the Mac transport and compiled SSH helper with a fixture CLI,
 run the following on the Mac. The test uses pipes and a temporary home.

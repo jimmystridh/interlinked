@@ -16,6 +16,8 @@ pub enum Prompt {
     FileChange(String),
     Permissions,
     Question {
+        #[serde(default)]
+        multi: bool,
         secret: bool,
         #[serde(default)]
         id: String,
@@ -35,6 +37,10 @@ pub struct QuestionOption {
 }
 
 impl Prompt {
+    pub fn multi(&self) -> bool {
+        matches!(self, Self::Question { multi: true, .. })
+    }
+
     pub fn needs_answer(&self) -> bool {
         matches!(self, Self::Question { .. } | Self::Form)
     }
@@ -116,6 +122,67 @@ impl Drop for Withdraw<'_> {
 }
 
 impl Channel {
+    pub(super) async fn claude_questions(
+        &self,
+        mut input: Value,
+    ) -> claude_agents_sdk::PermissionResult {
+        use claude_agents_sdk::{PermissionResult, PermissionResultAllow};
+        let invalid = || PermissionResult::deny_with_message("Invalid question in AskUserQuestion");
+        let Some(questions) = input["questions"]
+            .as_array()
+            .filter(|qs| (1..=16).contains(&qs.len()))
+        else {
+            return invalid();
+        };
+        let mut answers = serde_json::Map::new();
+        for (index, q) in questions.iter().enumerate() {
+            let Some(question) = q["question"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty() && !answers.contains_key(*s))
+            else {
+                return invalid();
+            };
+            let options = q["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|o| {
+                    let label = o["label"].as_str()?.trim();
+                    (!label.is_empty()).then(|| QuestionOption {
+                        label: label.into(),
+                        description: o["description"].as_str().unwrap_or_default().into(),
+                    })
+                })
+                .collect();
+            let multi = q["multiSelect"] == true;
+            let prompt = Prompt::Question {
+                id: format!("question-{index}"),
+                secret: false,
+                options,
+                multi,
+            };
+            let title = q["header"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Question");
+            let title = if multi {
+                format!("{title} · Choose one or more")
+            } else {
+                title.to_owned()
+            };
+            match self.ask(prompt, title, question.into()).await {
+                Reply::Answer(answer) if !answer.trim().is_empty() => {
+                    answers.insert(question.into(), Value::String(answer));
+                }
+                _ => {
+                    return PermissionResult::deny_with_message("Question declined in Interlinked")
+                }
+            }
+        }
+        input["answers"] = Value::Object(answers);
+        PermissionResult::Allow(PermissionResultAllow::with_updated_input(input))
+    }
+
     pub async fn ask(&self, prompt: Prompt, title: String, detail: String) -> Reply {
         self.request_reply(prompt, title, detail)
             .await
@@ -187,6 +254,7 @@ impl Channel {
                 })
                 .collect();
             let prompt = Prompt::Question {
+                multi: false,
                 id: index.to_string(),
                 secret: false,
                 options,
@@ -273,6 +341,7 @@ impl Channel {
                 let mut answers = BTreeMap::new();
                 for q in req.questions {
                     let prompt = Prompt::Question {
+                        multi: false,
                         secret: q.is_secret,
                         id: q.id.clone(),
                         options: q

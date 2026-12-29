@@ -76,7 +76,11 @@ pub(super) fn fork(app: &mut App, cmd: &Value) -> Result<String> {
         id: app.computers.draft_id(&cwd),
     };
     let title = cmd["title"].as_str().unwrap_or(&e.title);
-    let side = cmd["sideChat"] == true;
+    let kind = if cmd["sideChat"] == true {
+        Kind::Side
+    } else {
+        Kind::Fork
+    };
     let parent = app.work.records.get(&key.row_key());
     let ceiling = parent.map(|r| r.mode).unwrap_or_default();
     let record = Record {
@@ -90,14 +94,10 @@ pub(super) fn fork(app: &mut App, cmd: &Value) -> Result<String> {
         }),
         choice: Some(choice),
         remote_id: Some(id.to_owned()),
-        mode: if side || ceiling == crate::workspace::Mode::ReadOnly {
-            crate::workspace::Mode::ReadOnly
-        } else {
-            crate::workspace::Mode::Supervised
-        },
+        mode: kind.initial_mode(app.default_mode, ceiling),
         relation: Some(Relation {
             parent: key,
-            kind: if side { Kind::Side } else { Kind::Fork },
+            kind,
             name: crate::catalog::single_line(title, 100),
             ceiling,
         }),
@@ -112,6 +112,28 @@ pub(super) fn fork(app: &mut App, cmd: &Value) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn phone_forks_use_the_profile_default_but_side_chats_stay_read_only() {
+        use crate::workspace::Mode;
+        let mut app = crate::demo_app(false);
+        crate::scenes::open(&mut app, "Fix flaky webhook");
+        let key = app.selected.clone().unwrap();
+        app.default_mode = Mode::Auto;
+        app.composers.get_mut(&key).unwrap().record.mode = Mode::ReadOnly;
+        app.save_draft(&key);
+        let source = bridge::thread_id(&app, &key);
+        let cwd = app.catalog.get(&key).unwrap().meta.path.clone().unwrap();
+        for (target, side, expected) in
+            [("fork", false, Mode::Auto), ("side", true, Mode::ReadOnly)]
+        {
+            let cmd = json!({"sourceThreadId":source,"targetThreadId":target,"sideChat":side,
+                "_fork":{"source":key,"cwd":cwd,"seed":"Earlier messages"}});
+            fork(&mut app, &cmd).unwrap();
+            let child = bridge::lookup(&app, target).unwrap();
+            assert_eq!(app.work.records[&child.row_key()].mode, expected);
+        }
+    }
+
     use agent_history_lib::Part;
     #[test]
     fn branching_at_an_earlier_prompt_excludes_later_messages() {

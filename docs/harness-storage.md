@@ -68,6 +68,12 @@ The app lives in `Library/Application Support/Claude/`. It keeps its own list of
 | Open sessions | `.codex/thread-writer-locks/<thread id>.lock`, held with `flock` by every running Codex that has the thread open, even when idle |
 | Newer item store | `.codex/thread_history_1.sqlite` (`thread_items`); deliberately **not** read, see ADR 0003 |
 
+- **Running Child Sessions.** For a held writer lock with a working rollout,
+  the presence check follows `thread_spawn_edges` to the top-level parent.
+  The Subagents panel uses the path below `/root/` in `source.subagent.thread_spawn`
+  or the agent nickname when available. This check also finds a child when
+  Codex reports no active collaboration item in the parent's current turn.
+  An idle lock or an old spawn edge alone cannot mark a child as running.
 - **Rollouts.** A rollout starts with a `session_meta` line (id, cwd, cli_version, source). After that come `response_item` lines (what the model sees: messages, function calls and outputs, reasoning) and `event_msg` lines (what Codex's own UIs draw: `task_started`, `user_message`, `agent_message`, `task_complete`, `item_completed`). Recent rollouts carry structured `item_completed` items with Codex's own command classification; `codex_parse.rs` prefers those when present.
 - **The `threads` table** includes `id`, `title`, `rollout_path`, `cwd`, `archived`, `archived_at`, `has_user_event`, `preview`/`first_user_message`, `source`, `model_provider`, `cli_version`, `history_mode`, sandbox and approval settings, `is_pinned` and `agent_role`. Columns come and go between Codex versions (sqlx migrations), so writes check `PRAGMA table_info` and refuse on drift.
 - **Guardian reviews** are internal approval threads and can lack a parent link. Interlinked omits them from live and archived Session lists when `thread_source` is `guardian_review` or `source` identifies Guardian through `subagent.other` or `internal`. This applies to both database rows and unindexed rollout headers. A Session's title never triggers this filter.

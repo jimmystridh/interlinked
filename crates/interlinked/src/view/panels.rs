@@ -1,12 +1,17 @@
 mod activity;
 mod computers;
+mod context;
 #[cfg(target_os = "macos")]
 pub(crate) mod disk_access;
 mod external;
 mod jira;
 mod phones;
+mod plan;
+mod questions;
 mod rewind;
+mod scratch;
 mod source;
+mod team;
 mod tools;
 mod transfer;
 mod usage;
@@ -77,6 +82,9 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
     let Some(panel) = &s.panel else {
         return;
     };
+    if matches!(panel, Panel::Team(_)) && s.models.picker.is_some() {
+        return;
+    }
     let (heading, contents) = match panel {
         #[cfg(target_os = "macos")]
         Panel::DiskAccess(_) => ("Full Disk Access", disk_access::view(s, k)),
@@ -87,44 +95,20 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         ),
         Panel::Source(w) => return source::view(s, w, k, layer),
         Panel::Rewind(edit) => ("Edit from here", rewind::view(edit, k)),
-        Panel::CheckFolder {
-            path,
-            dest,
-            missing,
-            ..
-        } => {
-            let mut body = col().w_full().gap(12.).child(note(
+        Panel::CheckFolder { path, dest, .. } => (
+            "Preparing project folder…",
+            note(
                 k,
                 format!("{} · {}", dest.as_deref().unwrap_or("This Mac"), path),
-            ));
-            if *missing {
-                body = body
-                    .child(note(
-                        k,
-                        "This folder doesn’t exist. Create it and any missing parent folders?",
-                    ))
-                    .child(
-                        line()
-                            .justify_end()
-                            .child(action(k, "Choose another folder", |s| {
-                                s.confirm_folder(false)
-                            }))
-                            .child(
-                                submit(k, "Create folder", |s| s.confirm_folder(true))
-                                    .key("create-folder"),
-                            ),
-                    );
-            }
-            (
-                if *missing {
-                    "Create project folder?"
-                } else {
-                    "Checking project folder…"
-                },
-                body,
-            )
-        }
-        Panel::New { path, harness } => ("New session", new_session(s, k, path, *harness)),
+            ),
+        ),
+        Panel::Scratch => ("Scratch Sessions", scratch::view(s, k)),
+        Panel::PreparingScratch(_) => (
+            "Scratch Session",
+            note(k, "Preparing a private working directory…"),
+        ),
+        Panel::New { .. } if s.project_picker.is_some() => return,
+        Panel::New { path, harness, .. } => ("New session", new_session(s, k, path, *harness)),
         Panel::Jira => ("Jira Cloud", jira::view(s, k)),
         Panel::Voice => ("Voice", activity::voice(s, k)),
         Panel::Computers => ("Remote computers", computers::view(s, k)),
@@ -132,6 +116,8 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         Panel::Activity => ("Activity", activity::overview(s, k)),
         Panel::External => ("External agents", external::view(s, k)),
         Panel::Usage => ("Usage dashboard", usage::view(s, k)),
+        Panel::Plan => ("Session plan", plan::view(s, k)),
+        Panel::Question => ("Review options", questions::view(s, k)),
         Panel::Goal(edit) => ("Session goal", activity::goal(s, k, edit)),
         Panel::Mcp(m) => ("MCP servers", mcp(s, k, m)),
         Panel::Remote => ("Phones", phones::view(s, k)),
@@ -183,7 +169,9 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                 ),
                 Panel::Queue => ("Queue and saved drafts", queue(s, k, key)),
                 Panel::Related => ("Related sessions", related(s, k, key)),
-                Panel::Context => ("Context", context(s, k, key)),
+                Panel::Team(b) => ("Team and specialists", team::view(s, k, b)),
+                Panel::Context(i) => ("Context", context::usage(s, k, key, i)),
+                Panel::Memory(e) => ("Memory and project rules", context::memory(s, k, e)),
                 _ => unreachable!(),
             }
         }
@@ -266,48 +254,75 @@ fn new_session(s: &App, k: &'static Kit, path: &TextEdit, harness: Harness) -> E
         || "Project folder".to_string(),
         |c| format!("Folder on {}", c.host.destination),
     );
-    body.child(title(k, folder_title))
-        .child(
-            line()
-                .child(
-                    TextInput::new(path)
-                        .label("Project folder")
-                        .placeholder(if computer.is_some_and(|c| c.os == "windows") {
-                            r"C:\Users\Sam\code\project"
-                        } else {
-                            "/path/to/project"
-                        })
-                        .width(None)
-                        .on_edit_opt(|s: &mut App| match &mut s.panel {
-                            Some(Panel::New { path, .. }) => Some(path),
-                            _ => None,
-                        })
-                        .on_change(|s: &mut App, _| s.folder_changed())
-                        .on_submit(|s: &mut App, _| s.start_new())
-                        .build(k)
-                        .grow(1.)
-                        .key("new-folder"),
+    body.child(
+        line()
+            .justify_between()
+            .child(title(k, folder_title))
+            .child(
+                Button::new("Use existing project…")
+                    .variant(ButtonVariant::Outline)
+                    .on_press(super::sidebar::open_project_menu)
+                    .build(k)
+                    .key("new-project-picker"),
+            ),
+    )
+    .child(
+        line()
+            .child(
+                TextInput::new(path)
+                    .label("Project folder")
+                    .placeholder(if computer.is_some_and(|c| c.os == "windows") {
+                        r"C:\Users\Sam\code\project"
+                    } else {
+                        "/path/to/project"
+                    })
+                    .width(None)
+                    .on_edit_opt(|s: &mut App| match &mut s.panel {
+                        Some(Panel::New { path, .. }) => Some(path),
+                        _ => None,
+                    })
+                    .on_change(|s: &mut App, _| s.folder_changed())
+                    .on_submit(|s: &mut App, _| s.start_new())
+                    .build(k)
+                    .grow(1.)
+                    .key("new-folder"),
+            )
+            .children(s.computers.new_on.is_none().then(|| {
+                Button::new("Choose folder…")
+                    .variant(ButtonVariant::Outline)
+                    .disabled(s.demo.is_some())
+                    .on_press(choose_project_folder)
+                    .build(k)
+                    .key("new-folder-choose")
+            })),
+    )
+    .children(match &s.panel {
+        Some(Panel::New {
+            preview: crate::workspace::FolderPreview::Notice(message),
+            ..
+        }) => Some(note(k, message.clone()).key("new-folder-notice")),
+        _ => None,
+    })
+    .child(buttons.child(note(k, name)))
+    .child(note(
+        k,
+        "Choose a model and permissions in the composer. The first send creates the session.",
+    ))
+    .child(
+        line()
+            .justify_end()
+            .child(
+                action(
+                    k,
+                    crate::shortcuts::with_hint(s, "Scratch", crate::shortcuts::Command::Scratch),
+                    App::new_scratch,
                 )
-                .children(s.computers.new_on.is_none().then(|| {
-                    Button::new("Choose folder…")
-                        .variant(ButtonVariant::Outline)
-                        .disabled(s.demo.is_some())
-                        .on_press(choose_project_folder)
-                        .build(k)
-                        .key("new-folder-choose")
-                })),
-        )
-        .child(buttons.child(note(k, name)))
-        .child(note(
-            k,
-            "Choose a model and permissions in the composer. The first send creates the session.",
-        ))
-        .child(
-            line()
-                .justify_end()
-                .child(action(k, "New worktree…", App::isolate_new).key("new-worktree"))
-                .child(submit(k, "Open draft", App::start_new).key("start-draft")),
-        )
+                .key("new-scratch"),
+            )
+            .child(action(k, "Scratch here", App::project_scratch).key("project-scratch"))
+            .child(action(k, "New worktree…", App::isolate_new).key("new-worktree"))
+            .child(submit(k, "Create", App::start_new).key("start-draft")),
+    )
 }
 
 fn choose_project_folder(s: &mut App, tx: &mut Tx) {
@@ -650,7 +665,7 @@ fn permissions(s: &App, k: &'static Kit, key: Option<&SessionKey>, confirm: bool
                 })),
         );
     } else {
-        body = body.child(note(k, "Applies to new sessions started from this Mac in this profile, including on connected computers. Existing and related sessions keep their own permissions."));
+        body = body.child(note(k, "Applies to new sessions and forks in this profile, including forks on connected computers and from a paired phone. Existing sessions keep their permissions."));
     }
     if let Some(c) = c.filter(|c| c.running()) {
         let current = c.current_mode().label();
@@ -891,32 +906,19 @@ pub(super) fn context_label(s: &App, key: &SessionKey, harness: Harness) -> Cont
     }
 }
 
-fn context(s: &App, k: &'static Kit, key: &SessionKey) -> El {
-    let c = &s.composers[key];
-    let harness = s.choice(key).id.harness;
-    let usage = context_label(s, key, harness);
-    let mut body = col()
-        .w_full()
-        .gap(12.)
-        .child(title(k, format!("{} · {}", harness.label(), usage.detail)));
-    if usage.estimated {
-        body = body.child(note(
-            k,
-            "Estimated from visible text. The agent has not reported its current context usage.",
-        ));
-    } else {
-        body=body.child(note(k,"Based on the last reported input. A percentage appears when the provider supplies a window size."));
-    }
-    let id = key.clone();
-    body.child(note(k,"Compaction asks this provider to summarize its current context. The other provider’s session is unchanged."))
-        .child(line().justify_between().child(action(k,"Accounts and usage",App::show_providers))
-            .child(Button::new("Compact context").variant(ButtonVariant::Outline).disabled(c.running()||s.work.local(key)||s.resume_blocker(key,harness).is_some())
-                .on_press(move|s:&mut App|s.compact(&id)).build(k).key("compact-context")))
-}
-
 fn related(s: &App, k: &'static Kit, key: &SessionKey) -> El {
     let c = &s.composers[key];
-    let mut body = col().w_full().gap(10.);
+    let mut body = col().w_full().gap(10.).child(
+        line()
+            .child(action(k, "Team and specialists", |s| s.show_team("")))
+            .child(action(k, "Live tasks", |s| {
+                s.panel = None;
+                s.show_live_tasks()
+            }))
+            .child(action(k, "Plan", App::open_plan))
+            .child(action(k, "Review", App::show_code_review))
+            .child(action(k, "Questions", |s| s.panel = Some(Panel::Question))),
+    );
     if let Some(r) = &c.record.relation {
         let parent = r.parent.clone();
         body = body.child(

@@ -32,6 +32,23 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         if !s.supports(key, SessionOperation::Unarchive) {
             return el();
         }
+        if let Some(x) = s.scratch_session(key).filter(|x| x.cleaned) {
+            let target = x.key.clone();
+            return centered(
+                row()
+                    .w_full()
+                    .center_y()
+                    .justify_between()
+                    .child(
+                        text("Scratch workspace cleaned · Conversation saved")
+                            .font(k.ty.small)
+                            .color(k.c.text_muted),
+                    )
+                    .child(action(k, "Recreate workspace", move |s| {
+                        s.scratch_op(&target, interlinked_host::scratch::Operation::Recover)
+                    })),
+            );
+        }
         let restore = key.clone();
         return centered(
             row()
@@ -39,7 +56,11 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 .justify_between()
                 .center_y()
                 .py(10.0)
-                .child(text("Archived session").font(k.ty.ui).color(k.c.text_muted))
+                .child(if s.scratch_session(key).is_some() {
+                    action(k, "◌ Archived Scratch · Manage", App::manage_scratch)
+                } else {
+                    text("Archived session").font(k.ty.ui).color(k.c.text_muted)
+                })
                 .child(
                     Button::new("Restore session")
                         .on_press(move |s: &mut App, tx: &mut Tx| {
@@ -103,6 +124,82 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 k.c.border_weak
             },
         );
+    if let Some(x) = &c.record.scratch {
+        let target = key.clone();
+        let label = if x.cleaned {
+            "Recreate workspace"
+        } else {
+            "Keep permanently"
+        };
+        let cleaned = x.cleaned;
+        body = body.child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(action(
+                    k,
+                    if x.owned.is_some() {
+                        "◌ Scratch · Manage"
+                    } else {
+                        "◌ Scratch in project · Manage"
+                    },
+                    App::manage_scratch,
+                ))
+                .child(action(k, label, move |s| {
+                    if cleaned {
+                        s.scratch_op(&target, interlinked_host::scratch::Operation::Recover)
+                    } else {
+                        s.keep_scratch(&target)
+                    }
+                })),
+        );
+    }
+    if let Some(question) = &c.record.question {
+        body = body.child(
+            row()
+                .w_full()
+                .gap(6.)
+                .center_y()
+                .child(action(k, "Review options", |s| {
+                    s.panel = Some(Panel::Question)
+                }))
+                .child(
+                    text(&question.question)
+                        .selectable(true)
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .grow(1.)
+                        .truncate(),
+                ),
+        );
+    }
+    if c.record.draft.plan || !c.record.plan.empty() {
+        let plan = &c.record.plan;
+        let summary = if c.record.draft.plan {
+            "Read only for the next prompt"
+        } else if plan.awaiting_answer {
+            "Planning · read only"
+        } else {
+            plan.summary()
+        };
+        let mut banner = row()
+            .w_full()
+            .gap(6.)
+            .center_y()
+            .child(action(k, plan.progress(), App::open_plan))
+            .child(
+                text(summary)
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .grow(1.)
+                    .truncate(),
+            );
+        if c.record.draft.plan {
+            banner = banner.child(action(k, "Exit Plan mode", |s| s.plan_draft(false, false)));
+        }
+        body = body.child(banner);
+    }
     if let Some(goal) = &c.record.goal {
         let mut banner = row()
             .w_full()
@@ -305,6 +402,18 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 list = list.child(option);
             }
             body = body.child(list);
+        }
+        if c.record
+            .summary
+            .as_ref()
+            .is_some_and(|text| !text.is_empty())
+            && !c.running()
+        {
+            body = body.child(action(
+                k,
+                "Start a new session with this summary",
+                App::continue_summary,
+            ));
         }
         if let Some((id, prompt)) = c.suggestion() {
             body = body.child(suggested_prompt(k, key, id, prompt));
@@ -607,7 +716,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
             controls = controls.child(
                 tool(k, &glyphs::CONTEXT, &help, Some(usage.short), usage.warning)
                     .key("context")
-                    .on_press(|s: &mut App| s.panel = Some(Panel::Context)),
+                    .on_press(|s: &mut App| s.inspect_context(None, "")),
             );
         }
         let count = c.record.queue.len() + c.record.stashes.len();
@@ -631,7 +740,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 tool(
                     k,
                     &icons::FORK,
-                    "Related sessions · Side chats, forks and delegation",
+                    "Session tools · Team, plan, review and related sessions",
                     None,
                     false,
                 )
@@ -702,6 +811,29 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                     );
                 }
                 area
+            }))
+            .children(c.record.code_review.as_ref().map(|review| {
+                let id = review.id;
+                let session = key.clone();
+                let mut bar = row()
+                    .w_full()
+                    .center_y()
+                    .gap(6.)
+                    .child(action(k, review.label(), App::show_code_review))
+                    .child(
+                        text(review.target.clone())
+                            .font(k.ty.small)
+                            .color(k.c.text_muted)
+                            .grow(1.)
+                            .min_w(0.)
+                            .truncate(),
+                    );
+                if !c.running() {
+                    bar = bar.child(action(k, "Clear review", move |s| {
+                        s.clear_review(&session, id)
+                    }));
+                }
+                bar
             }))
             .children(c.record.buffers.last().map(|buffer| {
                 let restore = key.clone();
@@ -830,7 +962,18 @@ fn approval(
             .disabled(disabled)
             .on_press(move |s: &mut App| {
                 if let Some(c) = s.composers.get_mut(&target) {
-                    c.answer(id, reply(&c.answer_input.text));
+                    if c.answer_picks.is_empty() {
+                        c.answer(id, reply(&c.answer_input.text));
+                    } else {
+                        let answer = c
+                            .answer_picks
+                            .iter()
+                            .map(String::as_str)
+                            .chain(Some(c.answer_input.text.trim()).filter(|s| !s.is_empty()))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        c.answer(id, reply(&answer));
+                    }
                 }
             })
             .build(k)
@@ -902,15 +1045,24 @@ fn approval(
                     .hover_fill(k.c.surface_hover)
                     .on_press(move |s: &mut App| {
                         if let Some(c) = s.composers.get_mut(&target) {
-                            c.answer(id, Reply::Answer(label.clone()));
+                            c.pick(id, &label);
                         }
                     })
                     .child(
-                        text(option.label.clone())
-                            .selectable(true)
-                            .font(k.ty.ui_medium)
-                            .color(k.c.text_base)
-                            .wrap_anywhere(),
+                        text(if request.prompt.multi() {
+                            let mark = if composer.answer_picks.contains(&option.label) {
+                                "☑"
+                            } else {
+                                "☐"
+                            };
+                            format!("{mark}  {}", option.label)
+                        } else {
+                            option.label.clone()
+                        })
+                        .selectable(true)
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base)
+                        .wrap_anywhere(),
                     );
                 if !option.description.trim().is_empty() && option.description != option.label {
                     choice = choice.child(
@@ -956,7 +1108,7 @@ fn approval(
         buttons = buttons.child(button(
             "Submit",
             ButtonVariant::Contrast,
-            invalid || input.text.trim().is_empty(),
+            invalid || (input.text.trim().is_empty() && composer.answer_picks.is_empty()),
             |text| Reply::Answer(text.into()),
         ));
     } else {

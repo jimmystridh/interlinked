@@ -213,6 +213,7 @@ fn convert(update: Update, pending: &Pending) -> Option<Event> {
         Update::Settled => Event::Settled,
         Update::Activity(a) => Event::Activity(a),
         Update::Review(r) => Event::Review(r),
+        Update::Plan(p) => Event::Plan(p),
         Update::Foreground(_) | Update::Awaiting(_) => return None,
         Update::Steered(result) => Event::Steered(result),
         Update::FileChange {
@@ -433,7 +434,8 @@ pub fn follow(
             match event {
                 Event::Permissions(_) if !live_permissions => (),
                 Event::Agents(_) if !live_agents => (),
-                Event::Settled | Event::Activity(_) | Event::Review(_) if !lifecycle => (),
+                Event::Settled | Event::Activity(_) | Event::Review(_) | Event::Plan(_)
+                    if !lifecycle => {}
                 Event::Done(outcome) => return outcome.map_err(anyhow::Error::msg),
                 Event::Approval { id, .. }
                     if !alive(&dir) || dir.join(format!("closed-{id}")).exists() => {}

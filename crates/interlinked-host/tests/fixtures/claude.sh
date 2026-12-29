@@ -31,6 +31,24 @@ while IFS= read -r line; do
         fi
         id=$(printf '%s\n' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
         case "$line" in
+          *'"stop_task"'*)
+            if [ -f direct-message ]; then
+                printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$id"
+                echo '{"type":"system","subtype":"task_notification","session_id":"session-1","task_id":"build","run_id":"job","status":"stopped"}'
+                continue
+            fi
+            if [ -f refuse-stop ]; then
+                rm refuse-stop
+                printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"Not ready"}}\n' "$id"
+                continue
+            fi
+            printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$id"
+            if [ -f stop-approval ]; then
+                echo '{"type":"control_cancel_request","request_id":"review-approval"}'
+            fi
+            if [ -f no-confirmation ]; then continue; fi
+            echo '{"type":"system","subtype":"task_notification","session_id":"session-1","task_id":"a1","run_id":"run-2","status":"stopped"}'
+            continue ;;
           *'"set_permission_mode"'*)
             if [ -f refuse-mode ]; then
                 printf '{"type":"control_response","response":{"subtype":"error","request_id":"%s","error":"Auto unavailable"}}\n' "$id"
@@ -39,6 +57,34 @@ while IFS= read -r line; do
         esac
         printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$id" ;;
       *'"type":"user"'*)
+        if [ -f direct-message ]; then
+            echo '{"type":"system","subtype":"init","session_id":"session-1"}'
+            echo '{"type":"system","subtype":"task_started","session_id":"session-1","task_type":"local_agent","task_id":"early","run_id":"e","tool_use_id":"fork","description":"Review","accepts_messages":true}'
+            echo '{"type":"system","subtype":"task_started","session_id":"session-1","task_type":"local_agent","task_id":"later","run_id":"s","tool_use_id":"other","description":"Sibling"}'
+            echo '{"type":"system","subtype":"task_started","session_id":"session-1","task_type":"local_bash","task_id":"build","run_id":"job","description":"Build"}'
+            echo '{"type":"result","subtype":"success","duration_ms":42,"duration_api_ms":40,"is_error":false,"num_turns":1,"session_id":"session-1","result":"Started both"}'
+            echo '{"type":"assistant","parent_tool_use_id":"fork","session_id":"session-1","message":{"role":"assistant","model":"small","content":[{"type":"text","text":"fixture output"},{"type":"tool_use","id":"cmd","name":"Bash","input":{"command":"cargo test"}}]}}'
+            continue
+        fi
+        if [ -f individual-stop ]; then
+            if [ -f launched ]; then
+                echo '{"type":"system","subtype":"task_notification","session_id":"session-1","task_id":"a2","run_id":"other","status":"completed"}'
+                echo '{"type":"result","subtype":"success","duration_ms":42,"duration_api_ms":40,"is_error":false,"num_turns":1,"session_id":"session-1","result":"Second result"}'
+                echo '{"type":"system","subtype":"session_state_changed","session_id":"session-1","state":"idle"}'
+            else
+                : > launched
+                echo '{"type":"system","subtype":"init","session_id":"session-1"}'
+                echo '{"type":"system","subtype":"task_started","session_id":"session-1","task_type":"local_agent","task_id":"a1","run_id":"run-1","description":"First"}'
+                echo '{"type":"system","subtype":"task_started","session_id":"session-1","task_type":"local_agent","task_id":"a1","run_id":"run-2","description":"Revived"}'
+                echo '{"type":"system","subtype":"task_started","session_id":"session-1","task_type":"local_agent","task_id":"a2","run_id":"other","description":"Second"}'
+                echo '{"type":"result","subtype":"success","duration_ms":42,"duration_api_ms":40,"is_error":false,"num_turns":1,"session_id":"session-1","result":"Started both"}'
+                if [ -f stop-approval ]; then
+                    echo '{"type":"control_request","request_id":"review-approval","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"review check"}}}'
+                fi
+                echo '{"type":"system","subtype":"session_state_changed","session_id":"session-1","state":"idle"}'
+            fi
+            continue
+        fi
         if [ -f reuse ]; then
             printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
             # A tool result larger than the SDK default must still allow the turn to finish.
@@ -98,6 +144,12 @@ while IFS= read -r line; do
             esac
             continue
         fi
+        if [ -f planning ]; then
+            echo '{"type":"system","subtype":"init","session_id":"session-1","permissionMode":"plan"}'
+            echo '{"type":"assistant","message":{"id":"message","model":"test","type":"message","role":"assistant","content":[{"type":"tool_use","id":"todos","name":"TodoWrite","input":{"todos":[{"content":"Inspect","status":"in_progress"}]}}]},"session_id":"session-1"}'
+            echo '{"type":"control_request","request_id":"exit-plan","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"1. Verify"}}}'
+            continue
+        fi
         if [ -f resumed-plan ]; then
             printf '{"type":"system","subtype":"init","session_id":"%s","permissionMode":"plan"}\n' "$session"
         else
@@ -114,6 +166,10 @@ while IFS= read -r line; do
             case "$line" in
                 *redirect*) echo '{"type":"result","subtype":"success","duration_ms":42,"duration_api_ms":40,"is_error":false,"num_turns":1,"session_id":"session-1","result":"Received","usage":{"input_tokens":100,"cache_read_input_tokens":510}}' ;;
             esac
+            continue
+        fi
+        if [ -f questions ]; then
+            echo '{"type":"control_request","request_id":"questions","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"header":"Scope","question":"Which?","multiSelect":true,"options":[{"label":"A","description":"First"},{"label":"B"}]},{"question":"Why?"}]}}}'
             continue
         fi
         echo '{"type":"control_request","request_id":"check","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"example"}}}' ;;

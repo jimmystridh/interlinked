@@ -946,6 +946,42 @@ pre.diff {
   color: var(--faint);
   opacity: 1;
 }
+#work {
+  padding: 0 12px;
+}
+#work > summary span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#work strong {
+  color: var(--ink);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.work-body {
+  display: grid;
+  gap: 8px;
+  max-height: 40vh;
+  padding: 4px 0 12px;
+  overflow-y: auto;
+  font-size: 14px;
+}
+.work-step {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.work-step.completed {
+  color: var(--muted);
+}
+.work-step.running {
+  font-weight: 500;
+}
+.work-task small {
+  display: block;
+}
 #request {
   max-height: min(52vh, 420px);
   overflow-y: auto;

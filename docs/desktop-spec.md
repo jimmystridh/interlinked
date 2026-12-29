@@ -55,7 +55,7 @@ when the new directory is absent. Profiles retain their paired phones. The Jira 
 
 - **Sidebar**: search field (⌘K), Harness filter (All · Claude · Codex · Droid · OpenCode · Antigravity), mode toggle:
   - *By Project*: collapsible Projects ordered by most recent Session, Top-level Sessions beneath.
-  - **Filter by project** opens from the folder beside search. Pick one Project, or click the Project name above an open Session to show just that Project. The filter applies to both sidebar modes and ⌘K search, alongside the computer, Harness and Label filters. Choose **All projects** or click × beside the selected Project to clear it. Search by name or path, then use the star to pin a Project above the other results. Computer and Project selections and pins persist across launches. The phone groups its own list by Project.
+  - **Filter by project** opens from the folder beside search. Pick one Project, or click the Project name above an open Session to show just that Project. The filter applies to both sidebar modes and ⌘K search, alongside the computer, Harness and Label filters. Choose **All projects** or click × beside the selected Project to clear it. Use the star beside the active Project or inside either Mac picker to favorite a Project. Matching favorites sort first in both the sidebar picker and New session, with search relevance preserved within each group. Computer and Project selections and favorites persist across launches. The phone groups its own list by Project.
   - *By Date* ("Recent"): flat list with Today / Yesterday / This week / Earlier headers, Project name as a muted second line. While a Session is active or needs input, its state follows the Project name, as in "acme-api · Running command". A "Sort by" picker switches between last activity (Updated) and start time (Created); the choice applies to ordering, date headers and row times, and is remembered.
   - Row: name, Harness glyph, relative time and writer status. Compact rows show activity in place of time. Settings controls row density and visibility of the Labels section. Rows show a filled star before the time on Starred rows. An **Archived** entry at the bottom switches to the archive scope.
   - On hover (the selected row too), a star toggle and an archive box take the time's place without reflowing the row. Harnesses without archiving show only the star; a Session open in Codex shows the box dimmed with "Open in Codex: close it there to archive", and a running Antigravity conversation with "Still running in Antigravity: wait until it is idle to archive". In the archive scope the box is a restore button.
@@ -209,13 +209,38 @@ in-progress Session queues the rename and applies it once the Session settles. T
 composer shows the selected Session's action, elapsed time and pending input.
 The row counts running background agents. Expand it to see their names,
 latest tools and tool counts when available, followed by recent steps.
+
+The top-right toolbar shows the number of active subagents across filters
+and connected computers, including native tasks. Click the count to toggle a resizable
+panel on the right. The list opens as a popover when docking would crowd
+the chat or split panes. Group agents by parent Session with the selected
+Session first. Show each agent's latest activity when available. Selecting
+a group reveals the parent. Expanding a worker shows its latest published
+activity and [supported controls](agent-controls.md) without submitting
+anything. The panel and count disappear when no agents or tasks are running.
+A Child Session never gets a separate Session row or Session actions.
+The **Stop** button beside a controllable agent targets that run only.
+Keep the panel open, leave selection and drafts alone and wait for the
+Harness to confirm completion. Show **Stopping…** while pending. A rejected
+request or eight seconds without completion shows **Stop unconfirmed**
+with **Retry**. Never retry automatically. Do not offer the control for
+activity-only rows, older workers, replaying jobs or a disconnected host.
+The composer still stops the whole turn. Only a native withdrawal clears
+the corresponding pending request during an individual stop.
+Worker updates and Codex presence count the same child once. A child can
+remain visible between parent replies. Commands and scheduled tasks can
+keep workers alive. Report native tool activity separately from subagents.
+
 Interlinked saves the latest turn's duration and outcome with the Session
 and reads native timing when available.
 In Supervised mode Codex routes approvals to a human reviewer. The
 SDK cancels withdrawn requests. Each pending prompt has its own reply channel
 and key so late clicks cannot answer a different prompt. For Codex questions,
 choose an option or type an answer on the Mac or the paired phone. Private
-questions stay on the Mac. A question can pause the turn or leave it running.
+questions stay on the Mac. Claude Code’s AskUserQuestion collects answers
+one at a time even with Full access. Multiple selections and a custom answer
+wait for Submit. A decline cancels the group without returning partial input.
+A question can pause the turn or leave it running.
 While it runs, answers go to the same turn. Saved replies show the question
 and answer together. An MCP form that declares no fields and needs no data
 shows **Approval needed** with **Confirm** and **Decline** on the Mac and
@@ -347,11 +372,26 @@ apply changes on the next turn.
 Settings and the permissions panel both offer a
 profile default for new Sessions started from this Mac, including over SSH.
 Choosing Full access as the default requires its own confirmation. Existing
-Sessions, related Sessions and phone permission controls keep their rules.
-The Context panel shows usage and lets the user compact an idle Session.
+Sessions, Side chats, Delegates and phone permission controls keep their rules.
+The [Context panel](teams-and-context.md) distinguishes provider usage
+from the estimated cost of loaded transcript parts. Codex and Claude Code
+can compact idle Sessions in place. Claude accepts a focus instruction.
+All three Harnesses can summarize a range in a new read-only side chat.
+Folder and Profile memory is opt-in. The project editor opens existing
+repository instructions using normal local or SSH edit guards.
+
+Session tools include [planning and questions](planning.md), [structured
+code review](code-review.md) and [specialists and tasks](teams-and-context.md).
+An explicit Run ready tasks action starts independent Delegate drafts.
+Missing or unsuccessful prerequisites block dependent work. Each member
+retains its own draft and the permission limit set at creation. Message
+proposals stay unsent until a person reviews and sends them.
 
 Related opens Side chats, Forks and Delegates. Each receives its own draft
-and row. A full Fork of a single Session uses the matching native CLI.
+and row. New Forks use the current Profile’s default permissions, including
+Forks from a read-only parent, a particular reply or a paired phone.
+Changing the default leaves existing Sessions and drafts unchanged.
+A full Fork of a single Session uses the matching native CLI.
 A Fork from a reply receives history through that reply. A Fork across
 Harnesses, Side chat or Delegate receives bounded quoted history. Side chats
 start read-only. A Delegate's permissions are limited by the parent mode at
@@ -368,7 +408,10 @@ Git worktrees also support reviewed file restore from a checkpoint. See
 ### Models and handoffs
 
 The model control and ⇧⌘M open a searchable picker for Codex, Claude Code and Antigravity.
-Antigravity opens an ACP connection per turn and prefers session/resume,
+Antigravity keeps one ACP connection per compatible Session worker. A parent
+reply leaves active tasks visible and permits a text follow-up. Stop cancels
+the Session. Once idle, the worker can release the connection. When opening
+an existing Session Interlinked prefers session/resume,
 using session/load only if resume is unavailable. The client advertises no
 file or terminal capabilities, handles single-use permission requests and
 cancels the active session on Stop. A failed setup never starts a replacement.
@@ -660,3 +703,19 @@ Jira Cloud keeps accounts, saved queries and Keychain credentials by profile.
 Linking an issue saves a Session shortcut locally. Creating, editing,
 assigning, commenting or changing status requires confirmation.
 Demo mode never accesses Jira, Keychain, notifications or audio hardware.
+
+## Scratch Sessions
+
+**Control–Option–Space** opens Quick prompt on the display under the pointer
+while the Mac app is running. The shortcut is configurable in Keyboard
+shortcuts. The floating panel has its own draft. Escape hides it until the
+next invocation, Profile change or app exit. Shift–Return adds a line.
+
+Return or Send prepares a fresh Scratch workspace on this Mac. Choosing a
+local project instead creates a regular Session. Auto uses the project
+default, then a recent visible model, then the configured Codex default.
+The effort picker follows the selected model. If the chosen folder is
+unavailable, the panel keeps the prompt for correction. Successful preparation
+opens the Session in the main window and submits through the normal composer.
+
+Use **⌘⇧N** to open a disposable draft or **Scratch here** in New Session for an existing project. See [Scratch Sessions](scratch.md) for retention, cleanup and recovery.

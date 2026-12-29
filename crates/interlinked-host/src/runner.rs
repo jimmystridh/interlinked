@@ -3,13 +3,17 @@ mod session;
 pub use session::{has_workers, release_all, shutdown_local};
 mod activity;
 pub use activity::{Activity, Review};
+mod agent_stop;
+pub use agent_stop::AgentStop;
 mod antigravity;
 mod approvals;
 mod claude_agents;
 mod codex;
+mod plan;
+pub use plan::{PlanStep, PlanUpdate, StepStatus};
 mod project_access;
 pub use approvals::{Approval, Prompt, QuestionOption, Reply};
-pub use claude_agents::{AgentActivity, BackgroundAgent};
+pub use claude_agents::{AgentActivity, AgentMessage, BackgroundAgent};
 pub use project_access::{check_project_folder, is_project_access_error};
 
 use crate::models::{Choice, Model, ModelId};
@@ -42,6 +46,7 @@ pub enum Update {
     Foreground(String),
     Awaiting(Vec<String>),
     Review(Review),
+    Plan(PlanUpdate),
     Activity(Activity),
     Agents(AgentActivity),
     Permissions(PermissionReport),
@@ -68,6 +73,8 @@ pub enum Update {
 pub enum TurnCommand {
     Steer(String),
     SetPermissions { id: uuid::Uuid, mode: Mode },
+    StopAgent(uuid::Uuid),
+    MessageAgent(uuid::Uuid, String),
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -198,6 +205,7 @@ pub fn run_job(
         commands,
         compact,
     } = spec;
+    let mode = if draft.plan { Mode::ReadOnly } else { mode };
     let harness = choice.id.harness;
     let new_session = target.is_none();
     ensure!(
@@ -210,6 +218,14 @@ pub fn run_job(
     );
     let meta = target.as_ref().unwrap_or(&source);
     let mut prompt = draft.display();
+    if !compact && !draft.guidance.instructions.is_empty() {
+        prompt.push_str("\n\n<interlinked-context>\n");
+        prompt.push_str(&draft.guidance.instructions);
+        prompt.push_str("\n</interlinked-context>");
+    }
+    if draft.plan && !compact {
+        prompt.push_str(plan::INSTRUCTIONS);
+    }
     let mut transfer = false;
     let mut fork = None;
     if let Some(start) = start {
@@ -320,9 +336,13 @@ pub fn run_job(
             emit(update);
         }),
     };
-    let mut servers = crate::mcp::enabled(&settings, harness, &cwd)?;
+    let mut servers = if draft.guidance.without_managed_tools {
+        vec![]
+    } else {
+        crate::mcp::enabled(&settings, harness, &cwd)?
+    };
     let _browser_file = browser
-        .filter(|_| mode != Mode::ReadOnly && !compact)
+        .filter(|_| mode != Mode::ReadOnly && !compact && !draft.guidance.without_managed_tools)
         .map(|access| access.provision(&mut servers))
         .transpose()?;
     let request = Request {
@@ -538,6 +558,7 @@ fn reported_mode(data: &serde_json::Value) -> Option<Mode> {
 // The pinned SDK's PermissionMode lacks auto. Its streaming Query accepts
 // Claude's full set of mode names and acknowledges each control request.
 struct ClaudeTurn {
+    planning: bool,
     invalid: bool,
     wake: Option<ClaudeMessage>,
     requested: Arc<std::sync::atomic::AtomicBool>,
@@ -701,8 +722,12 @@ async fn open_claude(req: &Request, ui: &Channel) -> Result<ClaudeTurn> {
             if *approvals.stop.borrow() {
                 return PermissionResult::deny_with_message("Turn stopped");
             }
+            if tool == "AskUserQuestion" {
+                return approvals.claude_questions(input).await;
+            }
             if *active.borrow() == Mode::ReadOnly && tool == "ExitPlanMode" {
-                return PermissionResult::deny_with_message("Read only selected in Interlinked");
+                approvals.proposal(input.get("plan"));
+                return PermissionResult::deny_with_message("Remain in Plan mode. Return the plan as your final answer for the user to review.");
             }
             if *active.borrow() == Mode::Full
                 && !matches!(
@@ -748,6 +773,7 @@ async fn open_claude(req: &Request, ui: &Channel) -> Result<ClaudeTurn> {
         return Err(error);
     }
     Ok(ClaudeTurn {
+        planning: req.draft.plan,
         invalid: false,
         wake: None,
         requested,
@@ -801,9 +827,14 @@ impl ClaudeTurn {
     }
 
     async fn execute(&mut self, req: &mut Request, ui: &Channel) -> Result<()> {
+        self.planning = req.draft.plan;
         self.run(
             &req.id,
-            Some(&req.prompt),
+            Some(if req.compact {
+                &req.draft.text
+            } else {
+                &req.prompt
+            }),
             req.compact,
             &mut req.commands,
             ui,
@@ -849,10 +880,12 @@ async fn claude_turn(
         client.report(ui, None, None);
     }
     if let Some(prompt) = prompt {
-        client
-            .query
-            .send_message(if compact { "/compact" } else { prompt })
-            .await?;
+        if compact {
+            let command = format!("/compact {}", prompt.trim());
+            client.query.send_message(command.trim_end()).await?;
+        } else {
+            client.query.send_message(prompt).await?;
+        }
     }
     ui.working(if compact {
         "Compacting context…"
@@ -862,6 +895,9 @@ async fn claude_turn(
     let mut bound = client.reused;
     let mut measured = false;
     let mut agents = claude_agents::Agents::default();
+    let mut tasks = plan::ClaudeTasks::default();
+    let mut stops = futures_util::stream::FuturesUnordered::new();
+    let mut messages = futures_util::stream::FuturesUnordered::new();
     let mut parent_replied = prompt.is_none()
         && matches!(&client.wake,Some(ClaudeMessage::System(s)) if s.subtype=="task_started"||s.subtype=="background_tasks_changed");
     let mut session_running = None;
@@ -881,6 +917,15 @@ async fn claude_turn(
             message
         } else {
             tokio::select! {
+                biased;
+                Some(token) = futures_util::StreamExt::next(&mut stops), if !stops.is_empty() => {
+                    agents.unconfirmed(token);
+                    continue;
+                }
+                Some((token, accepted)) = futures_util::StreamExt::next(&mut messages), if !messages.is_empty() => {
+                    agents.receipt(token, accepted);
+                    continue;
+                }
                 msg = client.messages.recv() => match msg {
                     None if draining && agents.owed.is_empty() => return Ok(()),
                     msg => msg.context("Claude Code disconnected before completing the turn")??,
@@ -892,6 +937,23 @@ async fn claude_turn(
                 },
                 Some(command) = commands.recv(), if !compact => {
                     match command {
+                        TurnCommand::MessageAgent(token, text) => {
+                            if !text.trim().is_empty() {
+                                if let Some(task) = agents.begin_message(token) {
+                                    let query = &client.query;
+                                    messages.push(async move {
+                                        let result = timeout(Duration::from_secs(10), query.send_task_message(&task, &text)).await;
+                                        (token, matches!(result, Ok(Ok(()))))
+                                    });
+                                }
+                            }
+                        }
+                        TurnCommand::StopAgent(token) => {
+                            if let Some(task) = agents.begin_stop(token) {
+                                let query = &client.query;
+                                stops.push(agent_stop::watch(token, async move { query.stop_task(&task).await }));
+                            }
+                        }
                         TurnCommand::Steer(text) => {
                             let sent = client.query.send_message(&text).await.map_err(|e| e.to_string());
                             if sent.is_ok() {
@@ -900,6 +962,10 @@ async fn claude_turn(
                             ui.send(Update::Steered(sent));
                         }
                         TurnCommand::SetPermissions { id, mode } => {
+                            if client.planning {
+                                client.report(ui, Some(id), Some("Plan mode stays read only for this turn.".into()));
+                                continue;
+                            }
                             let previous = *client.policy.borrow();
                             client.set_permissions(ui, Some(id), mode, previous).await?;
                         }
@@ -961,6 +1027,7 @@ async fn claude_turn(
                 }
             }
             ClaudeMessage::User(user) if !compact && user.parent_tool_use_id.is_none() => {
+                tasks.finish(&user, ui);
                 if let Some(result) = user.tool_use_result {
                     agents.tool_result(&result);
                 }
@@ -990,6 +1057,27 @@ async fn claude_turn(
                     (ui.emit)(Update::Delta(text.into()));
                 }
             }
+            ClaudeMessage::StreamEvent(part) if part.session_id == id => {
+                if let Some(tool) = part.parent_tool_use_id.as_deref() {
+                    agents.stream(tool, &part.event);
+                }
+            }
+            ClaudeMessage::Assistant(message) if message.parent_tool_use_id.is_some() => {
+                if let Some(agent) = message
+                    .parent_tool_use_id
+                    .as_deref()
+                    .and_then(|id| agents.child(id))
+                {
+                    agent.note(&message.text());
+                    for tool in message.tool_uses() {
+                        let label = tool.input["command"]
+                            .as_str()
+                            .or_else(|| tool.input["file_path"].as_str())
+                            .unwrap_or_default();
+                        agent.note(&format!("{} {}", tool.name, label));
+                    }
+                }
+            }
             ClaudeMessage::Assistant(message) if message.parent_tool_use_id.is_none() => {
                 if parent_replied {
                     ui.send(Update::Foreground(uuid::Uuid::new_v4().to_string()));
@@ -1000,6 +1088,12 @@ async fn claude_turn(
                     (ui.emit)(Update::Text(text));
                 }
                 for tool in message.tool_uses() {
+                    tasks.begin(&tool.id, &tool.name, &tool.input);
+                    match tool.name.as_str() {
+                        "TodoWrite" => ui.plan_steps(tool.input.get("todos")),
+                        "ExitPlanMode" => ui.proposal(tool.input.get("plan")),
+                        _ => {}
+                    }
                     let path = tool.input["file_path"].as_str();
                     match tool.name.as_str() {
                         "Read" => ui.working(&file_activity("Reading", path)),
@@ -1365,6 +1459,7 @@ mod tests {
             for (legacy, full) in [(false, false), (true, false), (false, true)] {
                 let (dir, mut a) = fixture(Harness::Codex);
                 fs::write(dir.path().join("multiplex"), "").unwrap();
+                fs::write(dir.path().join("early-routing"), "").unwrap();
                 if legacy {
                     fs::write(dir.path().join("old-cli"), "").unwrap();
                 }
@@ -1383,15 +1478,16 @@ mod tests {
                 assert_eq!(first.runtime() == second.runtime(), !legacy);
                 let capture = || {
                     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-                    let (ui, stop) = Channel::new(move |u| {
-                        if let Update::Approval(a) = u {
-                            tx.send(a).unwrap();
-                        }
+                    let (output, deltas) = tokio::sync::mpsc::unbounded_channel();
+                    let (ui, stop) = Channel::new(move |u| match u {
+                        Update::Approval(a) => tx.send(a).unwrap(),
+                        Update::Delta(text) => output.send(text).unwrap(),
+                        _ => {}
                     });
-                    (ui, stop, rx)
+                    (ui, stop, rx, deltas)
                 };
-                let (one, stop, mut ra) = capture();
-                let (two, _keep, mut rb) = capture();
+                let (one, stop, mut ra, mut da) = capture();
+                let (two, _keep, mut rb, mut db) = capture();
                 let left = tokio::spawn(async move {
                     first.execute(&mut a, &one).await.unwrap();
                     first.close().await;
@@ -1400,6 +1496,8 @@ mod tests {
                     second.execute(&mut b, &two).await.unwrap();
                     second.close().await;
                 });
+                assert_eq!(da.recv().await.unwrap(), "early output");
+                assert_eq!(db.recv().await.unwrap(), "early output");
                 let ask_a = ra.recv().await.unwrap();
                 assert_eq!(ask_a.detail, "run session-1");
                 if full {
@@ -1410,6 +1508,10 @@ mod tests {
                         .iter()
                         .any(|e| e["id"] == "review-session-2"
                             && e["result"]["decision"] == "accept"));
+                    assert!(calls(&dir)
+                        .iter()
+                        .any(|e| e["id"] == "stale-session-2"
+                            && e["result"]["decision"] == "decline"));
                     stop.send(true).unwrap();
                     left.await.unwrap();
                     continue;
@@ -1675,7 +1777,7 @@ mod tests {
     #[test]
     fn in_process_idle_deadlines_do_not_release_a_claimed_owner_or_replay_a_prompt() {
         use std::time::Instant;
-        for harness in [Harness::Codex, Harness::Claude] {
+        for harness in [Harness::Codex, Harness::Claude, Harness::Antigravity] {
             let (dir, req) = fixture(harness);
             let root = dir.path();
             let roots =
@@ -1750,7 +1852,9 @@ mod tests {
             assert_eq!(
                 calls(&dir)
                     .iter()
-                    .filter(|v| v["method"] == "turn/start" || v["type"] == "user")
+                    .filter(|v| v["method"] == "session/prompt"
+                        || v["method"] == "turn/start"
+                        || v["type"] == "user")
                     .count(),
                 4
             );
@@ -1776,6 +1880,94 @@ mod tests {
     fn decline(update: Update) {
         if let Update::Approval(a) = update {
             a.answer.send(Reply::Decline).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn native_plan_snapshots_and_read_only_turns_across_harnesses() {
+        for harness in [Harness::Codex, Harness::Claude, Harness::Antigravity] {
+            let (dir, mut request) = fixture(harness);
+            fs::write(dir.path().join("planning"), "").unwrap();
+            request.mode = Mode::ReadOnly;
+            request.draft.plan = true;
+            request.choice.id.slug = "fixture".into();
+            let (tx, rx) = mpsc::channel();
+            let (channel, _stop) = Channel::new(move |update| {
+                if let Update::Plan(plan) = update {
+                    tx.send(plan).unwrap();
+                } else {
+                    decline(update);
+                }
+            });
+            let run = async {
+                match harness {
+                    Harness::Codex => {
+                        let mut owner = codex::Connection::open(&request, None).await?;
+                        owner.execute(&mut request, &channel).await?;
+                        request.mode = Mode::Supervised;
+                        request.draft.plan = false;
+                        owner.execute(&mut request, &channel).await?;
+                        owner.close().await;
+                        Ok(())
+                    }
+                    Harness::Claude => claude(request, &channel).await,
+                    Harness::Antigravity => antigravity::run(request, &channel).await,
+                    _ => unreachable!(),
+                }
+            };
+            timeout(Duration::from_secs(8), run).await.unwrap().unwrap();
+            let events = rx.try_iter().collect::<Vec<_>>();
+            assert!(
+                events.contains(&PlanUpdate::Steps(vec![PlanStep::new(
+                    "Inspect",
+                    StepStatus::Working
+                )
+                .unwrap()])),
+                "{harness:?} {events:?}"
+            );
+            if harness != Harness::Antigravity {
+                assert!(
+                    events.contains(&PlanUpdate::Proposal("1. Verify".into())),
+                    "{harness:?} {events:?}"
+                );
+            }
+            let requests = calls(&dir);
+            match harness {
+                Harness::Codex => {
+                    let turns: Vec<_> = requests
+                        .iter()
+                        .filter(|r| r["method"] == "turn/start")
+                        .map(|r| &r["params"])
+                        .collect();
+                    assert_eq!(turns[0]["collaborationMode"]["mode"], "plan");
+                    assert_eq!(
+                        turns[0]["collaborationMode"]["settings"]["model"],
+                        "fixture"
+                    );
+                    assert_eq!(turns[0]["sandboxPolicy"]["type"], "readOnly");
+                    assert_eq!(turns[1]["collaborationMode"]["mode"], "default");
+                    assert_eq!(turns[1]["sandboxPolicy"]["type"], "workspaceWrite");
+                    assert_eq!(turns[0]["threadId"], turns[1]["threadId"]);
+                }
+                Harness::Claude => {
+                    assert!(fs::read_to_string(dir.path().join("args"))
+                        .unwrap()
+                        .contains("--permission-mode\nplan\n"));
+                    assert!(
+                        requests
+                            .iter()
+                            .any(|r| r["response"]["response"]["behavior"] == "deny"),
+                        "{requests:?}"
+                    );
+                }
+                Harness::Antigravity => {
+                    assert!(requests.iter().any(|r| r["params"]["modeId"] == "plan"));
+                    assert!(requests
+                        .iter()
+                        .any(|r| r["result"]["outcome"]["outcome"] == "cancelled"));
+                }
+                _ => unreachable!(),
+            }
         }
     }
 
@@ -2151,6 +2343,379 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn antigravity_delivers_a_late_review_once_after_end_turn() {
+        let (dir, req) = fixture(Harness::Antigravity);
+        fs::write(dir.path().join("late-acp"), "").unwrap();
+        let done = dir.path().join("complete");
+        let (tx, rx) = mpsc::channel();
+        let (ui, _stop) = Channel::new(move |u| match u {
+            Update::Agents(a) if a.waiting && !a.running.is_empty() => {
+                fs::write(&done, "").unwrap()
+            }
+            Update::Delta(text) => tx.send(text).unwrap(),
+            other => decline(other),
+        });
+        timeout(Duration::from_secs(8), antigravity::run(req, &ui))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["late review"]);
+        assert_eq!(
+            calls(&dir)
+                .iter()
+                .filter(|v| v["method"] == "session/prompt")
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn antigravity_parked_reader_wakes_only_its_session_without_sending() {
+        let (dir, mut req) = fixture(Harness::Antigravity);
+        fs::write(dir.path().join("parked-acp"), "").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let (ui, _stop) = Channel::new(move |u| match u {
+            Update::Delta(text) => tx.send(text).unwrap(),
+            other => decline(other),
+        });
+        timeout(Duration::from_secs(8), async {
+            let mut acp = antigravity::Acp::open(&req, &ui).await.unwrap();
+            acp.execute(Some(&req.prompt), &ui, &mut req.commands)
+                .await
+                .unwrap();
+            assert!(!acp.awakened());
+            fs::write(dir.path().join("wake"), "").unwrap();
+            while !acp.awakened() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            acp.execute(None, &ui, &mut req.commands).await.unwrap();
+            assert!(!acp.awakened());
+            acp.close().await;
+        })
+        .await
+        .unwrap();
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["parked review"]);
+        assert_eq!(
+            calls(&dir)
+                .iter()
+                .filter(|v| v["method"] == "session/prompt")
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn antigravity_waiting_review_accepts_one_follow_up_or_session_cancel() {
+        for cancel in [false, true] {
+            let (dir, mut req) = fixture(Harness::Antigravity);
+            for flag in ["late-acp", "wait-command"] {
+                fs::write(dir.path().join(flag), "").unwrap();
+            }
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            req.commands = rx;
+            let (events, mut updates) = tokio::sync::mpsc::unbounded_channel();
+            let (ui, stop) = Channel::new(move |u| events.send(u).unwrap());
+            timeout(Duration::from_secs(8), async {
+                let work = tokio::spawn(async move { antigravity::run(req, &ui).await });
+                while !matches!(updates.recv().await.unwrap(),Update::Agents(a) if a.waiting) {}
+                if cancel {
+                    stop.send(true).unwrap();
+                } else {
+                    tx.send(TurnCommand::Steer("follow".into())).unwrap();
+                }
+                work.await.unwrap().unwrap();
+            })
+            .await
+            .unwrap();
+            let log = calls(&dir);
+            assert_eq!(
+                log.iter()
+                    .filter(|v| v["method"] == "session/resume")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                log.iter()
+                    .filter(|v| v["method"] == "session/prompt")
+                    .count(),
+                if cancel { 1 } else { 2 }
+            );
+            assert_eq!(
+                log.iter()
+                    .any(|v| v["method"] == "session/cancel"
+                        && v["params"]["sessionId"] == "session-1"),
+                cancel
+            );
+            if !cancel {
+                assert!(log
+                    .iter()
+                    .any(|v| v["params"]["prompt"][0]["text"] == "follow"));
+                assert!(matches!(
+                    updates.recv().await,
+                    Some(Update::Steered(Ok(())))
+                ));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn live_work_scopes_tool_output_to_the_active_acp_prompt() {
+        let (dir, req) = fixture(Harness::Antigravity);
+        fs::write(dir.path().join("live-task"), "").unwrap();
+        let (tx, rx) = mpsc::channel();
+        let (ui, _stop) = Channel::new(move |u| match u {
+            Update::Agents(a) => tx.send(a).unwrap(),
+            other => decline(other),
+        });
+        timeout(Duration::from_secs(8), antigravity::run(req, &ui))
+            .await
+            .unwrap()
+            .unwrap();
+        let stages: Vec<_> = rx.try_iter().collect();
+        assert_eq!(stages.len(), 3);
+        let task = &stages[1].running[0];
+        assert_eq!(task.id, "build");
+        assert!(task.is_task && task.message.is_none() && task.stop.is_none());
+        assert_eq!(task.recent, ["cargo test", "fixture output"]);
+        assert!(stages[2].running.is_empty());
+    }
+
+    #[tokio::test]
+    async fn live_work_inspects_and_messages_one_child_after_its_parent_reply() {
+        for harness in [Harness::Codex, Harness::Claude] {
+            let (dir, mut req) = fixture(harness);
+            for flag in ["concurrent-child", "direct-message"] {
+                fs::write(dir.path().join(flag), "").unwrap();
+            }
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            req.commands = rx;
+            let (events, mut updates) = tokio::sync::mpsc::unbounded_channel();
+            let (ui, stop) = Channel::new(move |u| events.send(u).unwrap());
+            let worker = tokio::spawn(async move {
+                if harness == Harness::Claude {
+                    claude(req, &ui).await
+                } else {
+                    codex(req, &ui).await
+                }
+            });
+            timeout(Duration::from_secs(8), async {
+                let mut sent = None;
+                let mut stopped = false;
+                loop {
+                    let update = updates.recv().await.unwrap();
+                    match update {
+                        Update::Agents(a) if a.waiting => {
+                            let child = a.running.iter().find(|c| c.id == "early").unwrap();
+                            let sibling = a.running.iter().find(|c| c.id == "later").unwrap();
+                            assert!(sibling.recent.is_empty());
+                            if harness == Harness::Claude {
+                                assert!(sibling.message.is_none());
+                            }
+                            if !child.recent.iter().any(|s| s == "fixture output") {
+                                continue;
+                            }
+                            assert!(child.recent.iter().any(|s| s.contains("cargo test")));
+                            if sent.is_none() {
+                                let token = child.message.unwrap().token().unwrap();
+                                sent = Some(token);
+                                for t in [uuid::Uuid::new_v4(), token, token] {
+                                    tx.send(TurnCommand::MessageAgent(t, "test focus".into()))
+                                        .unwrap();
+                                }
+                            }
+                            if let Some(AgentMessage::Accepted(token, next)) = child.message {
+                                assert_eq!(sent, Some(token));
+                                assert_ne!(token, next);
+                                if stopped && !a.running.iter().any(|a| a.is_task) {
+                                    break;
+                                }
+                                let task = a.running.iter().find(|a| a.is_task).unwrap();
+                                assert!(task.message.is_none());
+                                if harness == Harness::Codex {
+                                    assert!(task.stop.is_none());
+                                    assert_eq!(task.recent, ["fixture output"]);
+                                    break;
+                                }
+                                if !stopped {
+                                    tx.send(TurnCommand::StopAgent(
+                                        task.stop.unwrap().token().unwrap(),
+                                    ))
+                                    .unwrap();
+                                    stopped = true;
+                                }
+                            }
+                        }
+                        Update::Steered(_) => panic!("a child must not acknowledge parent input"),
+                        Update::Text(text) | Update::Delta(text) => {
+                            assert!(!text.contains("fixture output"))
+                        }
+                        _ => {}
+                    }
+                }
+                stop.send(true).unwrap();
+                worker.await.unwrap().unwrap();
+            })
+            .await
+            .unwrap();
+            let log = calls(&dir);
+            let sent = log
+                .iter()
+                .filter(|e| {
+                    e["method"] == "turn/steer" || e["request"]["subtype"] == "send_task_message"
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(sent.len(), 1);
+            if harness == Harness::Codex {
+                assert_eq!(sent[0]["params"]["threadId"], "early");
+                assert_eq!(sent[0]["params"]["expectedTurnId"], "e");
+                assert_eq!(sent[0]["params"]["input"][0]["text"], "test focus");
+                assert_eq!(
+                    log.iter().filter(|e| e["method"] == "turn/start").count(),
+                    1
+                );
+            } else {
+                assert_eq!(sent[0]["request"]["task_id"], "early");
+                assert_eq!(sent[0]["request"]["message"], "test focus");
+                assert!(log.iter().any(|e| e["request"]["subtype"] == "stop_task"
+                    && e["request"]["task_id"] == "build"));
+                assert_eq!(log.iter().filter(|e| e["type"] == "user").count(), 1);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn individual_stop_withdraws_only_the_cancelled_request_and_waits_for_a_terminal_event() {
+        let (dir, mut req) = fixture(Harness::Claude);
+        for flag in ["individual-stop", "stop-approval", "no-confirmation"] {
+            fs::write(dir.path().join(flag), "").unwrap();
+        }
+        let (commands, rx) = tokio::sync::mpsc::unbounded_channel();
+        req.commands = rx;
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let (channel, stop) = Channel::new(move |u| tx.send(u).unwrap());
+        let worker = tokio::spawn(async move { claude(req, &channel).await });
+        timeout(Duration::from_secs(16), async {
+            let mut ask = None;
+            let mut ready = None;
+            let mut sent = false;
+            let mut withdrawn = false;
+            loop {
+                match events.recv().await.unwrap() {
+                    Update::Approval(a) => ask = Some(a),
+                    Update::Withdraw(id) => {
+                        assert_eq!(id, ask.as_ref().unwrap().id);
+                        withdrawn = true;
+                    }
+                    Update::Agents(a) if a.waiting => {
+                        assert_eq!(a.running.len(), 2);
+                        match a.running[0].stop.unwrap() {
+                            AgentStop::Ready(token) => ready = Some(token),
+                            AgentStop::Unconfirmed(token) => {
+                                assert_ne!(Some(token), ready);
+                                assert!(withdrawn);
+                                break;
+                            }
+                            AgentStop::Stopping(_) => {}
+                        }
+                    }
+                    _ => {}
+                }
+                if let (false, Some(token), Some(_)) = (sent, ready, ask.as_ref()) {
+                    commands.send(TurnCommand::StopAgent(token)).unwrap();
+                    sent = true;
+                }
+            }
+            let calls = calls(&dir);
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|m| m["request"]["subtype"] == "stop_task")
+                    .count(),
+                1
+            );
+            assert!(
+                calls
+                    .iter()
+                    .all(|m| m["type"] != "control_response"
+                        && m["request"]["subtype"] != "interrupt")
+            );
+            stop.send(true).unwrap();
+            worker.await.unwrap().unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn individual_stop_rejects_stale_claude_runs_and_allows_explicit_retry() {
+        let (dir, mut req) = fixture(Harness::Claude);
+        for flag in ["individual-stop", "refuse-stop"] {
+            fs::write(dir.path().join(flag), "").unwrap();
+        }
+        let (commands, rx) = tokio::sync::mpsc::unbounded_channel();
+        req.commands = rx;
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let (channel, _stop) = Channel::new(move |u| tx.send(u).unwrap());
+        let worker = tokio::spawn(async move { claude(req, &channel).await });
+        timeout(Duration::from_secs(8), async {
+            let mut replies = Vec::new();
+            let mut stale = None;
+            let mut sent = false;
+            let mut retried = false;
+            let mut followed = false;
+            while let Some(event) = events.recv().await {
+                match event {
+                    Update::Text(text) => replies.push(text),
+                    Update::Agents(a) if !a.running.is_empty() => {
+                        let first = &a.running[0];
+                        match first.stop {
+                            Some(AgentStop::Ready(token)) if first.description == "First" => {
+                                stale = Some(token)
+                            }
+                            Some(AgentStop::Ready(token)) if a.waiting && !sent => {
+                                assert_eq!(a.running.len(), 2);
+                                assert_ne!(stale.unwrap(), token);
+                                for t in [stale.unwrap(), token, token] {
+                                    commands.send(TurnCommand::StopAgent(t)).unwrap();
+                                }
+                                sent = true;
+                            }
+                            Some(AgentStop::Unconfirmed(token)) if !retried => {
+                                assert_eq!(a.running.len(), 2);
+                                commands.send(TurnCommand::StopAgent(token)).unwrap();
+                                retried = true;
+                            }
+                            _ if a.waiting && first.id == "a2" && !followed => {
+                                assert!(retried);
+                                commands
+                                    .send(TurnCommand::Steer("continue".into()))
+                                    .unwrap();
+                                followed = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            worker.await.unwrap().unwrap();
+            assert!(followed);
+            assert_eq!(replies, ["Started both", "Second result"]);
+            let calls = calls(&dir);
+            assert_eq!(calls.iter().filter(|m| m["type"] == "user").count(), 2);
+            let stops: Vec<_> = calls
+                .iter()
+                .filter(|m| m["request"]["subtype"] == "stop_task")
+                .collect();
+            assert_eq!(stops.len(), 2);
+            assert!(stops.iter().all(|m| m["request"]["task_id"] == "a1"));
+            assert!(calls.iter().all(|m| m["request"]["subtype"] != "interrupt"));
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn claude_keeps_background_agents_alive_across_parent_results_and_followups() {
         let (dir, mut req) = fixture(Harness::Claude);
         fs::write(dir.path().join("background-agents"), "").unwrap();
@@ -2321,6 +2886,31 @@ mod tests {
                 assert!(args.contains("--session-id\nsession-1\n"));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn claude_focused_compaction_uses_the_existing_session_and_focus_only() {
+        let (dir, mut req) = fixture(Harness::Claude);
+        req.compact = true;
+        req.draft.text = "Keep the design decisions".into();
+        let (ui, _stop) = Channel::new(decline);
+        timeout(Duration::from_secs(8), claude(req, &ui))
+            .await
+            .unwrap()
+            .unwrap();
+        let msgs = calls(&dir);
+        let inputs = msgs
+            .iter()
+            .filter(|r| r["type"] == "user")
+            .collect::<Vec<_>>();
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(
+            inputs[0]["message"]["content"],
+            "/compact Keep the design decisions"
+        );
+        assert!(fs::read_to_string(dir.path().join("args"))
+            .unwrap()
+            .contains("--resume\nsession-1\n"));
     }
 
     #[tokio::test]
@@ -2555,6 +3145,51 @@ mod tests {
             fs::read_to_string(dir.path().join("home")).unwrap(),
             std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_else(|_| "<unset>".into())
         );
+    }
+
+    #[tokio::test]
+    async fn claude_questions_require_answers_even_with_full_access() {
+        for decline in [false, true] {
+            let (dir, mut req) = fixture(Harness::Claude);
+            req.mode = Mode::Full;
+            fs::write(dir.path().join("questions"), "").unwrap();
+            let (ui, _stop) = Channel::new(move |u| {
+                if let Update::Approval(a) = u {
+                    let reply = if a.detail == "Which?" {
+                        assert!(a.prompt.multi());
+                        assert_eq!(a.prompt.options()[0].description, "First");
+                        Reply::Answer("A, B".into())
+                    } else {
+                        assert_eq!(a.detail, "Why?");
+                        if decline {
+                            Reply::Decline
+                        } else {
+                            Reply::Answer("Both matter".into())
+                        }
+                    };
+                    a.answer.send(reply).unwrap();
+                }
+            });
+            timeout(Duration::from_secs(8), claude(req, &ui))
+                .await
+                .unwrap()
+                .unwrap();
+            let messages = calls(&dir);
+            let answer = &messages
+                .iter()
+                .find(|m| m["response"]["request_id"] == "questions")
+                .unwrap()["response"]["response"];
+            if decline {
+                assert_eq!(answer["behavior"], "deny");
+                assert!(answer.get("updatedInput").is_none());
+            } else {
+                assert_eq!(answer["updatedInput"]["questions"][0]["header"], "Scope");
+                assert_eq!(
+                    answer["updatedInput"]["answers"],
+                    serde_json::json!({"Which?":"A, B","Why?":"Both matter"})
+                );
+            }
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

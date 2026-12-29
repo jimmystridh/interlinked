@@ -75,7 +75,7 @@ fn current_action(c: &Composer) -> String {
     c.status.clone()
 }
 
-fn agent_labels(c: &Composer, open: &OpenSession) -> Vec<String> {
+fn agent_labels(s: &App, c: &Composer, open: &OpenSession) -> Vec<String> {
     let active = || {
         open.transcript
             .iter()
@@ -86,24 +86,24 @@ fn agent_labels(c: &Composer, open: &OpenSession) -> Vec<String> {
                     && call.status == ToolStatus::Running
             })
     };
-    let Some(agents) = &c.agents else {
+    let agents = s.subagents(&open.key);
+    if agents.is_empty() && c.agents.is_none() && !c.disconnected {
         // A reattached worker or an external CLI may only have a live transcript.
         return active().map(|call| call.target.clone()).collect();
-    };
+    }
     agents
-        .running
-        .iter()
+        .into_iter()
         .map(|agent| {
-            let name = if agent.description.is_empty() {
+            let name = if agent.name.is_empty() {
                 active()
                     .find(|call| {
                         call.child
                             .as_ref()
-                            .is_some_and(|child| child.id.strip_prefix("agent-") == Some(&agent.id))
+                            .is_some_and(|child| child.id.strip_prefix("agent-") == Some(agent.id))
                     })
                     .map_or("Background agent", |call| call.target.as_str())
             } else {
-                &agent.description
+                agent.name
             };
             if agent.detail.is_empty() {
                 name.to_owned()
@@ -162,6 +162,15 @@ fn progress(s: &App, open: &OpenSession, c: &Composer) -> Option<Progress> {
         });
     }
 
+    if !s.subagents(&open.key).is_empty() {
+        return Some(Progress {
+            label: "Background work continues".into(),
+            elapsed: None,
+            waiting: false,
+            outcome: None,
+            local: false,
+        });
+    }
     let latest = native.and_then(|n| n.started_ms);
     let saved = work
         .filter(|w| {
@@ -196,7 +205,7 @@ fn progress(s: &App, open: &OpenSession, c: &Composer) -> Option<Progress> {
 pub fn view(s: &App, open: &OpenSession, c: &Composer, k: &'static Kit) -> Option<El> {
     let state = progress(s, open, c)?;
     let agents = if state.outcome.is_none() {
-        agent_labels(c, open)
+        agent_labels(s, c, open)
     } else {
         Vec::new()
     };

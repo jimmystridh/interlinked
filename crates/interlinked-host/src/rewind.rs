@@ -126,24 +126,26 @@ fn protected(name: &str) -> bool {
             .any(|ext| name.ends_with(ext))
 }
 
-pub(crate) fn checked_path(root: &Path, relative: &str) -> Result<PathBuf> {
-    ensure!(
-        !relative.is_empty()
-            && !relative.contains(['\\', ':'])
-            && !relative.chars().any(char::is_control),
-        "Unsupported file path"
-    );
-    let mut path = root.to_owned();
-    for piece in relative.split('/') {
-        ensure!(
+/// Lexical checks for repository paths, including paths in a remote diff.
+/// Filesystem access additionally requires the symlink checks in checked_path.
+pub fn supported_path(relative: &str) -> bool {
+    !relative.is_empty()
+        && !relative.contains(['\\', ':'])
+        && !relative.chars().any(char::is_control)
+        && relative.split('/').all(|piece| {
             !protected(piece)
                 && !piece.ends_with(['.', ' '])
                 && matches!(
                     Path::new(piece).components().next(),
                     Some(Component::Normal(_))
-                ),
-            "Unsupported file path"
-        );
+                )
+        })
+}
+
+pub(crate) fn checked_path(root: &Path, relative: &str) -> Result<PathBuf> {
+    ensure!(supported_path(relative), "Unsupported file path");
+    let mut path = root.to_owned();
+    for piece in relative.split('/') {
         path.push(piece);
         match path.symlink_metadata() {
             Ok(meta) => {

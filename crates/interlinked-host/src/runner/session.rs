@@ -28,6 +28,7 @@ pub(super) fn runtime() -> &'static tokio::runtime::Runtime {
 }
 
 enum Engine {
+    Antigravity(Box<antigravity::Acp>),
     Claude(Box<ClaudeTurn>),
     Codex(Box<codex::Connection>),
 }
@@ -47,6 +48,7 @@ struct Owner {
     config: [u8; 32],
     uses: u64,
     process: Option<(u32, u64)>,
+    antigravity: Option<(PathBuf, String)>,
 }
 
 struct Parked {
@@ -111,6 +113,7 @@ impl Owner {
             Engine::Claude(mut c) => {
                 let _ = timeout(INTERRUPT_WAIT, c.query.stop()).await;
             }
+            Engine::Antigravity(c) => c.close().await,
             Engine::Codex(c) => c.close().await,
         }
         self.guard
@@ -119,6 +122,7 @@ impl Owner {
     fn alive(&self) -> bool {
         match &self.engine {
             Engine::Claude(c) => !c.invalid && !c.messages.is_closed(),
+            Engine::Antigravity(c) => c.alive(),
             Engine::Codex(c) => c.alive(),
         }
     }
@@ -129,6 +133,7 @@ impl Owner {
         }
         match &mut self.engine {
             Engine::Claude(c) => c.awakened(),
+            Engine::Antigravity(c) => c.awakened(),
             Engine::Codex(c) => c.awakened(),
         }
     }
@@ -150,6 +155,7 @@ impl Owner {
             let result = runtime().block_on(async {
                 match &mut self.engine {
                     Engine::Claude(c) => c.run(&id, None, false, &mut commands, &ui).await,
+                    Engine::Antigravity(c) => c.execute(None, &ui, &mut commands).await,
                     Engine::Codex(c) => c.resume_activity(&ui, commands).await,
                 }
             });
@@ -317,11 +323,12 @@ pub(super) fn sweep(now: Instant, only: Option<&Path>) {
                 p.since,
                 p.check,
                 p.owner.process,
+                p.owner.antigravity.clone(),
                 p.owner.alive(),
             )
         })
         .collect();
-    for (path, generation, since, check, process, alive) in candidates {
+    for (path, generation, since, check, process, antigravity, alive) in candidates {
         let release = path.join(format!("release-{}", generation.simple()));
         let forced = release.exists();
         if alive
@@ -337,6 +344,10 @@ pub(super) fn sweep(now: Instant, only: Option<&Path>) {
         {
             continue;
         }
+        let native_busy = alive
+            && antigravity.is_some_and(|(home, id)| {
+                agent_history_lib::AntigravityReader::with_home(home).not_fully_idle(&id)
+            });
         let listener = if alive {
             listening(process)
         } else {
@@ -349,7 +360,7 @@ pub(super) fn sweep(now: Instant, only: Option<&Path>) {
         if p.owner.awakened() {
             continue;
         }
-        if listener != Some(false) {
+        if native_busy || listener != Some(false) {
             p.check = now + Duration::from_secs(30);
             let runtime = p.owner.runtime;
             drop(map);
@@ -358,7 +369,9 @@ pub(super) fn sweep(now: Instant, only: Option<&Path>) {
                 path.join("retained"),
                 format!(
                     "{runtime} {}",
-                    if listener.is_some() {
+                    if native_busy {
+                        "Antigravity background work"
+                    } else if listener.is_some() {
                         "listening"
                     } else {
                         "probe unavailable"
@@ -466,13 +479,14 @@ fn fingerprint(history: &AgentHistory, req: &Request) -> Result<[u8; 32]> {
             h.update(serde_json::to_vec(&(name, meta.modified()?, meta.len()))?);
         }
     }
-    let claude = (req.choice.id.harness == Harness::Claude).then_some((&req.choice, req.mode));
+    let fixed_settings =
+        (req.choice.id.harness != Harness::Codex).then_some((&req.choice, req.mode));
     h.update(serde_json::to_vec(&(
         binary.modified()?,
         binary.len(),
         &req.servers,
         &req.hidden_skills,
-        claude,
+        fixed_settings,
     ))?);
     Ok(h.finalize().into())
 }
@@ -500,10 +514,7 @@ pub(super) fn claim(
 ) -> Result<Claim> {
     let path = history.worker_path(native.harness, &native.id);
     let config = fingerprint(history, req)?;
-    let retain = reuse
-        && native.harness != Harness::Antigravity
-        && !req.compact
-        && std::env::var_os("INTERLINKED_NO_REUSE").is_none();
+    let retain = reuse && !req.compact && std::env::var_os("INTERLINKED_NO_REUSE").is_none();
     let mut owner = if req.new_session {
         None
     } else {
@@ -520,7 +531,11 @@ pub(super) fn claim(
         .is_some_and(|o| !retain || o.config != config || !o.alive())
     {
         let old = owner.take().unwrap();
-        if old.alive() && listening(old.process) != Some(false) {
+        if old.alive()
+            && (listening(old.process) != Some(false)
+                || (native.harness == Harness::Antigravity
+                    && history.antigravity_reader().not_fully_idle(&native.id)))
+        {
             old.park(path);
             bail!("A dependent process is still running. Wait before changing settings.")
         }
@@ -529,7 +544,9 @@ pub(super) fn claim(
             bail!("{}", b.reason("continue here"))
         }
     }
-    if owner.is_none() && guard.is_none() && !(req.new_session && native.harness == Harness::Codex)
+    if owner.is_none()
+        && guard.is_none()
+        && !(req.new_session && matches!(native.harness, Harness::Codex | Harness::Antigravity))
     {
         if !req.new_session {
             history.release_worker(native)?;
@@ -557,15 +574,22 @@ impl Claim {
     ) -> Result<()> {
         self.retain &= !browser;
         let harness = native.harness;
-        if harness == Harness::Antigravity {
-            return antigravity::run(req, &ui).await;
-        }
+
         if *ui.stop.borrow() {
             self.retain = false;
             return Ok(());
         }
         if self.owner.is_none() {
             let (engine, runtime) = match harness {
+                Harness::Antigravity => {
+                    let acp = antigravity::Acp::open(&req, &ui).await?;
+                    if req.new_session {
+                        native.id = acp.id().to_owned();
+                        self.path = history.worker_path(harness, &native.id);
+                        self.guard = Some(history.lock_turn(&native)?);
+                    }
+                    (Engine::Antigravity(Box::new(acp)), Uuid::new_v4())
+                }
                 Harness::Claude => (
                     Engine::Claude(Box::new(open_claude(&req, &ui).await?)),
                     Uuid::new_v4(),
@@ -600,6 +624,12 @@ impl Claim {
                 config: self.config,
                 uses: 0,
                 process: None,
+                antigravity: (harness == Harness::Antigravity).then(|| {
+                    (
+                        history.antigravity_reader().home().to_owned(),
+                        native.id.clone(),
+                    )
+                }),
             });
         }
         let o = self.owner.as_mut().unwrap();
@@ -630,6 +660,7 @@ impl Claim {
                 }
                 result
             }
+            Engine::Antigravity(c) => c.execute(Some(&req.prompt), &ui, &mut req.commands).await,
             Engine::Codex(c) => {
                 if o.process.is_none() {
                     o.process = c.pid().and_then(|pid| Some((pid, process_start(pid)?)));

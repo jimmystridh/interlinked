@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 [ "$1" = acp ] && [ "$2" = --stdio ]
+printf 'start %s\n' "$$" >> lifecycle
 while IFS= read -r message; do
     printf '%s\n' "$message" >> requests
     id=$(printf '%s\n' "$message" | sed -n 's/.*"id":\([0-9][0-9]*\),.*/\1/p')
@@ -13,6 +14,45 @@ while IFS= read -r message; do
             fi ;;
         *'"method":"session/prompt"'*)
             turn="$id"
+            if [ -f parked-acp ]; then
+                printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+                while [ ! -f wake ]; do sleep 0.02; done
+                echo '{"method":"session/update","params":{"sessionId":"other","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"foreign"}}}}'
+                echo '{"method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"parked review"}}}}'
+                continue
+            fi
+            if [ -f late-acp ]; then
+                echo '{"method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"tool_call","toolCallId":"review","title":"Review","status":"in_progress"}}}'
+                printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+                if [ -f wait-command ]; then
+                    IFS= read -r follow
+                    printf '%s\n' "$follow" >> requests
+                    case "$follow" in
+                        *'"method":"session/cancel"'*) exit 0 ;;
+                        *'"method":"session/prompt"'*) id=$(printf '%s\n' "$follow" | sed -n 's/.*"id":\([0-9][0-9]*\),.*/\1/p') ;;
+                        *) exit 92 ;;
+                    esac
+                    printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+                else
+                    while [ ! -f complete ]; do sleep 0.02; done
+                fi
+                echo '{"method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"late review"}}}}'
+                echo '{"method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"review","status":"completed"}}}'
+                continue
+            fi
+            if [ -f reuse ]; then
+                printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+                continue
+            fi
+            if [ -f live-task ]; then
+                echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"other","update":{"sessionUpdate":"tool_call","toolCallId":"not-ours","status":"in_progress"}}}'
+                echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"tool_call","toolCallId":"build","title":"Test","rawInput":{"command":"cargo test"},"status":"in_progress"}}}'
+                echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"build","content":[{"type":"content","content":{"type":"text","text":"fixture output"}}]}}}'
+                echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"build","status":"completed"}}}'
+            fi
+            if [ -f planning ]; then
+                echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"plan","entries":[{"content":"Inspect","status":"in_progress","priority":"medium"}]}}}'
+            fi
             echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}}}'
             echo '{"jsonrpc":"2.0","id":"permission","method":"session/request_permission","params":{"sessionId":"session-1","toolCall":{"title":"Run tests"},"options":[{"optionId":"allow","kind":"allow_once"}]}}'
             continue ;;

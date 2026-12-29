@@ -19,6 +19,7 @@ use crate::runner::Prompt;
 use crate::shortcuts::Command;
 use crate::state::App;
 use crate::view::{glyphs, harness_mark, labels};
+use crate::workspace::Panel;
 
 fn height(s: &App) -> f32 {
     if s.compact {
@@ -43,7 +44,19 @@ fn project_options(s: &App, query: &str) -> Vec<ProjectOption> {
     let mut counts = std::collections::HashMap::new();
     for entry in s.catalog.entries() {
         let key = entry.key();
-        if s.computers.matches_filter(&key)
+        if matches!(s.panel, Some(Panel::New { .. })) {
+            let path = entry.project_key();
+            let matches = match crate::computers::split(&path) {
+                Some((host, cwd)) => s.computers.new_on.as_deref() == Some(host) && !cwd.is_empty(),
+                None => {
+                    s.computers.new_on.is_none()
+                        && std::path::Path::new(path.as_ref()).is_absolute()
+                }
+            };
+            if matches {
+                *counts.entry(path).or_insert(0usize) += 1;
+            }
+        } else if s.computers.matches_filter(&key)
             && s.row_for(&key) == &key
             && (s.scope == SessionScope::Archive || s.snoozes.visible(&key))
         {
@@ -81,7 +94,7 @@ fn project_options(s: &App, query: &str) -> Vec<ProjectOption> {
             })
         })
         .collect();
-    projects.sort_by_cached_key(|p| (p.rank, !p.pinned, p.name.to_lowercase(), p.path.clone()));
+    projects.sort_by_cached_key(|p| (!p.pinned, p.rank, p.name.to_lowercase(), p.path.clone()));
     projects
 }
 
@@ -92,12 +105,26 @@ pub(crate) fn open_project_menu(s: &mut App, _: &mut Tx) {
     s.project_picker = Some(crate::state::ProjectPicker { edit, selected: 0 });
 }
 
+fn choose_project(s: &mut App, key: Option<String>) {
+    if let Some(Panel::New { path, .. }) = &mut s.panel {
+        let Some(key) = key else { return };
+        let cwd = crate::computers::split(&key).map_or(key.as_str(), |(_, path)| path);
+        *path = rune::TextEdit::new(cwd);
+        path.focused = true;
+        s.project_picker = None;
+        s.folder_changed();
+    } else {
+        s.filter_project(key);
+    }
+}
+
 pub fn projects(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
     use rune::{Key, KeyEvent};
     use rune_kit::{Dialog, TextInput};
     let Some(p) = &s.project_picker else { return };
     let options = project_options(s, &p.edit.text);
-    let all = p.edit.text.trim().is_empty();
+    let picking_folder = matches!(s.panel, Some(Panel::New { .. }));
+    let all = !picking_folder && p.edit.text.trim().is_empty();
     let count = options.len() + usize::from(all);
     let selected = p.selected.min(count.saturating_sub(1));
     let input = TextInput::new(&p.edit)
@@ -132,7 +159,7 @@ pub fn projects(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                 .into_iter()
                 .nth(selected - usize::from(all))
             {
-                s.filter_project(Some(item.path));
+                choose_project(s, Some(item.path));
             }
         })
         .build(k)
@@ -178,7 +205,12 @@ pub fn projects(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         .enumerate()
     {
         let key = option.as_ref().map(|o| o.path.clone());
-        let current = key == s.project_filter;
+        let current = match &s.panel {
+            Some(Panel::New { path, .. }) => key.as_deref().is_some_and(|k| {
+                crate::computers::split(k).map_or(k, |(_, cwd)| cwd) == path.text.trim()
+            }),
+            _ => key == s.project_filter,
+        };
         let name = option.as_ref().map_or("All projects", |o| o.name.as_str());
         let mut item = row()
             .w_full()
@@ -203,7 +235,7 @@ pub fn projects(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
             .role("button")
             .key(format!("choose-project/{i}"))
             .label(name.to_owned())
-            .on_press(move |s: &mut App| s.filter_project(key.clone()))
+            .on_press(move |s: &mut App| choose_project(s, key.clone()))
             .child(
                 icon(
                     if current {
@@ -245,40 +277,8 @@ pub fn projects(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
             );
         }
         item = item.child(choose);
-        if let Some(o) = option {
-            let label = if o.pinned {
-                "Unpin project"
-            } else {
-                "Pin project"
-            };
-            let pin = IconButton::new(if o.pinned {
-                &glyphs::STAR_FILLED
-            } else {
-                &glyphs::STAR
-            })
-            .variant(IconButtonVariant::GhostMuted)
-            .label(format!("{label} · {}", o.name))
-            .help(label)
-            .on_press(move |s: &mut App, tx: &mut Tx| {
-                if !s.pinned_projects.remove(&o.path) {
-                    s.pinned_projects.insert(o.path.clone());
-                }
-                s.save_view_settings();
-                if let Some(p) = &mut s.project_picker {
-                    let query = p.edit.text.clone();
-                    if let Some(index) = project_options(s, &query)
-                        .iter()
-                        .position(|row| row.path == o.path)
-                    {
-                        let index = index + usize::from(query.trim().is_empty());
-                        s.project_picker.as_mut().unwrap().selected = index;
-                        tx.scroll_into_view(format!("project-choice/{index}"));
-                    }
-                }
-            })
-            .build(k)
-            .key(format!("pin-project/{i}"));
-            item = item.child(pin);
+        if let Some(o) = option.filter(|o| o.path != "unknown") {
+            item = item.child(project_favorite(s, k, &o.path).key(format!("pin-project/{i}")));
         }
         list = list.child(item);
     }
@@ -301,7 +301,54 @@ pub fn projects(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
-fn project_bar(project: &str, items: &[SidebarItem], k: &Kit) -> El {
+fn project_favorite(s: &App, k: &Kit, project: &str) -> El {
+    let path = project.to_owned();
+    let favorite = s.pinned_projects.contains(project);
+    let label = if favorite {
+        "Remove project from favorites"
+    } else {
+        "Add project to favorites"
+    };
+    let color = if favorite {
+        k.c.warning.icon
+    } else {
+        k.c.icon_faint
+    };
+    IconButton::from_el_with(move |_| {
+        icon(
+            if favorite {
+                &glyphs::STAR_FILLED
+            } else {
+                &glyphs::STAR
+            },
+            15.,
+        )
+        .color(color)
+    })
+    .variant(IconButtonVariant::GhostMuted)
+    .label(format!("{label} · {}", project_title(project)))
+    .help(label)
+    .on_press(move |s: &mut App, tx: &mut Tx| {
+        if !s.pinned_projects.remove(&path) {
+            s.pinned_projects.insert(path.clone());
+        }
+        s.save_view_settings();
+        let Some(p) = &s.project_picker else { return };
+        let query = &p.edit.text;
+        let has_all = !matches!(s.panel, Some(Panel::New { .. })) && query.trim().is_empty();
+        if let Some(index) = project_options(s, query)
+            .iter()
+            .position(|row| row.path == path)
+        {
+            let index = index + usize::from(has_all);
+            s.project_picker.as_mut().unwrap().selected = index;
+            tx.scroll_into_view(format!("project-choice/{index}"));
+        }
+    })
+    .build(k)
+}
+
+fn project_bar(s: &App, project: &str, items: &[SidebarItem], k: &Kit) -> El {
     let mut title = project_title(project);
     if matches!(items.first(), Some(SidebarItem::Session(_))) {
         title.push_str(&format!(" · {}", items.len()));
@@ -334,6 +381,10 @@ fn project_bar(project: &str, items: &[SidebarItem], k: &Kit) -> El {
                         .truncate(),
                 )
                 .child(icon(&icons::CHEVRON_DOWN, 12.).color(k.c.icon_faint)),
+        )
+        .children(
+            (project != "unknown")
+                .then(|| project_favorite(s, k, project).key("favorite-active-project")),
         )
         .child(
             IconButton::new(&icons::CLOSE_SMALL)
@@ -584,7 +635,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         )
         .header(controls);
     if let Some(project) = s.project_filter.as_deref() {
-        sidebar = sidebar.header(project_bar(project, items, k));
+        sidebar = sidebar.header(project_bar(s, project, items, k));
     }
     if let Some(order) = order {
         sidebar = sidebar.header(order);
@@ -698,10 +749,27 @@ pub fn view(s: &App, k: &'static Kit) -> El {
     }
     if archive {
         sidebar = sidebar.header(
-            text("Archived sessions")
-                .font(k.ty.small_medium)
-                .color(k.c.text_faint)
-                .pt(4.0)
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(
+                    text("Archived sessions")
+                        .font(k.ty.small_medium)
+                        .color(k.c.text_faint),
+                )
+                .child(super::panels::action(
+                    k,
+                    if s.scratch.only {
+                        "Show all"
+                    } else {
+                        "Scratch"
+                    },
+                    |s| {
+                        s.scratch.only = !s.scratch.only;
+                        s.rebuild_items();
+                    },
+                ))
                 .key("archive-title"),
         );
     }
@@ -938,7 +1006,8 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
                     .unwrap_or_else(|| entry.source_label().to_string()),
                 SidebarMode::ByDate => entry.project.name(),
             };
-            let project = (s.mode == SidebarMode::ByDate).then(|| entry.project.name());
+            let project = (s.mode == SidebarMode::ByDate && s.scratch_session(key).is_none())
+                .then(|| entry.project.name());
             let subtitle = if let Some(input) = &input {
                 project_first(project, &input.label)
             } else if let Some(ms) = s
@@ -958,6 +1027,11 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
             };
             let select_key = key.clone();
             let menu_key = key.clone();
+            let subtitle = if s.scratch_session(key).is_some() {
+                format!("◌ Scratch · {subtitle}")
+            } else {
+                subtitle
+            };
             let mut row = SidebarRow::new(entry.title.clone())
                 .height(height(s))
                 .avatar(harness_mark(s.pairs.active(key), 16.0, k))
@@ -1450,6 +1524,7 @@ mod tests {
             &key,
             42,
             Prompt::Question {
+                multi: false,
                 id: "mode".into(),
                 options: vec![],
                 secret: false,
@@ -1487,6 +1562,207 @@ mod tests {
         assert!(rt.state.running(&key));
         assert!(rt.find("needs-input").is_none());
         assert!(rt.find("next-input").is_none());
+    }
+
+    #[test]
+    fn live_work_inspects_sends_and_stops_without_disturbing_parent_input() {
+        use crate::runner::{AgentActivity, AgentMessage, AgentStop, BackgroundAgent, TurnCommand};
+        let (mut rt, key, mut approval) = waiting_session();
+        let (tx, mut controls) = tokio::sync::mpsc::unbounded_channel();
+        let token = uuid::Uuid::new_v4();
+        let stop = uuid::Uuid::new_v4();
+        let child = format!("subagent/{}/{}/child", key.row_key(), key.harness.badge());
+        let task = format!("task/{}/{}/build", key.row_key(), key.harness.badge());
+        rt.update(|s, _| {
+            let c = s.composers.get_mut(&key).unwrap();
+            c.turn_commands = Some(tx);
+            c.agents = Some(AgentActivity {
+                waiting: true,
+                running: vec![
+                    BackgroundAgent {
+                        id: "child".into(),
+                        description: "Review".into(),
+                        stop: Some(AgentStop::Ready(uuid::Uuid::new_v4())),
+                        message: Some(AgentMessage::Ready(token)),
+                        recent: vec!["test output".into()],
+                        ..Default::default()
+                    },
+                    BackgroundAgent {
+                        id: "build".into(),
+                        description: "Build".into(),
+                        stop: Some(AgentStop::Ready(stop)),
+                        is_task: true,
+                        ..Default::default()
+                    },
+                ],
+            });
+            s.show_live_tasks();
+        });
+        click(&mut rt, &child);
+        assert!(rt.find("live-work-inspector").is_some());
+        click(&mut rt, &format!("agent-message-{token}"));
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text("check tests".into()),
+            mods: Default::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.live.agent_drafts[&token].text, "check tests");
+        click(&mut rt, "agent-send");
+        assert_eq!(
+            controls.try_recv().unwrap(),
+            TurnCommand::MessageAgent(token, "check tests".into())
+        );
+        rt.update(|s, _| s.message_subagent(&key, token));
+        assert!(controls.try_recv().is_err());
+        click(&mut rt, &task);
+        assert!(rt.find("agent-send").is_none());
+        click(&mut rt, &format!("stop-{task}"));
+        assert_eq!(controls.try_recv().unwrap(), TurnCommand::StopAgent(stop));
+        let c = &rt.state.composers[&key];
+        assert_eq!(c.draft.text, "Keep typing");
+        assert!(!c.stopping());
+        assert!(approval.try_recv().is_err());
+        assert!(c.record.queue.is_empty());
+    }
+
+    #[test]
+    fn individual_stop_targets_the_visible_run_without_opening_or_stopping_its_parent() {
+        use crate::runner::{AgentActivity, AgentStop, BackgroundAgent, TurnCommand};
+        let (mut rt, key, mut approval) = waiting_session();
+        let (tx, mut controls) = tokio::sync::mpsc::unbounded_channel();
+        let token = uuid::Uuid::new_v4();
+        let retry = uuid::Uuid::new_v4();
+        let stop = format!(
+            "stop-subagent/{}/{}/child",
+            key.row_key(),
+            key.harness.badge()
+        );
+        rt.update(|s, _| {
+            let c = s.composers.get_mut(&key).unwrap();
+            c.turn_commands = Some(tx);
+            c.agents = Some(AgentActivity {
+                waiting: true,
+                running: vec![BackgroundAgent {
+                    id: "child".into(),
+                    stop: Some(AgentStop::Ready(token)),
+                    ..Default::default()
+                }],
+            });
+            s.live.children.insert(
+                key.clone(),
+                [
+                    ("child".into(), "Review".into()),
+                    ("external".into(), "External".into()),
+                ]
+                .into(),
+            );
+            crate::scenes::open(s, "Retry billing client");
+            s.agent_pane.set_open(true);
+        });
+        let selected = rt.state.selected.clone();
+        click(&mut rt, &stop);
+        assert_eq!(controls.try_recv().unwrap(), TurnCommand::StopAgent(token));
+        assert!(rt.find(&stop).is_none());
+        assert!(rt.find(&stop.replace("child", "external")).is_none());
+        rt.update(|s, _| {
+            s.stop_subagent(&key, token);
+            let c = s.composers.get_mut(&key).unwrap();
+            c.agents.as_mut().unwrap().running[0].stop = Some(AgentStop::Unconfirmed(retry));
+            s.stop_subagent(&key, token);
+        });
+        assert!(controls.try_recv().is_err());
+        click(&mut rt, &stop);
+        assert_eq!(controls.try_recv().unwrap(), TurnCommand::StopAgent(retry));
+        assert_eq!(rt.state.selected, selected);
+        let c = &rt.state.composers[&key];
+        assert!(!c.stopping());
+        assert_eq!(c.draft.text, "Keep typing");
+        assert_eq!(c.approvals.len(), 1);
+        assert!(approval.try_recv().is_err());
+        assert!(c.record.queue.is_empty());
+        assert!(rt.state.agent_pane.is_open());
+    }
+
+    #[test]
+    fn subagent_opens_its_filtered_parent_without_answering_or_sending() {
+        let (mut rt, key, mut response) = waiting_session();
+        let child = format!("subagent/{}/{}/child", key.row_key(), key.harness.badge());
+        rt.update(|s, _| {
+            s.live
+                .children
+                .insert(key.clone(), [("child".into(), "test_runner".into())].into());
+            crate::scenes::open(s, "Retry billing client");
+            s.set_filter(Some(Harness::Claude));
+        });
+        assert!(rt.find("subagents-section").is_none());
+        click(&mut rt, "subagents-toggle");
+        rt.settle_all();
+        let [left, _, width, _] = rt.presented("main-pane").unwrap().0;
+        let [right, _, _, _] = rt.presented("subagents-section").unwrap().0;
+        assert!(right >= left + width - 1.);
+        let [x, y, w, h] = rt.to_window(rt.presented("inspector-grip").unwrap().0);
+        let (x, y) = (x + w / 2., y + h / 2.);
+        rt.pointer_down(x, y);
+        rt.pointer_move(x - 48., y);
+        rt.pointer_up(x - 48., y);
+        rt.frame(1. / 60.);
+        rt.settle_all();
+        assert!(rt.presented("subagents-section").unwrap().0[0] < right - 40.);
+        click(&mut rt, "subagents-close");
+        assert!(!rt.state.agent_pane.is_open());
+        click(&mut rt, "subagents-toggle");
+        click(&mut rt, &child);
+        assert_eq!(rt.state.selected.as_ref(), Some(&key));
+        assert!(rt.state.items().iter().any(|row| row.is_session(&key)));
+        let composer = &rt.state.composers[&key];
+        assert!(composer.show_steps && !composer.folded_approval);
+        assert_eq!(composer.draft.text, "Keep typing");
+        assert!(composer.record.queue.is_empty());
+        assert!(response.try_recv().is_err());
+        rt.update(|s, _| s.live.children.clear());
+        rt.frame(1. / 60.);
+        assert!(rt.find("subagents-toggle").is_none());
+        assert!(rt.find("subagents-section").is_none());
+        assert!(!rt.state.agent_pane.is_open());
+    }
+
+    #[test]
+    fn subagents_float_without_resizing_narrow_or_split_chats() {
+        for (width, split) in [(720., false), (1280., true)] {
+            let mut rt = rune::App::new(crate::spec(|| {
+                let mut s = crate::demo_app(false);
+                crate::scenes::open(&mut s, "Fix flaky webhook");
+                s
+            }))
+            .headless_runtime((width, 620.), rune::Env::new(true, 1.));
+            let key = rt.state.selected.clone().unwrap();
+            let child = format!("subagent/{}/{}/child", key.row_key(), key.harness.badge());
+            rt.update(|s, _| {
+                s.live
+                    .children
+                    .insert(key.clone(), [("child".into(), "test_runner".into())].into());
+                if split {
+                    s.toggle_split(false);
+                }
+            });
+            rt.frame(1. / 60.);
+            rt.settle_all();
+            let before = rt.presented("main-pane").unwrap().0;
+            click(&mut rt, "subagents-toggle");
+            rt.settle_all();
+            assert!(rt.find("subagents-section").is_some());
+            assert!(rt.find("inspector-pane").is_none());
+            assert_eq!(before, rt.presented("main-pane").unwrap().0);
+            if !split {
+                let [branch, _, width, _] = rt.presented("footer-branch").unwrap().0;
+                let [model, _, _, _] = rt.presented("footer-model").unwrap().0;
+                assert!(branch + width <= model);
+            }
+            click(&mut rt, &child);
+            assert_eq!(rt.state.selected.as_ref(), Some(&key));
+            assert!(!rt.state.agent_pane.is_open());
+            assert_eq!(rt.state.split.other.is_some(), split);
+        }
     }
 
     #[test]
@@ -1556,6 +1832,68 @@ mod tests {
         assert!(s.pending_input(&key).is_none());
         s.live.owners.get_mut(&key).unwrap().activity = Activity::Idle;
         assert!(InputNeeded::for_session(&s, &key).is_none());
+    }
+
+    #[test]
+    fn favorite_projects_lead_matching_results_in_both_pickers() {
+        let mut rt = rune::App::new(crate::spec(|| crate::demo_app(false)))
+            .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        let favorite = "/projects/example-tools";
+        rt.update(|s, _| {
+            let template = s.catalog.entries().next().unwrap().clone();
+            for path in ["/projects/example", favorite] {
+                let mut entry = template.clone();
+                entry.meta.id = path.into();
+                entry.meta.path = Some(path.into());
+                entry.project = agent_history_lib::Project::Directory(path.into());
+                s.catalog.insert_local(entry);
+            }
+            s.filter_project(Some(favorite.into()));
+        });
+        click(&mut rt, "favorite-active-project");
+        assert_eq!(project_options(&rt.state, "example")[0].path, favorite);
+        assert!(project_options(&rt.state, "unrelated-query").is_empty());
+        rt.update(|s, _| s.open_new());
+        click(&mut rt, "new-project-picker");
+        assert_eq!(project_options(&rt.state, "")[0].path, favorite);
+        assert_eq!(project_options(&rt.state, "example")[0].path, favorite);
+        click(&mut rt, "pin-project/0");
+        assert_eq!(
+            project_options(&rt.state, "example")[0].path,
+            "/projects/example"
+        );
+        assert!(rt.state.pinned_projects.is_empty());
+    }
+
+    #[test]
+    fn new_session_project_picker_fills_the_path_without_changing_the_sidebar() {
+        let mut rt = rune::App::new(crate::spec(|| crate::demo_app(false)))
+            .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        rt.update(|s, _| {
+            crate::computers::demo(s);
+            s.new_on(Some("dev-linux".into()));
+        });
+        let before = rt.state.selected.clone();
+        let filter = rt.state.project_filter.clone();
+        click(&mut rt, "new-project-picker");
+        assert!(project_options(&rt.state, "windows").is_empty());
+        let options = project_options(&rt.state, "billing");
+        assert_eq!(options.len(), 1);
+        let (_, expected) = crate::computers::split(&options[0].path).unwrap();
+        for key in [rune::Key::Text("billing".into()), rune::Key::Enter] {
+            rt.key(rune::KeyEvent {
+                key,
+                mods: Default::default(),
+            });
+            rt.frame(1. / 60.);
+        }
+        assert!(rt.state.project_picker.is_none());
+        assert!(
+            matches!(&rt.state.panel, Some(Panel::New {path,..}) if path.text == expected && path.focused)
+        );
+        assert_eq!(rt.state.selected, before);
+        assert_eq!(rt.state.project_filter, filter);
+        assert_eq!(rt.state.computers.new_on.as_deref(), Some("dev-linux"));
     }
 
     #[test]

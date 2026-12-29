@@ -131,6 +131,7 @@ mod scenes_match_their_goldens {
     scene!(subagent, "subagent");
     scene!(mcp, "mcp");
     scene!(source_control, "source-control");
+    scene!(code_review, "code-review");
     scene!(terminal, "terminal");
     scene!(split, "split");
     scene!(codex, "codex");
@@ -138,9 +139,11 @@ mod scenes_match_their_goldens {
     scene!(follow_up, "follow-up");
     scene!(suggested_prompt, "suggested-prompt");
     scene!(worker_waiting, "worker-waiting");
+    scene!(running_subagents, "running-subagents");
     scene!(worker_approval, "worker-approval");
     scene!(worker_reconnect, "worker-reconnect");
     scene!(streaming, "streaming");
+    scene!(scratch, "scratch");
     scene!(new_session, "new-session");
     scene!(permissions, "permissions");
     scene!(related, "related");
@@ -148,6 +151,10 @@ mod scenes_match_their_goldens {
     scene!(queue, "queue");
     scene!(accounts, "accounts");
     scene!(context, "context");
+    scene!(plan, "plan");
+    scene!(choices, "choices");
+    scene!(team, "team");
+    scene!(memory, "memory");
     scene!(commands, "commands");
     scene!(models, "models");
     scene!(visual_reply, "visual-reply");

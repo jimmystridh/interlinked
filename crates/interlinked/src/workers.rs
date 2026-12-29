@@ -104,6 +104,8 @@ pub enum Message {
         rows: Vec<crate::compose::Suggestion>,
     },
     StorageError(String),
+    QuickReady(Box<crate::quick::Ready>),
+    Scratch(Box<crate::scratch::Done>),
     ProjectFolder(u64, anyhow::Result<bool>),
     RepathChecked(u64, anyhow::Result<String>),
     OpenVisual(Result<String, String>, bool),

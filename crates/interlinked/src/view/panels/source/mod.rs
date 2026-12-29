@@ -1,4 +1,5 @@
 mod changes;
+mod code_review;
 mod files;
 mod github;
 
@@ -108,6 +109,7 @@ pub fn view(s: &App, w: &Window, k: &'static Kit, layer: &mut Vec<El>) {
         (Tab::History, "History"),
         (Tab::Worktrees, "Worktrees"),
         (Tab::Pulls, "Pull requests"),
+        (Tab::Review, "Review"),
     ] {
         if w.key.is_some() || tab == Tab::Worktrees {
             tabs = tabs.child(nav(k, name, w.tab == tab, move |s| s.source_tab(tab)));
@@ -120,6 +122,7 @@ pub fn view(s: &App, w: &Window, k: &'static Kit, layer: &mut Vec<El>) {
         tabs = tabs.child(action(k, "Refresh", |s| {
             if let Some((repo, d)) = s
                 .source_window()
+                .filter(|w| w.tab == Tab::Pulls)
                 .and_then(|w| Some((&w.repo, w.detail.as_ref()?)))
             {
                 s.source_request(Request::Pulls(
@@ -194,6 +197,7 @@ pub fn view(s: &App, w: &Window, k: &'static Kit, layer: &mut Vec<El>) {
             _ if w.pending.is_some() && !w.saving => {
                 col().h(410.).child(note(k, "Waiting for the checkout…"))
             }
+            None if w.tab == Tab::Review => code_review::view(s, w, k),
             None => note(
                 k,
                 format!("Open a Git checkout to use source control.   {}", w.cwd),
@@ -204,6 +208,7 @@ pub fn view(s: &App, w: &Window, k: &'static Kit, layer: &mut Vec<El>) {
                 Tab::History => files::history(w, k),
                 Tab::Worktrees => worktrees(w, k),
                 Tab::Pulls => github::view(s, w, k, st),
+                Tab::Review => code_review::view(s, w, k),
             },
         }
     };

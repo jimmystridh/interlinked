@@ -17,6 +17,7 @@ pub enum Tab {
     History,
     Worktrees,
     Pulls,
+    Review,
 }
 
 #[derive(Clone, Copy)]
@@ -52,10 +53,13 @@ pub struct Window {
     pub message: String,
     pub error: String,
     pub patch: String,
+    pub finding: usize,
+    pub new_review: bool,
     pub source: Option<review::Diff>,
     pub path: Option<String>,
     pub line: Option<(String, String)>,
     pub document: Option<review::Document>,
+    rule: Option<&'static str>,
     pub archive: Option<(String, Vec<String>, Option<String>)>,
     pub conflict: Option<review::Document>,
     pub preview: bool,
@@ -99,10 +103,13 @@ impl Window {
             message: String::new(),
             error: String::new(),
             patch: String::new(),
+            finding: 0,
+            new_review: false,
             source: None,
             path: None,
             line: None,
             document: None,
+            rule: None,
             archive: None,
             conflict: None,
             preview: false,
@@ -169,7 +176,7 @@ impl Window {
                 query: self.value(Field::Query).into(),
                 offset: 0,
             }),
-            Tab::History => Request::Review(review::Request::History),
+            Tab::History | Tab::Review => Request::Review(review::Request::History),
             Tab::Worktrees => Request::Trees(trees::Request::List),
             Tab::Pulls => Request::Pulls(String::new(), pulls::Request::List),
         })
@@ -206,6 +213,11 @@ impl Window {
                     self.message = reply.message;
                 }
                 self.reset_patch();
+                if self.tab == Tab::Files {
+                    if let Some(file) = self.rule.take() {
+                        return Some(Request::Review(review::Request::Read(file.into())));
+                    }
+                }
                 return self.initial();
             }
             Response::Review(r) => match r {
@@ -399,18 +411,30 @@ impl App {
             _ => None,
         }
     }
+    pub fn open_rule(&mut self, file: &'static str) {
+        if self.prepare_source(Tab::Files) {
+            self.source_mut().unwrap().rule = Some(file);
+            self.source_request(Request::Git(git::Request::Status));
+        }
+    }
+
     pub fn show_source(&mut self, tab: Tab) {
+        if self.prepare_source(tab) {
+            self.source_request(Request::Git(git::Request::Status));
+        }
+    }
+    fn prepare_source(&mut self, tab: Tab) -> bool {
         let Some(key) = self.selected.clone() else {
             self.toast("Select a session first", None, true);
-            return;
+            return false;
         };
         let Some(cwd) = self.selected_entry().and_then(|e| e.meta.path.clone()) else {
             self.toast("No session folder", None, true);
-            return;
+            return false;
         };
         if let Err(e) = self.session_route(&key) {
             self.toast("Cannot connect to the checkout", Some(e.to_string()), true);
-            return;
+            return false;
         }
         let choice = self.choice(&key);
         self.panel = Some(Panel::Source(Box::new(Window::new(
@@ -419,11 +443,11 @@ impl App {
             choice,
             tab,
         ))));
-        self.source_request(Request::Git(git::Request::Status));
+        true
     }
 
     pub fn isolate_new(&mut self) {
-        let Some(Panel::New { path, harness }) = &self.panel else {
+        let Some(Panel::New { path, harness, .. }) = &self.panel else {
             return;
         };
         let mut cwd = path.text.trim().to_owned();
@@ -477,6 +501,8 @@ impl App {
             return;
         }
         w.tab = tab;
+        w.rule = None;
+        w.new_review = false;
         w.polling = None;
         w.message.clear();
         w.document = None;
@@ -555,6 +581,13 @@ impl App {
         if poll {
             w.polling = Some(id);
         } else {
+            if w.tab == Tab::Review
+                && matches!(request, Request::Review(review::Request::Diff { .. }))
+            {
+                w.reset_patch();
+                w.detail = None;
+                w.new_review = true;
+            }
             w.mutating = writes
                 || matches!(
                     request,
@@ -717,6 +750,26 @@ mod tests {
     use super::*;
     use crate::{demo_app, scenes, spec};
     use rune::motion_gate::Run;
+
+    #[test]
+    fn project_rules_load_in_the_checkout_editor_after_status() {
+        let mut s = demo();
+        let status = s.source_mut().unwrap().status.take().unwrap();
+        s.open_rule("AGENTS.md");
+        let w = s.source_mut().unwrap();
+        let next = w.accept(
+            Response::Git(git::Response {
+                status,
+                message: String::new(),
+            }),
+            Request::Git(git::Request::Status),
+        );
+        assert!(w.status.is_some());
+        assert!(
+            matches!(next,Some(Request::Review(review::Request::Read(name))) if name=="AGENTS.md")
+        );
+        assert!(w.rule.is_none());
+    }
 
     #[test]
     fn saving_does_not_replace_newer_edits() {

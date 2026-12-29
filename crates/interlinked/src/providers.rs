@@ -146,6 +146,9 @@ impl App {
     }
 
     fn check_profile_switch(&self, id: &str) -> Result<()> {
+        if self.quick.pending {
+            bail!("Wait for Quick prompt to finish preparing the Session.");
+        }
         if self.demo.is_some() {
             bail!("Profiles are offline in the demo.");
         }

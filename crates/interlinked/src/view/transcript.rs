@@ -205,6 +205,7 @@ fn block_row(s: &App, i: usize, k: &'static Kit, second: bool) -> El {
             let message = crate::state::transcript_text(transcript, block);
             let key = open.key.clone();
             let writable = s.composers.contains_key(&key);
+            let anchor = turn.key.clone();
             let rewind = (writable
                 && matches!(block.kind, BlockKind::User)
                 && turn.parts.iter().any(|p| matches!(p, Part::Text { .. }))
@@ -215,15 +216,21 @@ fn block_row(s: &App, i: usize, k: &'static Kit, second: bool) -> El {
                     rune::PopupMenu::new().item(rune::PopupItem::new("copy", "Copy message"));
                 if writable {
                     menu = menu.item(rune::PopupItem::new("quote", "Quote in reply"));
+                    menu = menu.item(rune::PopupItem::new("summary", "Summarize from here…"));
                 }
                 if rewind.is_some() {
                     menu = menu.item(rune::PopupItem::new("rewind", "Edit from here…"));
                 }
                 let rewind = rewind.clone();
+                let anchor = anchor.clone();
                 let message = message.clone();
                 let key = key.clone();
                 tx.popup_menu(menu, press, move |s: &mut App, picked, tx| match picked {
                     Some("copy") => tx.copy(message.clone()),
+                    Some("summary") => {
+                        s.select(key.clone());
+                        s.inspect_context(Some(anchor.clone()), "");
+                    }
                     Some("rewind") => {
                         if let Some(turn) = rewind.as_ref() {
                             s.select(key.clone());
@@ -316,8 +323,31 @@ pub(super) fn user_message(
     id: &str,
     source: String,
     body: El,
-    k: &Kit,
+    k: &'static Kit,
 ) -> El {
+    let body = if let Some(rows) = crate::code_review::prompt_rows(&source) {
+        let session = open.key.clone();
+        let toggle = format!("review-request/{id}");
+        let expanded = open.toggled.contains(&toggle);
+        let label = if expanded {
+            "Hide request"
+        } else {
+            "Show request"
+        };
+        col()
+            .gap(4.)
+            .child(super::panels::action(
+                k,
+                format!("Code review · {rows} diff lines · {label}"),
+                move |s| {
+                    s.select(session.clone());
+                    s.toggle_block(&toggle);
+                },
+            ))
+            .children(expanded.then_some(body))
+    } else {
+        body
+    };
     let bubble = row().w_full().justify_end().pt(6.0).child(
         col()
             .max_w(COLUMN_WIDTH * 0.8)

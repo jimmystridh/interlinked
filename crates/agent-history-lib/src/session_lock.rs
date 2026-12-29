@@ -24,6 +24,14 @@ pub struct LiveSession {
     pub id: String,
     pub activity: Activity,
     pub background: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child: Option<LiveChild>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveChild {
+    pub root_id: String,
+    pub name: String,
 }
 
 #[derive(Deserialize)]
@@ -152,6 +160,44 @@ fn codex_activity(path: &Path) -> Option<Activity> {
     None
 }
 
+// Only inspect working threads with a held writer lock. Detached children
+// can outlive a parent's SDK turn, including across nested delegations.
+fn codex_child(db: &rusqlite::Connection, id: &str) -> Option<LiveChild> {
+    let root_id = db
+        .query_row(
+            "WITH RECURSIVE ancestors(id) AS (
+            SELECT parent_thread_id FROM thread_spawn_edges WHERE child_thread_id = ?1
+            UNION
+            SELECT e.parent_thread_id FROM thread_spawn_edges e
+            JOIN ancestors a ON e.child_thread_id = a.id
+        )
+        SELECT id FROM ancestors a WHERE NOT EXISTS (
+            SELECT 1 FROM thread_spawn_edges WHERE child_thread_id = a.id
+        )",
+            [id],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()?;
+    let source = db
+        .query_row("SELECT source FROM threads WHERE id = ?1", [id], |row| {
+            row.get::<_, String>(0)
+        })
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .unwrap_or_default();
+    let spawn = &source["subagent"]["thread_spawn"];
+    let name = spawn["agent_path"]
+        .as_str()
+        .and_then(|p| p.strip_prefix("/root/"))
+        .filter(|s| !s.is_empty())
+        .or_else(|| spawn["agent_nickname"].as_str())
+        .unwrap_or_default()
+        .chars()
+        .take(180)
+        .collect();
+    Some(LiveChild { root_id, name })
+}
+
 impl AgentHistory {
     /// Sample ownership in one pass without opening every historical transcript.
     /// This is for display. Mutations still check the full Session family.
@@ -169,6 +215,7 @@ impl AgentHistory {
                     _ => Activity::Open,
                 },
                 background: record.kind.as_deref() == Some("background"),
+                child: None,
             });
         }
         let home = self.codex_reader().home();
@@ -188,6 +235,10 @@ impl AgentHistory {
                 .unwrap_or(Activity::Open);
             live.push(LiveSession {
                 harness: Harness::Codex,
+                child: db
+                    .as_ref()
+                    .filter(|_| activity == Activity::Working)
+                    .and_then(|db| codex_child(db, &id)),
                 id,
                 activity,
                 background: false,
@@ -196,6 +247,7 @@ impl AgentHistory {
         for id in self.antigravity_reader().running_ids() {
             live.push(LiveSession {
                 harness: Harness::Antigravity,
+                child: None,
                 id,
                 activity: Activity::Working,
                 background: false,
@@ -220,6 +272,7 @@ impl AgentHistory {
                     harness,
                     id,
                     activity: Activity::Interlinked,
+                    child: None,
                     background: false,
                 });
             }
@@ -351,6 +404,56 @@ mod tests {
         assert!(!claude_open(&projects, "abc"));
         fs::write(&path, "{").unwrap();
         assert!(!claude_open(&projects, "abc"));
+    }
+
+    #[test]
+    fn a_working_codex_child_reports_its_name_and_root_only_while_live() {
+        use crate::codex_store::test_support::{create_state_db, insert_thread};
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = crate::HistoryRoots::under_home(tmp.path());
+        let home = crate::codex_store::CodexHome::at(roots.codex_home.clone());
+        let db = create_state_db(&home);
+        let path = tmp.path().join("child.jsonl");
+        insert_thread(&db, "leaf", &path, "/repo", "Private prompt");
+        db.execute_batch(
+            r#"INSERT INTO thread_spawn_edges VALUES ('root','middle','open'),('middle','leaf','open');
+               UPDATE threads SET source='{"subagent":{"thread_spawn":{"agent_path":"/root/review/tests","agent_nickname":"Ada"}}}';"#,
+        ).unwrap();
+        let lock = home.writer_lock("leaf");
+        fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        let guard = File::create(lock).unwrap();
+        guard.lock().unwrap();
+        let history = AgentHistory::with_roots(roots);
+        fs::write(
+            &path,
+            r#"{"type":"event_msg","payload":{"type":"task_started"}}"#,
+        )
+        .unwrap();
+        let live = || history.visible_workers().remove(0).child;
+        let child = live().unwrap();
+        assert_eq!(
+            (child.root_id.as_str(), child.name.as_str()),
+            ("root", "review/tests")
+        );
+        db.execute(
+            "UPDATE threads SET source=?1",
+            [r#"{"subagent":{"thread_spawn":{"agent_nickname":"Ada"}}}"#],
+        )
+        .unwrap();
+        assert_eq!(live().unwrap().name, "Ada");
+        fs::write(
+            &path,
+            r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#,
+        )
+        .unwrap();
+        assert!(live().is_none());
+        fs::write(
+            &path,
+            r#"{"type":"event_msg","payload":{"type":"task_started"}}"#,
+        )
+        .unwrap();
+        drop(guard);
+        assert!(history.visible_workers().is_empty());
     }
 
     #[test]

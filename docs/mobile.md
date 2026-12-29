@@ -33,6 +33,7 @@ Interlinked runs Tailscale Serve only while it needs it, and stops it on exit. K
 
 - **Sessions** lists everything by date or Project, with those that need you on top. Filter by status or search. Swipe right to star a Session and left to mark it unread. Tablets show the list beside the conversation.
 - **A Session** shows live replies, grouped steps with their output and diffs, and approvals and questions above the message box. Answer secret questions on the Mac. While a turn runs you can queue a follow-up, steer or stop. Pick the model and reasoning effort below the message, attach files, or dictate where the browser supports it.
+- **Plan** makes the next messages plan first without changing files. The plan, its checklist and running agents show above the message box.
 - **The Session menu** has files, Git, terminal, permissions, related Sessions, fork, snooze, archive, rewind, and sending with a fresh context.
 - **Terminal** is a full terminal that fits the screen. The key bar has Esc, Tab, Ctrl, arrows and other keys that phone keyboards lack. Hold an arrow to repeat it. The menu has text size, select and copy, restart and end. A shell keeps running when you leave, and you return to it with its recent output.
 - **Drafts** stay on the phone until you send them. A draft on the computer shows above the message box. **Move draft to the computer** goes the other way.

@@ -37,6 +37,10 @@ while IFS= read -r line; do
         echo '{"method":"turn/started","params":{"threadId":"session-1","turn":{"id":"compact-1","status":"inProgress","items":[]}}}'
         echo '{"method":"turn/completed","params":{"threadId":"session-1","turn":{"id":"compact-1","status":"completed","items":[]}}}' ;;
       *'"method":"turn/steer"'*)
+        if [ -f direct-message ] || [ "$thread" = early ]; then
+            printf '{"id":"%s","result":{"turnId":"e"}}\n' "$id"
+            continue
+        fi
         if [ -f stall-steer ]; then : > steering; continue; fi
         printf '{"id":"%s","result":{"turnId":"turn-1"}}\n' "$id"
         echo '{"method":"turn/completed","params":{"threadId":"session-1","turn":{"id":"turn-1","status":"completed","items":[]}}}' ;;
@@ -53,6 +57,15 @@ while IFS= read -r line; do
         printf '{"method":"thread/closed","params":{"threadId":"%s"}}\n' "$thread" ;;
       *'"method":"turn/start"'*)
         turns=$((turns+1))
+        if [ -f planning ]; then
+            printf '{"id":"%s","result":{"turn":{"id":"root-%s","status":"inProgress","items":[]}}}\n' "$id" "$turns"
+            if [ "$turns" = 1 ]; then
+                echo '{"method":"turn/plan/updated","params":{"threadId":"session-1","turnId":"root-1","plan":[{"step":"Inspect","status":"inProgress"}]}}'
+                echo '{"method":"item/completed","params":{"threadId":"session-1","turnId":"root-1","completedAtMs":1,"item":{"id":"proposal","type":"plan","text":"1. Verify"}}}'
+            fi
+            printf '{"method":"turn/completed","params":{"threadId":"session-1","turn":{"id":"root-%s","status":"completed","items":[]}}}\n' "$turns"
+            continue
+        fi
         if [ -f concurrent-child ] && [ "$thread" = session-1 ]; then
             printf '{"id":"%s","result":{"turn":{"id":"root-%s","status":"inProgress","items":[]}}}\n' "$id" "$turns"
             if [ "$turns" = 1 ]; then
@@ -60,7 +73,14 @@ while IFS= read -r line; do
                 echo '{"method":"item/completed","params":{"threadId":"early","turnId":"e","completedAtMs":1,"item":{"id":"r","type":"agentMessage","text":"First result"}}}'
                 echo '{"method":"item/completed","params":{"threadId":"session-1","turnId":"root-1","completedAtMs":1,"item":{"id":"spawn","type":"collabAgentToolCall","tool":"spawnAgent","receiverThreadIds":["early","later"],"status":"completed"}}}'
                 echo '{"method":"turn/started","params":{"threadId":"later","turn":{"id":"s","status":"inProgress","items":[]}}}'
+                if [ -f direct-message ]; then
+                    echo '{"method":"item/started","params":{"threadId":"early","turnId":"e","startedAtMs":1,"item":{"id":"call","type":"commandExecution","processId":"17","command":"cargo test"}}}'
+                    echo '{"method":"item/commandExecution/outputDelta","params":{"threadId":"early","turnId":"e","itemId":"call","delta":"fixture output"}}'
+                fi
                 echo '{"method":"turn/completed","params":{"threadId":"session-1","turn":{"id":"root-1","status":"completed","items":[]}}}'
+            elif [ -f individual-stop ]; then
+                echo '{"method":"item/started","params":{"threadId":"early","turnId":"e","startedAtMs":1,"item":{"id":"call","type":"mcpToolCall","server":"fixture","tool":"test"}}}'
+                echo '{"id":"sibling","method":"item/commandExecution/requestApproval","params":{"threadId":"later","turnId":"s","itemId":"command","command":"sibling check"}}'
             elif [ ! -f stop-follow-up ]; then
                 echo '{"method":"turn/completed","params":{"threadId":"early","turn":{"id":"e","status":"completed","items":[]}}}'
                 echo '{"method":"turn/completed","params":{"threadId":"early","turn":{"id":"e","status":"completed","items":[]}}}'
@@ -71,6 +91,11 @@ while IFS= read -r line; do
             continue
         fi
         if [ -f multiplex ]; then
+            if [ -f early-routing ]; then
+                printf '{"method":"item/completed","params":{"threadId":"%s","turnId":"previous","completedAtMs":1,"item":{"id":"old","type":"agentMessage","text":"old reply"}}}\n' "$thread"
+                printf '{"id":"stale-%s","method":"item/commandExecution/requestApproval","params":{"threadId":"%s","turnId":"previous","itemId":"old","command":"stale"}}\n' "$thread" "$thread"
+                printf '{"method":"item/agentMessage/delta","params":{"threadId":"%s","turnId":"t-%s","itemId":"hello","delta":"early output"}}\n' "$thread" "$thread"
+            fi
             printf '{"id":"review-%s","method":"item/commandExecution/requestApproval","params":{"threadId":"%s","turnId":"t-%s","itemId":"command","command":"run %s"}}\n' "$thread" "$thread" "$thread" "$thread"
             printf '{"id":"%s","result":{"turn":{"id":"t-%s","status":"inProgress","items":[]}}}\n' "$id" "$thread"
             continue
@@ -129,7 +154,15 @@ while IFS= read -r line; do
         fi ;;
       *'"id":"edit"'*)
         echo '{"method":"turn/completed","params":{"threadId":"session-1","turn":{"id":"turn-1","status":"completed","items":[]}}}' ;;
+      *'"id":"sibling"'*)
+        echo '{"method":"item/completed","params":{"threadId":"later","turnId":"s","completedAtMs":2,"item":{"id":"b","type":"agentMessage","text":"Second result"}}}'
+        echo '{"method":"turn/completed","params":{"threadId":"later","turn":{"id":"s","status":"completed","items":[]}}}'
+        echo '{"method":"turn/completed","params":{"threadId":"session-1","turn":{"id":"root-2","status":"completed","items":[]}}}' ;;
       *'"method":"turn/interrupt"'*)
+        if [ -f individual-stop ] && [ "$thread" = early ]; then
+            echo '{"method":"turn/completed","params":{"threadId":"early","turn":{"id":"e","status":"interrupted","items":[]}}}'
+            continue
+        fi
         if [ -f silence-interrupts ]; then continue; fi
         printf '{"id":"%s","result":{}}\n' "$id" ;;
     esac

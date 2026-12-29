@@ -81,6 +81,17 @@ fn literal_paths_index_changes_and_atomic_edits_are_checked() {
     };
     assert!(text.contains("+second"));
     fs::write(&p, "third\n").unwrap();
+    let review::Response::Patch { text, .. } = review::execute(
+        &r,
+        review::Request::Diff {
+            source: Diff::Uncommitted,
+            path: None,
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert!(text.contains("-first") && text.contains("+third") && !text.contains("second"));
     apply(&r, Action::Stage(Some(name.into())));
     assert!(git::execute(
         &r,

@@ -13,6 +13,7 @@ type Scene = (&'static str, fn(&mut App));
 pub const SCENES: &[Scene] = &[
     ("projects", |_| {}),
     ("source-control", source_control),
+    ("code-review", crate::code_review::demo),
     ("command-palette", |s| {
         open(s, "Retry billing client");
         s.show_commands();
@@ -318,6 +319,11 @@ pub const SCENES: &[Scene] = &[
         s.models.picker.as_mut().unwrap().effort = Some("high".into());
         s.choose_model(false);
     }),
+    ("scratch", |s| {
+        open(s, "Fix flaky webhook");
+        s.mark_scratch("/Users/demo/code/api".into(), None);
+        s.manage_scratch();
+    }),
     ("new-session", |s| {
         open(s, "Fix flaky webhook");
         s.open_new();
@@ -349,7 +355,42 @@ pub const SCENES: &[Scene] = &[
                 limit: Some(128_000),
             },
         );
-        s.panel = Some(crate::workspace::Panel::Context);
+        s.inspect_context(None, "");
+    }),
+    ("plan", |s| {
+        open(s, "Fix flaky webhook");
+        let key = s.selected.as_ref().unwrap();
+        s.composers.get_mut(key).unwrap().record.plan.update(crate::runner::PlanUpdate::Proposal(
+            "Make webhook retries deterministic\n\n1. Reproduce the intermittent failure.\n2. Replace the wall clock in the test.\n3. Run the webhook suite twice.".into()));
+        s.open_plan();
+    }),
+    ("choices", |s| {
+        open(s, "Fix flaky webhook");
+        let key = s.selected.as_ref().unwrap();
+        s.composers.get_mut(key).unwrap().record.question = Some(crate::questions::Question {
+            question: "Which cases should the retry tests cover?".into(),
+            multiple: true,
+            options: vec![
+                "Connection timeouts".into(),
+                "Rate limits".into(),
+                "Invalid signatures".into(),
+            ],
+            selected: vec![0, 1],
+        });
+        s.panel = Some(crate::workspace::Panel::Question);
+    }),
+    ("team", |s| {
+        open(s, "Fix flaky webhook");
+        s.show_team("Check retry behavior when a webhook times out");
+        if let Some(b) = s.team_mut() {
+            b.name = rune::TextEdit::new("Reviewer");
+            b.instructions =
+                rune::TextEdit::new("Check edge cases and report gaps in test coverage.");
+        }
+    }),
+    ("memory", |s| {
+        open(s, "Fix flaky webhook");
+        s.show_memory("Run the webhook tests after changing retry behavior.");
     }),
     ("accounts", |s| {
         if s.demo.is_none() {
@@ -420,6 +461,36 @@ pub const SCENES: &[Scene] = &[
         s.panel = Some(crate::workspace::Panel::Queue);
     }),
     ("worker-waiting", |s| worker(s, false, false)),
+    ("running-subagents", |s| {
+        s.agent_pane.set_open(true);
+        worker(s, false, false);
+        let key = s.selected.clone().unwrap();
+        let c = s.composers.get_mut(&key).unwrap();
+        let generation = c.generation;
+        let token = uuid::Uuid::new_v4();
+        c.agents.as_mut().unwrap().running[0].stop = Some(crate::runner::AgentStop::Ready(token));
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        c.turn_commands = Some(sender);
+        let outbox = s.workers.outbox();
+        std::thread::spawn(move || {
+            if receiver.blocking_recv() == Some(crate::runner::TurnCommand::StopAgent(token)) {
+                outbox.send(crate::workers::Message::Turn {
+                    key,
+                    generation,
+                    update: crate::runner::Update::Finished(Ok(())),
+                });
+            }
+        });
+        open(s, "Fix flaky webhook");
+        s.live.children.insert(
+            s.selected.clone().unwrap(),
+            [
+                ("checks".into(), "test_runner".into()),
+                ("retries".into(), "webhook_review".into()),
+            ]
+            .into(),
+        );
+    }),
     ("worker-approval", |s| worker(s, true, false)),
     ("worker-reconnect", |s| worker(s, false, true)),
     ("streaming", |s| {
@@ -467,6 +538,7 @@ pub const SCENES: &[Scene] = &[
                 title: "Test coverage".into(),
                 detail: "Which tests should I run before submitting the fix?".into(),
                 prompt: crate::runner::Prompt::Question {
+                    multi: false,
                     secret: false,
                     id: "tests".into(),
                     options: vec![
@@ -492,6 +564,7 @@ pub const SCENES: &[Scene] = &[
                 2,
                 "Retry billing client",
                 crate::runner::Prompt::Question {
+                    multi: false,
                     secret: false,
                     id: "retry".into(),
                     options: vec![],
@@ -649,6 +722,7 @@ fn worker(s: &mut App, approval: bool, disconnected: bool) {
                 id: "child".into(),
                 description: "Retry logic".into(),
                 detail: "Checking backoff limits".into(),
+                ..Default::default()
             }],
         });
     }

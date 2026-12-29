@@ -496,7 +496,7 @@ impl App {
             return false;
         };
         if self.scope != SessionScope::Live
-            || self.running(&key)
+            || (self.running(&key) && !matches!(self.panel, Some(crate::workspace::Panel::Team(_))))
             || self.snoozes.until(&key).is_some()
             || !self.supports(&key, SessionOperation::Continue)
             || self.palette.is_some()
@@ -508,7 +508,10 @@ impl App {
         if let Some(c) = self.composers.get_mut(&key) {
             c.draft.focused = false;
         }
-        let choice = self.choice(&key);
+        let choice = match &self.panel {
+            Some(crate::workspace::Panel::Team(board)) => board.choice.clone(),
+            _ => self.choice(&key),
+        };
         let mut edit = TextEdit::default();
         edit.focused = true;
         let host = self
@@ -590,6 +593,7 @@ impl App {
             }
         }
         self.models.ensure_selection();
+        self.refresh_quick_options();
     }
 
     fn save_models(&mut self) {
@@ -727,11 +731,17 @@ impl App {
         };
         let key = p.key.clone();
         self.models.picker = None;
-        if self.selected.as_ref() != Some(&key) || self.running(&key) {
+        if self.selected.as_ref() != Some(&key)
+            || (self.running(&key) && !matches!(self.panel, Some(crate::workspace::Panel::Team(_))))
+        {
             return;
         }
         if !self.can_link(&key, choice.id.harness) {
             self.toast("Harness unavailable on this computer", None, true);
+            return;
+        }
+        if let Some(board) = self.team_mut() {
+            board.choice = choice;
             return;
         }
         if let Some(c) = self.composers.get_mut(&key) {

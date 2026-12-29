@@ -403,6 +403,10 @@ pub enum Target {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Job {
+    #[serde(default)]
+    pub guidance: crate::workspace::Guidance,
+    #[serde(default)]
+    pub plan: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<crate::browser::Access>,
     pub target: Target,
@@ -422,6 +426,7 @@ pub struct Attachment {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
+    Scratch(uuid::Uuid, crate::scratch::Operation),
     Visualization {
         cwd: String,
         key: SessionKey,
@@ -565,6 +570,7 @@ impl Busy {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Event {
+    Scratch(crate::scratch::Report),
     Visualization(String),
     ProjectFolder(bool),
     Source(Box<crate::source::Response>),
@@ -595,6 +601,8 @@ pub enum Event {
         #[serde(default)]
         jobs: bool,
         #[serde(default)]
+        team_turns: bool,
+        #[serde(default)]
         lifecycle: bool,
         #[serde(default)]
         archived: Vec<Session>,
@@ -622,6 +630,7 @@ pub enum Event {
     Agents(crate::runner::AgentActivity),
     Settled,
     Review(crate::runner::Review),
+    Plan(crate::runner::PlanUpdate),
     Activity(crate::runner::Activity),
     Compacted,
     Bound(String),

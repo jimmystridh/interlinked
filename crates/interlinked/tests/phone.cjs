@@ -60,6 +60,15 @@ async function run() {
     await page.click("#join button");
     await session.click();
     await page.waitForSelector("#feed article");
+    await page.locator("#work > summary").click();
+    await page
+      .locator("#work")
+      .getByText("Run the tests ten times")
+      .last()
+      .waitFor();
+    if (process.env.SCREENSHOTS)
+      await page.screenshot({ path: process.env.SCREENSHOTS + "/plan.png" });
+    await page.locator("#work > summary").click();
     await page.locator("details.steps > summary").first().click();
     await page.locator("details.step > summary").first().click();
     await page.locator(".step-body pre").first().waitFor();
@@ -85,7 +94,13 @@ async function run() {
     await page.click("#more");
     await page.getByText("Snooze", { exact: true }).waitFor();
     for (const forbidden of ["Terminal", "Files", "Rewind files"])
-      assert.equal(await page.locator("dialog").getByText(forbidden, { exact: true }).count(), 0);
+      assert.equal(
+        await page
+          .locator("dialog")
+          .getByText(forbidden, { exact: true })
+          .count(),
+        0,
+      );
     await page.locator("dialog [aria-label=Close]").click();
     assert.equal(
       await page.evaluate(() => document.documentElement.scrollWidth),

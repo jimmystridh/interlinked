@@ -1,5 +1,11 @@
 # Pair a phone directly with Windows or Linux
 
+Use matching builds of the app, direct service and SSH helper for Plan mode,
+team instructions and focused compaction. A Mac checks the helper's advertised
+capabilities before forwarding those turns. The phone shows a shared
+Session's plan and active work above the message box. See [live controls](agent-controls.md)
+and [team tasks](teams-and-context.md) for differences between hosts.
+
 A direct host runs under your own account. Your phone talks to the computer over Tailscale, including while your Mac sleeps. Each machine serves its own web app and has its own paired phones. The existing SSH helper is still used for sessions you open on the Mac.
 
 ## Session workers
@@ -17,6 +23,11 @@ protocol. The host's private worker mailbox needs no listening port.
 The direct service and SSH helper have separate executable identities and
 share native writer guards. A different executable asks an idle owner to
 release before resuming the same ID.
+
+For individual subagent stops in the Mac panel, update the helper before
+starting the job. A reconnected Mac can follow the same job and use its
+live controls. An already running older worker stays read-only for this
+action. The phone's **Stop** button still targets the whole turn.
 
 ## Install on each computer
 

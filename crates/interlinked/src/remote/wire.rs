@@ -31,7 +31,7 @@ fn host_label() -> String {
 }
 
 pub fn config(providers: [Value; crate::models::PROVIDERS.len()]) -> Value {
-    json!({"host":host_label(),"version":env!("CARGO_PKG_VERSION"),"providers":providers})
+    json!({"host":host_label(),"version":env!("CARGO_PKG_VERSION"),"plan":true,"providers":providers})
 }
 
 pub fn instance(h: Harness) -> &'static str {
@@ -107,7 +107,7 @@ impl Pending {
             return json!({"type":"user_input_request","requestId":self.id,"questions":[{"id":self.prompt.question_id(),
                 "header":if self.title.trim().is_empty() {"Question"} else {self.title.trim()},
                 "question":if self.detail.trim().is_empty() {"Enter an answer"} else {self.detail.trim()},
-                "options":options,"allowCustomAnswer":!self.id.starts_with("rewind-"),"required":true}]});
+                "multiSelect":self.prompt.multi(),"options":options,"allowCustomAnswer":!self.id.starts_with("rewind-"),"required":true}]});
         }
         let accept = if self.prompt == Prompt::McpConfirmation {
             "Confirm"
@@ -157,7 +157,7 @@ impl Row {
         let title = self.entry.title.trim();
         json!({"id":self.id,"projectId":project_id(path),"group":self.group,"pinnedAt":self.pinned.then_some(&created),
             "title":if title.is_empty() {"Session"} else {title},"providerInstanceId":instance(self.choice.id.harness),
-            "modelSelection":selection(&self.choice),"runtimeMode":mode(self.mode),"interactionMode":"default",
+            "modelSelection":selection(&self.choice),"runtimeMode":mode(self.mode),"interactionMode":if self.planning {"plan"} else {"default"},
             "parentThreadId":self.parent,"createdAt":created,"updatedAt":updated,"archivedAt":self.entry.meta.archived.then_some(&updated),
             "snoozedUntil":self.snooze.map(date),"lastVisitedAt":self.visited.map(date)})
     }
@@ -516,6 +516,26 @@ fn isolated(rows: &[HistoryRow<'_>], i: usize) -> bool {
         )
 }
 
+/// The plan and running work shown above the message box.
+fn work(info: &Row) -> Value {
+    use crate::runner::StepStatus;
+    let plan = &info.plan;
+    let steps = plan.steps.iter().map(|step| {
+        let status = match step.status {
+            StepStatus::Pending => "pending",
+            StepStatus::Working => "running",
+            StepStatus::Done => "completed",
+        };
+        json!({"text":step.label,"status":status})
+    });
+    let tasks = info
+        .work
+        .iter()
+        .map(|work| json!({"title":work.title,"detail":work.detail}));
+    json!({"title":(!plan.empty()).then(|| plan.progress()),"summary":(!plan.empty()).then(|| plan.summary()),
+        "proposal":plan.proposal,"steps":steps.collect::<Vec<_>>(),"tasks":tasks.collect::<Vec<_>>()})
+}
+
 fn item(info: &Row, id: &str, ordinal: usize, at: &str, status: &str, mut fields: Value) -> Value {
     let mut base = json!({"id":id,"threadId":info.id,"ordinal":ordinal,"status":status,"title":null,"startedAt":at,"completedAt":matches!(status,"completed" | "failed").then_some(at),"updatedAt":at});
     base.as_object_mut()
@@ -618,6 +638,8 @@ pub fn thread(
         }
         items.push(request);
     }
-    Ok(json!({"historyCursor":next,"draft":info.draft,
-        "projection":{"thread":info.base(),"runs":runs,"turnItems":items}}))
+    Ok(
+        json!({"historyCursor":next,"draft":info.draft,"work":work(&info),
+        "projection":{"thread":info.base(),"runs":runs,"turnItems":items}}),
+    )
 }
