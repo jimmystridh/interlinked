@@ -21,7 +21,7 @@ Restoring the group first recovers a missing managed checkout.
 
 ## Packaging
 
-- Crate `crates/interlinked`, binary `interlinked`, macOS bundle `Interlinked.app` (ad-hoc signed; no notarisation in v1).
+- Crate `crates/interlinked`, binary `interlinked`, macOS bundle `Interlinked.app` ([local signing](local-signing.md), no notarisation in v1).
 - Rune is pinned to one `dev` rev; its `[patch.crates-io]` block lives in the root `Cargo.toml`. The virtual workspace defaults to the native app. The terminal UI lives in crates/agent-history-tui.
 - CI builds the GUI and checks goldens on macOS only.
 

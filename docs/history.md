@@ -95,7 +95,7 @@ Things offered or noticed but not done, roughly by value:
 - **CLI gaps**: `ah show --follow` (live view), listing or entering Child Sessions from `ah show`, and settings and index commands.
 - **TUI**: no label filter (the app and CLI have one).
 - **Old Codex copies**: the 3 made before the event-record fix keep the old format. Re-copying fixes them; in-place repair was offered.
-- **Packaging**: the macOS CI job has never run on GitHub; goldens may differ on its runners. The app is ad-hoc signed, not notarised.
+- **Packaging**: the macOS CI job has never run on GitHub; goldens may differ on its runners. The app originally used ad-hoc signing. [Local signing](local-signing.md) now keeps the release identity stable across rebuilds.
 - **Antigravity**: model names are internal codes (no model in the footer); 17 old encrypted IDE conversations are skipped.
 - **Performance**: a cold listing of a large history takes 3–9 s, mostly in the Droid reader.
 - **The comparison** with the other implementation hasn't happened yet, and no PR is open for this branch.

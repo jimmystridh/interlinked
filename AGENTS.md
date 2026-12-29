@@ -121,12 +121,13 @@ target/debug/interlinked --snap /tmp/x.png --scene settings --settle \
 ### Building and installing the apps
 
 ```bash
-crates/interlinked/bundle.sh             # → target/release/bundle/Interlinked.app (ad-hoc signed)
+crates/interlinked/local-signing.sh --setup  # once per Mac, see docs/local-signing.md
+crates/interlinked/bundle.sh                 # signed release
 ditto "target/release/bundle/Interlinked.app" "/Applications/Interlinked.app"
 install -m 755 target/release/ah target/release/agent-history ~/.local/bin/
 ```
 
-Quit the running app first (`pkill -f "Interlinked.app/Contents/MacOS"`). The bundled binary won't match `target/release/interlinked` byte for byte, because signing changes it. That's expected.
+Finish active turns and quit the app before replacing it. Use `bundle.sh --preview` for a separate Mobile Preview identity. Never install an ad-hoc build over the signed release. The bundled binary won't match `target/release/interlinked` byte for byte, because signing changes it. That's expected.
 
 ## Rules that matter here
 

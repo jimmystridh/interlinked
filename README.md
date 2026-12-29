@@ -27,9 +27,10 @@ cargo run -- --demo     # Temporary sessions and an offline example reply
 cargo run               # Your local sessions
 ```
 
-To build an ad-hoc signed app you can open from Finder, run
+For a Finder app, [set up local signing](docs/local-signing.md) once per Mac, then build it.
 
 ```sh
+crates/interlinked/local-signing.sh --setup
 crates/interlinked/bundle.sh
 open "target/release/bundle/Interlinked.app"
 ```

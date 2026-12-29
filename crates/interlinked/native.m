@@ -9,7 +9,9 @@
 typedef void (*InterlinkedEvent)(uint64_t, const char *, const char *);
 static InterlinkedEvent deliver;
 static BOOL bundled(void) {
-    return [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"dev.interlinked.desktop"];
+    NSString *identifier = NSBundle.mainBundle.bundleIdentifier;
+    return [identifier isEqualToString:@"dev.interlinked.desktop"] ||
+           [identifier hasPrefix:@"dev.interlinked.desktop."];
 }
 static void emit(uint64_t id, const char *event, NSString *message) {
     deliver(id, event, message.UTF8String ?: "");

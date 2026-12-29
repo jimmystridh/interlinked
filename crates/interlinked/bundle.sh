@@ -1,32 +1,56 @@
 #!/usr/bin/env bash
-# Builds "Interlinked.app" (ad-hoc signed) into target/release/bundle.
-# Usage: crates/interlinked/bundle.sh [--debug] [--target <triple>]
+# Usage: crates/interlinked/bundle.sh [--debug | --preview] [--target <triple>] [--ad-hoc]
 set -euo pipefail
 
 crate_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 workspace_dir="$(cd "$crate_dir/../.." && pwd)"
 profile=release
 arch="$(uname -m)"
-if [[ "${1:-}" == "--debug" ]]; then
-  profile=debug
+name=Interlinked
+identifier=dev.interlinked.desktop
+target=
+adhoc=false
+while (( $# )); do
+  case "$1" in
+    --debug|--preview)
+      [[ $name == Interlinked ]] || { echo "Choose one bundle variant" >&2; exit 1; }
+      if [[ $1 == --debug ]]; then
+        profile=debug
+        name="Interlinked Debug"
+        identifier+=.debug
+      else
+        name="Interlinked Mobile Preview"
+        identifier+=.preview
+      fi ;;
+    --target) target=${2:?Missing target triple}; shift ;;
+    --ad-hoc) adhoc=true ;;
+    *) echo "Unknown option: $1" >&2; exit 1 ;;
+  esac
   shift
+done
+if $adhoc; then
+  identity=-
+  identifier+=.adhoc
+  name+=" Ad Hoc"
+else
+  identity=$("$crate_dir/local-signing.sh")
 fi
 build_args=(--locked -p interlinked --manifest-path "$workspace_dir/Cargo.toml")
 if [[ "$profile" == release ]]; then
   build_args+=(--release)
 fi
 target_dir="${CARGO_TARGET_DIR:-$workspace_dir/target}"
-if [[ "${1:-}" == "--target" ]]; then
-  arch="${2%%-*}"
+if [[ -n $target ]]; then
+  arch="${target%%-*}"
   if [[ "$arch" == aarch64 ]]; then arch=arm64; fi
-  build_args+=(--target "$2")
-  target_dir="$target_dir/$2"
+  build_args+=(--target "$target")
+  target_dir="$target_dir/$target"
 fi
 
 cargo build "${build_args[@]}"
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$crate_dir/Cargo.toml" | head -1)"
-app="$target_dir/$profile/bundle/Interlinked.app"
+app="$target_dir/$profile/bundle/$name.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$target_dir/$profile/interlinked" "$app/Contents/MacOS/"
@@ -38,9 +62,9 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Interlinked</string>
-  <key>CFBundleDisplayName</key><string>Interlinked</string>
-  <key>CFBundleIdentifier</key><string>dev.interlinked.desktop</string>
+  <key>CFBundleName</key><string>$name</string>
+  <key>CFBundleDisplayName</key><string>$name</string>
+  <key>CFBundleIdentifier</key><string>$identifier</string>
   <key>CFBundleExecutable</key><string>interlinked</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -57,5 +81,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force --deep --sign - "$app"
+codesign --force --sign "$identity" --identifier "$identifier.suggest" "$app/Contents/MacOS/interlinked-suggest"
+codesign --force --sign "$identity" "$app"
+codesign --verify --deep --strict "$app"
 echo "$app"
