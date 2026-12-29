@@ -51,6 +51,7 @@ mod shortcuts;
 mod snooze;
 mod source;
 mod state;
+mod status_menu;
 #[cfg(target_os = "macos")]
 mod terminal;
 mod view;
@@ -116,6 +117,7 @@ fn setup(s: &mut App, waker: rune::Waker) {
 
 fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let changed = s.drain();
+    status_menu::poll(s, tx);
     s.poll_system_links(tx);
     if let Some(row) = s.reveal_row.take() {
         tx.scroll_into_view(row);

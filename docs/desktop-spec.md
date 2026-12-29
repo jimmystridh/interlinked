@@ -545,6 +545,17 @@ Archive clears the snooze and retains the existing Restore and Undo actions.
 
 ## Activity
 
+The macOS menu bar shows the Interlinked mark while the desktop or background
+service owns the profile. Its menu counts running Sessions, pending approvals
+and connected phones. Open Interlinked brings back the main window. The desktop
+menu controls the same login setting as Activity → Background service.
+
+When the desktop has quit, Pause Background Service disconnects phones and
+suspends processing until Resume Background Service or the next desktop launch.
+Quit Completely asks for confirmation, turns off the login service and exits.
+Pause and Quit Completely are unavailable during active turns or approvals.
+Demo mode and individual Session workers have no menu bar item.
+
 The Activity sidebar entry lists turns, queued work, approvals and goals. A
 profile can opt into a per-user launch agent for the background service.
 The desktop and service use exclusive locks to hand the active profile and

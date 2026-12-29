@@ -8,6 +8,7 @@ const SECTION: &str = "service";
 
 #[derive(Default)]
 pub struct Service {
+    pub menu: crate::status_menu::Menu,
     pub background: bool,
     pub configuring: bool,
     pub alerts: bool,
@@ -20,6 +21,7 @@ impl Service {
         let values = settings.section(SECTION);
         Self {
             profile: crate::native::id(),
+            menu: Default::default(),
             requesting: false,
             configuring: false,
             alerts: values

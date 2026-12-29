@@ -480,6 +480,14 @@ impl App {
     }
 
     pub fn native_event(&mut self, Event { kind, value, token }: Event) {
+        if kind == "menu" {
+            if token == 1 {
+                mac::show();
+            } else {
+                crate::status_menu::action(self, token);
+            }
+            return;
+        }
         #[cfg(target_os = "macos")]
         if kind == "project-chosen" {
             if let Some(Panel::ProjectAccess { folder, id, .. }) = &self.panel {

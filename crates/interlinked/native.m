@@ -17,6 +17,8 @@ static void emit(uint64_t id, const char *event, NSString *message) {
     deliver(id, event, message.UTF8String ?: "");
 }
 
+void interlinked_menu_event(uint64_t tag) { if (deliver) emit(tag, "menu", nil); }
+
 void interlinked_browser_event(uint64_t id, const char *event, NSString *message) { if (deliver) emit(id,event,message); }
 
 @interface InterlinkedNotifications : NSObject <UNUserNotificationCenterDelegate>

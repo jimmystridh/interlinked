@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use agent_history_lib::{AgentHistory, ConversationMeta, HistoryRoots, Settings};
 use anyhow::{bail, ensure, Context, Result};
@@ -177,16 +177,15 @@ fn serve() -> Result<()> {
     let mut app = App::new(roots, None, None, true);
     app.restore_computers();
     app.start_remote();
-    let start = Instant::now();
-    while !active(&ui)? {
-        let clock = start.elapsed().as_secs_f64();
-        app.drain();
-        app.tick(clock);
-        app.poll_blocker(clock);
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    let quit = crate::status_menu::agent(&mut app, || active(&ui))?;
     app.remote = Default::default();
     app.work.flush()?;
+    if quit {
+        settings.update_section("service", |v| {
+            v.insert("background".into(), false.into());
+        })?;
+        configure(false)?;
+    }
     Ok(())
 }
 
@@ -254,14 +253,15 @@ pub fn configure(enabled: bool) -> Result<()> {
     let launch = || Command::new("/bin/launchctl");
     let loaded = launch().args(["print", &target]).output()?.status.success();
     if !enabled {
+        // Booting out our own LaunchAgent can terminate this process immediately.
+        if path.exists() {
+            fs::remove_file(path)?;
+        }
         if loaded {
             ensure!(
                 launch().args(["bootout", &target]).status()?.success(),
                 "Could not stop background service"
             );
-        }
-        if path.exists() {
-            fs::remove_file(path)?;
         }
         return Ok(());
     }
