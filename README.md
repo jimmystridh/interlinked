@@ -7,7 +7,7 @@
 Start a Codex, Claude Code or Antigravity session on your Mac or pick an existing one
 and send the next message in its recorded working directory. You can switch projects while it works, see tool calls,
 review requests and stop a turn. Change models or hand the conversation to
-another agent without leaving the session. You can also [work on Windows and Linux computers](#work-on-windows-and-linux-computers) from your Mac and T3 Code on iPhone.
+another agent without leaving the session. You can also [work on Windows and Linux computers](#work-on-windows-and-linux-computers) from your Mac or [phone](#use-interlinked-on-your-phone).
 
 <p align="center">
   <picture>
@@ -43,7 +43,7 @@ symbols and incremental artifacts to keep Rune builds smaller.
 
 Open **Interlinked.app** after quitting the previous version. Interlinked
 reuses existing `meta-harness` settings and data directories in place, including
-profiles, drafts, saved computers and T3 pairings. New installs use
+profiles, drafts, saved computers and paired phones. New installs use
 `~/.config/interlinked` and `~/.local/share/interlinked`. If both names exist
 under the same XDG root, the `interlinked` directory takes precedence.
 macOS may ask for permissions again under the new bundle identifier.
@@ -82,8 +82,7 @@ to pin a project. Interlinked remembers the computer, project and pins.
 Use **Session group → New group…** on a session to name a group. Drag a row
 by its grip to change its position or move it into a group. Click a group
 heading to collapse it. Its **•••** menu can star, unstar, snooze, wake or
-ungroup its sessions. T3 shares names, order and stars with the paired Mac.
-A star appears as a pin in T3.
+ungroup its sessions. Paired phones share your stars.
 
 1. Select a row or use **⌘K** to find a session by title, project, message,
    ID, remote operating system or SSH destination.
@@ -97,7 +96,7 @@ Codex can also ask questions or request permissions for the turn or session.
 File approvals include the proposed diff when Codex supplies one.
 Session grants last at most as long as the current Codex runtime. MCP requests
 with no fields, such as a Computer Use permission request, show **Confirm** and
-**Decline** on the Mac and paired phone. Confirming sends an empty object to
+**Decline** on the Mac and paired phones. Confirming sends an empty object to
 the requesting server. Forms with fields still take a JSON object matching the
 displayed schema. For a URL request, review and visit the address yourself
 before confirming. Withdrawn requests disappear automatically.
@@ -175,8 +174,8 @@ the tunnel closes when the computer disconnects or one hour after the last
 - On an HTTPS site, **Import cookies…** accepts a Netscape cookies.txt
   export up to 2 MiB. It imports cookies matching the current host. Protect
   the export like a password and remove it when finished.
-- With **Allow phone terminal** enabled, choose **Share to phone…** on the
-  Mac. In the paired Mac environment in T3, open the session's browser to
+- For a phone with **Terminal** turned on, choose **Share to phone…** on the
+  Mac. On the phone, open **Shared browser tabs** in the session menu to
   watch the tab. Signed-in content is visible. This view is read-only.
   Choose **Stop sharing** to end it. Leaving the site or closing the tab
   ends it too.
@@ -238,7 +237,7 @@ entry with the same name overrides an all-folders entry, even when disabled.
 
 This list belongs to the active Interlinked profile. It supplements the
 configuration that each CLI loads on its own. Manage those entries in
-their original CLI. These settings apply to Mac sessions started from T3 Remote.
+their original CLI. These settings apply to Mac sessions started from a phone.
 
 Choose **From CLIs** to see servers configured by the session’s host,
 or **Project skills** to hide or enable skills for that folder. For
@@ -248,7 +247,7 @@ computer that owns the session.
 ## Work on Windows and Linux computers
 
 Interlinked on your Mac can start and resume sessions on another computer
-over SSH. Your paired T3 Code app can reach them through the Mac. You can
+over SSH. Your paired phones can reach them through the Mac. You can
 also [pair your phone directly with each computer](docs/direct-hosts.md)
 to work while the Mac sleeps.
 The host runs the agent in its own project folder with its own CLI login and
@@ -306,8 +305,8 @@ connections in this profile and reconnects at launch.
   **New session** or press **⌘N**, select the computer, and enter an existing
   absolute folder such as `C:\Users\Sam\code\billing` or `/home/sam/code/billing`.
   Sending the first message creates the native session.
-- To allow the paired phone to read and run sessions on that computer,
-  including responding to approvals, select **Share with T3**. Sharing is
+- To allow paired phones to read and run sessions on that computer,
+  including responding to approvals, select **Share with phones**. Sharing is
   off by default. Tap the checked option to revoke it. **Disconnect** also
   stops automatic reconnection. **Forget** removes the saved destination.
 - Click the monitor icon beside **Search sessions** to see connection status
@@ -323,7 +322,7 @@ connections in this profile and reconnects at launch.
   a private turn folder on the host and removed on completion. Use skills
   installed on the host. The model picker shows the host's available agents.
   Switching harnesses keeps all linked native sessions together on that computer.
-- Paired phones use the existing Interlinked environment. The Mac must be
+- Phones reach shared computers through the Mac, so it must be
   awake, signed in and connected to Tailscale. Turn on **Activity → Background
   service** for access after quitting Interlinked. If the desktop is open,
   keep its live session list selected.
@@ -363,7 +362,7 @@ both session lists before retrying.
 ### Reconnecting
 
 When a computer becomes unreachable, Interlinked hides its sessions on
-the Mac and in T3 Mobile. The monitor menu still shows the computer’s
+the Mac and on phones. The monitor menu still shows the computer’s
 status. Interlinked retries automatically and restores the session list
 and saved drafts when the computer reconnects.
 
@@ -374,7 +373,7 @@ after the first reply. The progress row shows outstanding work and gives
 requests priority. With an empty queue, compatible settings and no pending
 request, Return sends a plain-text follow-up to the live Session. Claude
 delivers its own reply. Codex child results appear as **Background review**
-on the Mac and paired phone. Interlinked never sends review text as a prompt.
+on the Mac and paired phones. Interlinked never sends review text as a prompt.
 
 Enable **Background service** before starting work to keep local jobs alive
 across a Mac app restart. Without it, local workers live in the app. SSH jobs
@@ -392,7 +391,7 @@ the helper uses the local Windows process provider through PowerShell so
 the worker can outlive an OpenSSH connection.
 
 Update `interlinked-host` on each computer to see grouped commands, reads and
-searches on the Mac and in T3 Code. Expand a group to see the individual
+searches on the Mac and phones. Expand a group to see the individual
 steps. Open a command to read its input, output, exit code and duration
 when recorded by the agent. The Mac fetches remote output and large patches
 when you expand them. Open a file change to see its diff and line counts,
@@ -405,137 +404,35 @@ be truncated. Drafts and queues are stored in the Mac profile. The mobile
 model list combines providers from the Mac and shared computers. Choose
 the provider default if a model is unavailable on a host.
 
-## Install Interlinked on a phone or tablet
+## Use Interlinked on your phone
 
-[Set up the Interlinked web app](docs/mobile.md) over private Tailscale HTTPS.
-It shares the host’s existing phone grant, so choose one client per Profile.
+Interlinked serves a web app for phones and tablets over your private
+Tailscale network. There is nothing to install from an app store.
 
-## Connect the T3 Code iPhone app over Tailscale
+1. Connect the Mac and phone to the same tailnet. Keep the Mac awake and
+   Interlinked running.
+2. Open **Settings → Phones → Pair a phone** and scan the QR code with the
+   phone's camera. The code works once, for ten minutes.
+3. On an iPhone, add the page to your Home Screen from Safari's Share menu,
+   then open it from there and tap **Pair**. The Home Screen app and Safari
+   are paired separately.
 
-For a standalone Windows or Linux host, install the [direct host service](docs/direct-hosts.md).
-Then open **Settings → Computers → Pair phone directly…** and choose the
-access to grant. Scan each host's code in T3 Code. Each computer has its
-own drafts, queues, session links and approvals.
+Pair as many phones and tablets as you like. Each one appears under
+**Settings → Phones** with its own switches for **Terminal**, **Files and Git**
+and **Change permissions**, all off at first. **Forget** ends its access
+immediately. A phone that isn't used for 30 days has to be paired again.
 
-To use the Mac as your environment, follow these steps.
+**Only pair a phone you trust.** It can read the active profile's live and
+archived sessions, including command output and file changes, send prompts and
+approve actions. A prompt can change files or run commands. **Terminal** gives
+it a full shell as your user, on the Mac and on computers shared through it.
 
-1. Connect the Mac and iPhone to the same tailnet. Keep the Mac awake
-   and Interlinked running.
-2. Open **Settings → T3 Remote → Pair phone**. If macOS asks, allow incoming
-   connections for **Interlinked**.
-3. In [T3 Code from the App Store](https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824),
-   tap **Connect locally instead** on the welcome screen or **Add environment**
-   if already connected. Tap **Scan QR code**, scan the code on the Mac and
-   tap the checkmark. The code works once and expires in five minutes.
-4. Select **Interlinked** and open a session. The agent runs on the computer
-   named in the project, or on the Mac for local projects. You can also start
-   a supervised session in an existing project.
+If the page times out on the phone but loads on the Mac, your Tailscale access
+rules must let the phone reach TCP 3774 on the Mac.
 
-In **Threads**, tap **Windows** or **Linux** to collapse or expand that
-computer's sessions. Search for `linux` or `windows` to find projects by
-computer, even when the group is collapsed. To narrow the list to a folder,
-use **Filter → Project** and choose a project such as **Linux · billing**.
-When several shared computers run the same OS, their labels include the SSH
-destination. All shared computers use the existing Interlinked pairing.
-
-**Only pair a trusted phone.** It can read the active profile's live and
-archived Codex, Claude Code and Antigravity sessions, including command
-output and file changes. It can send prompts and attachments, manage the
-queue, archive or restore sessions, switch models and providers, stop a
-turn, snooze or wake a session and respond to approvals and questions. A prompt
-can change files or run commands. Keep the QR private. To revoke access, use
-**Settings → T3 Remote → Disconnect and forget phone**. One phone can pair per
-profile for 30 days. Reopening the profile reconnects it while Tailscale is up.
-
-Pairing starts a direct listener on the Mac's Tailscale IPv4 address, TCP
-port 3774. Your tailnet must allow the phone to reach that port. The QR uses
-HTTP over Tailscale. No public URL, separate T3 server or T3 Connect account
-is required. **Settings → T3 Remote** shows whether T3 is connected and when
-it last disconnected. Paired profiles retry when Tailscale returns or the
-address changes. The demo has no listener.
-
-Attach up to 16 files totaling 32 MiB per message. Uploads stay in the Mac
-profile and are copied to the selected computer when the turn starts. While
-the agent works, queue a follow-up and edit, reorder or cancel it before it
-runs. Finish the turn and clear the queue before archiving. Open Archived
-in T3 Code to restore a session. Browsing Archived on the Mac leaves the
-phone's live sessions available.
-
-Review shows recorded edits in order. Counts reflect the individual edits,
-including repeated changes to a file. Answer secret questions on the Mac.
-**Settings → T3 Remote → Allow phone agent settings** is off by default.
-Enabling it lets the paired phone change permissions, including full
-access, on idle sessions with empty queues. It also lets the phone
-configure global MCP commands on the Mac. Those commands can run as your
-Mac user. Keep credentials and project-specific settings on the host.
-Reconnect T3 after changing access. Available model controls include
-reasoning effort and service tier when supported by the provider. Background push and T3 Connect relay features
-are unavailable over this local connection.
-
-### Continue on another device
-
-In an existing T3 conversation, send `!help` for the full command guide
-or `!help fork` for a single command. The guide shows which permissions
-are enabled on this connection. Use `!actions` for a quick menu. Choose
-a reading position, view a draft, preview a server by port or review a
-rewind. Only a separate confirmation restores files.
-You can also send the commands below. They stay out of the agent’s history.
-
-| Message | What happens |
-| --- | --- |
-| `!help` | List all commands with examples. Use `!help draft` to look up one command. |
-| `!actions` | Show available actions and shortcuts. Choose **Command help** to open the guide. |
-| `!draft your text` | Save text without sending it. Use `!draft` to read it or `!draft clear` to remove it. |
-| `!fork` | Create an independent conversation in the same folder with a bounded excerpt of the history. Use `!fork 2` to branch through the reply to the preceding prompt. |
-| `!read` | Open **Continue reading** on the phone to return to the saved message in this conversation. |
-| `!resume` | Open the most recent shared conversation you viewed on the Mac in this environment. |
-| `!preview 3000` | Open the development server on port 3000 on the session computer. Substitute your port. Requires **Phone terminal**. |
-| `!rewind` | Review files that would change if you restored the checkpoint before the last prompt. Use `!rewind 2` for the preceding prompt, up to 20. Requires **Phone files and Git**. |
-
-To start fresh, send `!fresh` followed by your next prompt. Only that prompt
-and its attachments or references go into a new agent session. The previous
-messages remain visible in the conversation. The project files stay in place.
-
-T3 can include selected files, terminal lines, browser elements, review
-comments and other conversations as context. Thread references include up
-to twelve recent messages from each of four live sessions in this environment.
-Attach files to send their contents. A path mention passes the path alone.
-
-For a shared computer, the [direct host](docs/direct-hosts.md) and Mac
-synchronize saved text drafts, pending requests, queues and reading positions
-over SSH. Text you are still typing in the iPhone app stays on the phone.
-
-T3 shares read and unread status. To share the exact message, use the
-reading link and scroll until **Place saved** appears. The native app
-only reports visits. Each link opens once within two minutes and gives
-one hour of access to that conversation. Keep it private. On the Mac,
-click **From phone** in the sidebar with that session in view, or reopen
-the session. Your place follows the message even if the screen size changes.
-
-A localhost link in T3 points to the paired computer. For Windows or Linux
-shared through your Mac, send `!preview` with the port in that computer's
-conversation. The Mac forwards the preview over SSH. The server stays on
-loopback. Ports 64000–64127 are reserved for these previews.
-
-For [rewind](docs/rewind.md), finish the turn and clear the queue in a
-saved, unlinked session in an eligible isolated worktree. Check the file
-list, then choose **Keep current files** or **Restore files** within five
-minutes. Interlinked checks for intervening edits and backs up the files
-on the session computer before restoring them. The conversation stays intact.
-
-**Phone files and Git** is optional. In **Settings → T3 Remote**, choose
-**Allow phone files and Git** and reconnect in T3. The phone can edit
-files, switch branches, create worktrees, commit, push and review GitHub
-pull requests in shared checkouts. This includes publishing comments,
-reviews and merges using the checkout computer’s GitHub login.
-See [mobile source control](docs/source-control.md#t3-mobile).
-
-**Phone terminal** is optional. In **Settings → T3 Remote**, choose **Allow
-phone terminal** and reconnect in T3. It grants the paired phone full
-shell access on the Mac and computers shared through it. Direct hosts
-have a separate **Terminal** pairing switch. Each phone shell
-starts in the selected session's folder and keeps up to 512 KiB of output
-across phone reconnects while the host stays running.
+See [the phone guide](docs/mobile.md) for what you can do there. To keep
+working while the Mac sleeps, [pair the phone with a Windows or Linux
+computer directly](docs/direct-hosts.md).
 
 ## Activity, goals and usage
 
@@ -543,8 +440,8 @@ across phone reconnects while the host stays running.
 messages and goals. Open a session there or stop its turn. Turn on **Background service** to install
 the per-user launch agent `dev.interlinked.background`. Closing the window
 keeps Interlinked running. After **⌘Q**, the service takes over the active
-profile and the phone listener. At login it starts automatically. Opening
-the app returns control to the desktop. The phone may briefly reconnect
+profile and the connection to your phones. At login it starts automatically. Opening
+the app returns control to the desktop. Phones may briefly reconnect
 during handoff. **Turn off** removes the launch agent. For local sessions,
 enable the service before sending a prompt you want to survive quitting.
 
@@ -873,29 +770,17 @@ INTERLINKED_TEST_HOST="$PWD/target/debug/interlinked-host" \
   cargo test --workspace --bin interlinked host_round_trip_with_two_approvals -- --ignored
 ```
 
-The remote interoperability check runs against T3 Code's own Effect RPC
-client and HTTP schemas. With Bun and a T3 Code checkout with its dependencies
-installed, run the following from the Interlinked root.
+The phone app has three browser tests. They need Node, Playwright and Chrome.
+The last one serves a fixture home over Tailscale on port 3791.
 
 ```sh
-PATH="$PWD/crates/interlinked/tests/mobile-bin:$PATH" \
-  T3_CONTRACTS="$HOME/code/3rd/t3code/packages/contracts" \
-  T3_CLIENT_RUNTIME="$HOME/code/3rd/t3code/packages/client-runtime" \
-  cargo test --workspace --bin interlinked t3_client_interop -- --ignored
+node --test crates/interlinked/tests/phone-sync.mjs
+cargo test -p interlinked --bin interlinked browser_pairs_sends -- --ignored
+cargo test -p interlinked --test direct a_host_without_a_window -- --ignored
 ```
 
-The test uses a temporary fixture profile and loopback. The fixture
-`gh` on this command’s path enables GitHub tests without contacting GitHub.
 For the native WebKit test on a logged-in Mac, run
 `cargo test -p interlinked --test browser -- --ignored`.
-
-The optional `T3_CLIENT_RUNTIME` enables checks for collapsing groups and finding
-sessions by operating system in T3's thread list. Set
-`T3_TEST_TAILSCALE=1` to bind the test server to this Mac's Tailscale
-address. The client contracts from iOS 2.6.2 (`695890a4554`) and 2.6.3
-(`3cc1bfe2f72`) cover pairing, visibility, activity, live updates,
-approvals, dispatch, file editing, Git, worktrees and PR review. See [desktop behavior](docs/desktop-spec.md)
-for protocol coverage.
 
 This is a fork of [Agent History](https://github.com/jimmystridh/agent-history)
 at `624da0e`. The native Rune app in `crates/interlinked` is the default

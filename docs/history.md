@@ -19,6 +19,11 @@ work. Drafts and queues survive restarts. Profile selection, account checks,
 project defaults, model management, steering, attachments, skill references,
 permission modes and compaction are available in the Mac app.
 
+Phones first connected through T3 Code. Its protocol limited what
+Interlinked could show and had to be translated both ways, so on
+29 December the user asked to replace it with Interlinked's own [web
+app](mobile.md), with the Mac app's look and several paired phones.
+
 ## Agent History before the fork
 
 Background for anyone picking this up later: what was built, in what order, what the user decided along the way, and what is still open. Formal decisions are in [`adr/`](adr/), behaviour is in [`desktop-spec.md`](desktop-spec.md), and terms are in [`../CONTEXT.md`](../CONTEXT.md). This file is the story that connects them.

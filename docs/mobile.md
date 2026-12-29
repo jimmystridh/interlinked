@@ -1,45 +1,54 @@
 # Interlinked on a phone or tablet
 
-The installable web app runs on the computer that owns your Profile. The Mac can also show Sessions from shared SSH computers. For access while the Mac sleeps, run a [direct host](direct-hosts.md) on each computer and install its own URL. Each origin keeps its credentials and local drafts separate.
+Interlinked serves a web app from the computer that owns your Profile. The Mac also shows Sessions from the SSH computers you share. To keep working while the Mac sleeps, run a [direct host](direct-hosts.md) on the other computer and pair the phone with it too.
 
-## Pair with your Mac
+## Pair a phone
 
-1. Connect the Mac and phone to the same tailnet. Open **Settings → T3 Remote → Pair Interlinked Mobile** in Interlinked. If T3 is already paired, the Mac leaves that connection alone. To switch clients, use **Disconnect and forget phone** first. Each Profile supports a single paired client.
-2. Scan the QR code with the phone camera. To use the browser directly, tap **Pair this device**.
-3. For an installed app, choose **Share → Add to Home Screen** before pairing. Launch Interlinked from the Home Screen, enter the 12-digit code shown on the Mac and tap **Pair this device**. The code works once and expires in five minutes. After five failed attempts, cancel and restart pairing.
+1. Connect the computer and the phone to the same tailnet.
+2. Open **Settings → Phones → Pair a phone** on the Mac and scan the QR code with the phone's camera.
+3. On an iPhone or iPad, choose **Share → Add to Home Screen** in Safari and open Interlinked from there. The Home Screen app has its own storage, so pairing in Safari doesn't carry over. The code should be filled in already. If it isn't, enter the 12 digits shown on the Mac.
+4. Give the phone a name and tap **Pair**.
 
-Interlinked finds the Mac’s Tailscale DNS name and starts a private HTTPS address on port 3774, the same port a T3 pairing uses. Your tailnet access controls must allow the phone to reach TCP 3774 on the Mac. If they don’t, the page times out on the phone but still loads on the Mac itself. Enable HTTPS certificates in your tailnet’s DNS settings if prompted. Existing routes on that port block pairing. Interlinked runs Tailscale Serve while the listener is active and starts it again when the paired Profile reopens. Keep Interlinked running and the Mac awake. The address appears in **T3 Remote**.
+A code works once and expires after ten minutes or five wrong attempts. Repeat for each phone. A pairing renews whenever the phone is used and lapses after 30 days without use.
 
-The grant lasts 30 days. Enable optional Files and Git, Terminal or agent settings only as needed. Terminal grants unrestricted shell access as the host user. Changing a grant can interrupt live shells. To revoke access, choose **Disconnect and forget phone** on the Mac. **Remove local pairing and drafts** clears the phone’s browser data separately.
+Each phone has its own switches under **Settings → Phones**, all off at first:
 
-## Manual HTTPS for standalone hosts
+| Switch | What it allows |
+| --- | --- |
+| **Terminal** | A full shell as your user on the Mac and shared computers, and viewing shared browser tabs |
+| **Files and Git** | Edit project files, commit, push, open pull requests and rewind files |
+| **Change permissions** | Loosen a Session's permission mode, up to full access |
 
-Use a dedicated Tailscale HTTPS origin. Anyone who controls content on the same origin could read the phone credential. Check `tailscale serve status` first. Leave any existing site or Funnel configuration alone and use a separate host if necessary. Only allow trusted devices to reach the service. Never expose it with Funnel.
+**Forget** ends a phone's access at once. **Unpair this phone** in the web app clears the phone's own copy.
 
-1. Find the computer's full DNS name in Tailscale. For example, use `desk.example.ts.net` without a scheme, port or trailing dot. Enable HTTPS for the tailnet if needed.
-2. Set `INTERLINKED_MOBILE_DOMAIN=desk.example.ts.net` in the environment of the direct host service running `interlinked --serve`. Restart the service.
-3. On the host, run [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) with `tailscale serve 3775`. Keep it running while using the app. It forwards to `127.0.0.1:3775` and must preserve the Host header.
-4. Run `interlinked --pair` in another shell. Open the HTTPS address from Serve, install the app and paste the printed pairing link into it. Only the code is sent to the HTTPS origin. The listener runs during pairing and while the grant is valid.
+### If the page doesn't load
 
-To revoke access, run `interlinked --forget-phone`, stop Serve and remove the environment variable.
+- **It times out on the phone but opens on the Mac.** Your Tailscale access rules must let the phone reach TCP 3774 on the Mac.
+- **Interlinked asks for HTTPS certificates or MagicDNS.** Turn them on in your tailnet's DNS settings.
+- **The port is already in use.** Interlinked leaves existing Tailscale Serve routes alone. Remove that route, or start Interlinked with `INTERLINKED_PHONE_PORT` set to another port that your rules allow.
 
-## Working from the phone
+Interlinked runs Tailscale Serve only while it needs it, and stops it on exit. Keep Interlinked or its background service running and the computer awake. Never expose the port with Funnel.
 
-- **Inbox** shows waiting and failed Sessions. Swipe right on a Session to toggle its Star or left to mark unread. Tablets show the list beside the conversation.
-- Open a Session to read live replies, expand Tool calls, answer questions, handle approvals, choose a model, attach files, queue a follow-up, steer or stop. Secret questions stay on the Mac. **New** starts in Supervised mode in a shared Project. Dictation appears on browsers that provide speech recognition and requires a separate confirmation.
-- Use the Session menu for related Sessions, forks, shared drafts, reading links, Snooze, Archive and granted host tools. File saves check revisions. Git can show changes, commit selected files and push to an upstream. The terminal is line-oriented. Shared browser previews are read-only.
-- Draft text and the last visible item are local to the grant and Session. Use **Share current draft** to replace the host draft explicitly. Selected files must be reattached after a reload. Use **Reading link** for a reading position shared with the desktop.
-- The app reuses the host's protocol 2 WebSocket and requests fresh snapshots on reconnect and return to the foreground. Tap the connection status to reconnect manually. A disconnected phone leaves the Session worker running. If delivery is uncertain, check history before retrying. Retry reuses the original command ID. The host retains a bounded history of receipts. Avoid retrying old requests after later turns.
-- The service worker caches only the application shell. Live alerts require an active connection and notification permission. A suspended or closed browser cannot receive these alerts. Pairing tokens, draft text and unconfirmed requests persist in browser storage, so use a trusted device.
+## What you can do
+
+- **Sessions** lists everything by date or Project, with those that need you on top. Filter by status or search. Swipe right to star a Session and left to mark it unread. Tablets show the list beside the conversation.
+- **A Session** shows live replies, grouped steps with their output and diffs, and approvals and questions above the message box. Answer secret questions on the Mac. While a turn runs you can queue a follow-up, steer or stop. Pick the model and reasoning effort below the message, attach files, or dictate where the browser supports it.
+- **The Session menu** has files, Git, terminal, permissions, related Sessions, fork, snooze, archive, rewind, and sending with a fresh context.
+- **Terminal** is a full terminal that fits the screen. The key bar has Esc, Tab, Ctrl, arrows and other keys that phone keyboards lack. Hold an arrow to repeat it. The menu has text size, select and copy, restart and end. A shell keeps running when you leave, and you return to it with its recent output.
+- **Drafts** stay on the phone until you send them. A draft on the computer shows above the message box. **Move draft to the computer** goes the other way.
+
+A disconnected phone leaves the work running. When it returns it fetches a fresh snapshot. If a message couldn't be confirmed, the app keeps it and offers **Retry**, which never sends it twice.
+
+Alerts need notification permission and a live connection, so a suspended app can't show them. The pairing, drafts and unconfirmed messages are stored in the browser. Use a phone you trust.
 
 ## Develop and verify
 
-The Rust binary embeds the files in `crates/interlinked/src/remote/mobile/`. No Node build is required. With a trusted checkout, set `INTERLINKED_MOBILE_DEV=1` on a debug build to read those assets on each request. Edit and reload the page without rebuilding Rust. Release builds always use embedded assets.
+The files are in `crates/interlinked/src/remote/mobile/`, without a build step. Debug builds read them from the checkout on each request, so edit and reload. Release builds embed them. Colours, shadows, fonts and icons come from `rune-theme-opencode` through `remote/assets.rs`. `vendor/` holds xterm.js, its fit addon and marked, with their licences.
 
-Run the following checks from the repository root. The optional browser test needs Playwright and Chrome. Set `PLAYWRIGHT_MODULE` to an installed Playwright module path if it isn't on the Node search path. The browser test uses a loopback demo fixture, temporary browser profile and fake Session. It does not configure Tailscale or contact a real agent.
+The browser tests need Node, Playwright and Chrome. Set `PLAYWRIGHT_MODULE` if Playwright isn't on Node's search path. The second test uses a loopback demo host. The third serves a fixture home over Tailscale on port 3791 and drives real shells, files and Git there. Set `SCREENSHOTS` to a folder to keep its screenshots. No test contacts a real agent.
 
 ```sh
-node --test crates/interlinked/tests/mobile-sync.mjs
-cargo test -p interlinked remote::mobile
-cargo test -p interlinked browser_pairs_sends_and_recovers -- --ignored
+node --test crates/interlinked/tests/phone-sync.mjs
+cargo test -p interlinked --bin interlinked browser_pairs_sends -- --ignored
+cargo test -p interlinked --test direct a_host_without_a_window -- --ignored
 ```

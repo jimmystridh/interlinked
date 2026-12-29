@@ -40,8 +40,7 @@ Restoring the group first recovers a missing managed checkout.
 ## Settings and data
 
 For each XDG root, Interlinked uses the existing `meta-harness` directory
-when the new directory is absent. Profiles retain their T3 environment IDs
-and grants. The Jira Keychain service identifier stays unchanged.
+when the new directory is absent. Profiles retain their paired phones. The Jira Keychain service identifier stays unchanged.
 
 - Settings: `~/.config/interlinked/config.json`. Shared keys (Harness commands, preferred terminal) are read by every frontend; TUI view state keeps its existing top-level keys; GUI view state lives under `"desktop": { … }`. Writes re-read, merge only changed keys, and replace the file atomically (temp file + rename).
 - Claude desktop app (read-only): Cowork sessions are listed from the app's `local-agent-mode-sessions` records and the transcripts its VM kept, with the app's title, archive state and the user-picked folder as Working directory; they show "Cowork" instead of the Harness name and offer no Resume, rename, archive, duplicate or move. Code-tab sessions are ordinary Claude Code transcripts that the app also lists; they show "Claude desktop" instead of the Harness name and take the app's title unless renamed. Copying to "Claude Code (desktop app)" writes the Claude Code transcript and opens `claude://resume?session=<id>`, the app's own link for taking a terminal session into its Code tab: the app, launched if needed, writes its record under the account it is signed in to and opens the copy, with no restart (it reads its session list only at start). It needs the Session's folder to exist. Demo mode never opens the link; if opening fails, the copy stays in Claude Code's history and the app lists it after a restart. The app's session folders are watched.
@@ -56,7 +55,7 @@ and grants. The Jira Keychain service identifier stays unchanged.
 
 - **Sidebar**: search field (⌘K), Harness filter (All · Claude · Codex · Droid · OpenCode · Antigravity), mode toggle:
   - *By Project*: collapsible Projects ordered by most recent Session, Top-level Sessions beneath.
-  - **Filter by project** opens from the folder beside search. Pick one Project, or click the Project name above an open Session to show just that Project. The filter applies to both sidebar modes and ⌘K search, alongside the computer, Harness and Label filters. Choose **All projects** or click × beside the selected Project to clear it. Search by name or path, then use the star to pin a Project above the other results. Computer and Project selections and pins persist across launches. The phone has its own **All projects** picker.
+  - **Filter by project** opens from the folder beside search. Pick one Project, or click the Project name above an open Session to show just that Project. The filter applies to both sidebar modes and ⌘K search, alongside the computer, Harness and Label filters. Choose **All projects** or click × beside the selected Project to clear it. Search by name or path, then use the star to pin a Project above the other results. Computer and Project selections and pins persist across launches. The phone groups its own list by Project.
   - *By Date* ("Recent"): flat list with Today / Yesterday / This week / Earlier headers, Project name as a muted second line. While a Session is active or needs input, its state follows the Project name, as in "acme-api · Running command". A "Sort by" picker switches between last activity (Updated) and start time (Created); the choice applies to ordering, date headers and row times, and is remembered.
   - Row: name, Harness glyph, relative time and writer status. Compact rows show activity in place of time. Settings controls row density and visibility of the Labels section. Rows show a filled star before the time on Starred rows. An **Archived** entry at the bottom switches to the archive scope.
   - On hover (the selected row too), a star toggle and an archive box take the time's place without reflowing the row. Harnesses without archiving show only the star; a Session open in Codex shows the box dimmed with "Open in Codex: close it there to archive", and a running Antigravity conversation with "Still running in Antigravity: wait until it is idle to archive". In the archive scope the box is a restore button.
@@ -169,9 +168,9 @@ The terminal keeps its own input stream. Attach never submits a draft.
 
 The SSH helper includes ownership in the first Transcript page. New helpers
 advertise presence in the catalog and answer one batch request per connected
-computer every ten seconds. Older helpers use Refresh. T3 sees external
+computer every ten seconds. Older helpers use Refresh. Phones see external
 activity without a local run ID or control over the other window. Local and SSH workers check again on every resume,
-including requests from T3 Code, and hold an OS file lock through SDK shutdown.
+including requests from a phone, and hold an OS file lock through SDK shutdown.
 Only Interlinked uses these additional locks, under `turn-locks/` in its
 shared data directory. An abandoned file does not keep a Session locked.
 
@@ -413,7 +412,7 @@ use their SSH destinations as labels. Selecting a computer filters the
 Session list and search. The Search label shows the selected computer.
 All computers clears the filter. A failed presence check or catalog refresh
 immediately hides that computer’s Sessions, including remote drafts, from
-the sidebar, search, tabs, Activity, Archived and T3 Mobile. The computer
+the sidebar, search, tabs, Activity, Archived and phones. The computer
 stays in the menu. A filter on an offline computer stays selected and shows
 “Computer offline”. Cached history, drafts and availability watches survive.
 The next successful catalog refresh restores the rows. Retry backs off to
@@ -464,80 +463,74 @@ phone submissions across restarts. Up to 16 individual files totaling
 32 MiB can accompany a turn. Remote branch requests carry the context
 excerpt and, for native forks, the validated parent ID.
 
-Share with T3 is off by default for each computer. The Mac filters the phone's
+Share with phones is off by default for each computer. The Mac filters the phone's
 projects and threads and checks access again when processing commands. The
 phone uses its existing pairing and can launch new supervised Sessions in a
 shared project. Unsharing removes access through this pairing. The Mac must
 remain awake with the desktop or background service running. SSH setup and installation are in the
 [README](../README.md#work-on-windows-and-linux-computers).
 
-### T3 Code over Tailscale
+### Phones over Tailscale
 
-**Settings → T3 Remote** pairs the existing T3 Code app directly. The desktop
-starts with remote access off. Pairing obtains the Tailscale address with
-`tailscale ip -4`, validates it and binds only that address on TCP 3774. A
-failed lookup or bind leaves the listener off. Demo mode never starts one.
-The QR embeds the host and a one-time credential in a URL fragment. A device
-can exchange it within five minutes for a bearer token. Only the token digest,
-expiration and session and environment IDs persist in the active profile's
-`t3-remote.json`. One paired phone per profile can reconnect for 30 days.
-The grant also stores whether the owner enabled unrestricted terminal access.
-Forgetting it stops the listener and removes the grant. Changing profiles or handing off to the background service closes the
-sockets. The phone reconnects with its existing grant for that profile.
+**Settings → Phones** pairs a phone or tablet with the web app that Interlinked
+serves. Remote access starts off. Pairing, or a phone that is already paired,
+starts a listener on an ephemeral loopback port and a private HTTPS address
+through Tailscale Serve on TCP 3774. Tailscale Serve ends with Interlinked, and
+an existing route on that port is left alone. Every request must carry that
+exact host and origin. Demo mode never starts a listener.
 
-The server supplies the T3 environment descriptor, OAuth token exchange,
-session state, one-use 30-second WebSocket tickets, HTTP shell and history
-snapshots and Effect JSON RPC over `/ws` for orchestration protocol 2.
-It publishes model discovery, lifecycle, project and Session changes. Each
-continuable live Session gets one thread, including a linked group. Projects
-map to recorded working directories. Each shared SSH computer has one
-collapsible T3 thread group keyed by the saved computer ID. Its name is the
-operating system, with the SSH destination added if needed to distinguish
-connected computers. Remote project titles start with that name so Threads
-search finds them. These labels leave thread IDs, project IDs and working
-directories unchanged. A thread launched from the phone keeps
-its ID as the draft becomes a native Session. Reconnecting requests a fresh
-snapshot. History pages contain up to 80 items, including Tool calls.
-The Mac requests structured summaries from the SSH helper so remote
-Sessions use the same Step groups as local Sessions. Both reach T3 as
-native work items in transcript order. Older helpers return plain text.
+The QR code holds the address and a one-time code in the URL fragment. The
+12-digit code works once, for ten minutes or five attempts. The phone exchanges
+it for a bearer token. `phones.json` in the active profile keeps each phone's
+ID, name, permissions, token digest and expiry. Any number of phones can pair.
+Using a phone renews its pairing, and an unused one lapses after 30 days. The
+web app grant from `t3-remote.json` moves over once. A T3 Code grant does not.
+
+Each phone has its own switches, all off at first:
+
+- **Terminal** runs commands as the host user and shows shared browser tabs.
+- **Files and Git** edits files, commits, pushes and rewinds.
+- **Change permissions** loosens a Session's permission mode, within
+  delegation limits, while it is idle with an empty queue.
+
+A request runs with the permissions of the phone that sent it. Changing them
+closes that phone's socket, and it reconnects with the new set. Forgetting a
+phone ends its connection at once and leaves the others connected. The listener
+stops when no phone is left. Changing profiles or handing off to the background
+service closes the sockets, and phones reconnect with their existing pairing.
+
+The web app uses JSON frames over one WebSocket, opened with a one-use
+30-second ticket. Subscriptions send a fresh snapshot after every reconnect.
+Each continuable live Session gets one row, including a linked group. Projects
+map to recorded working directories, and those on a shared SSH computer start
+with its name. A Session started from the phone keeps its ID as the draft
+becomes a native Session. History pages contain up to 80 items, including Tool
+calls. The phone requests command output and Child Sessions by ID, and the SSH
+helper resolves each against the original Session.
 
 Commands use the same composer, SDK workers, approval IDs and stop channel
 as the Mac. They leave desktop selection and unsent drafts intact. Repeated
 command IDs are deduplicated for the most recent 1,024 commands while the host
-runs. New Sessions default to Supervised mode. The agent settings grant
-allows mode changes while idle with an empty queue, within delegation limits.
-It also permits managing unscoped Mac MCP servers without credential fields.
-Use the Mac for secret answers. Mobile
-messages and attachments use the Mac's persistent queue. Upload and preview
+runs. New Sessions default to Supervised mode. Use the Mac for secret answers.
+Messages and attachments use the Mac's persistent queue. Upload and download
 URLs grant temporary access to one attachment. The phone can archive idle
 Sessions and restore them independently of the desktop view. The catalog
-worker keeps the live list current while the Mac displays Archived.
+worker keeps the live list current while the Mac displays Archived. Visits and
+unread status are shared, and **From phone** resumes the most recent phone
+visit visible in the sidebar.
 
-The paired app shares visits and unread status. The [phone reading
-link](../README.md#continue-on-another-device) and the desktop save a
-transcript block key per Session. **From phone** resumes the most recent
-phone visit visible in the sidebar. Terminal access also enables localhost
-previews. T3 opens these with a short-lived media ticket. For a shared
-computer the preview uses an SSH connection to that computer’s loopback.
-
-The phone requests command output, recorded patches and Child Sessions by
-item or Session ID. The SSH helper resolves each against the original Session.
-Review presents recorded edits. With Files and Git enabled, send `!rewind`
-to review a checkpoint and explicitly confirm a restore. Unsupported RPCs
-return an error.
+The look follows the desktop app: the web app takes its colours, shadows, fonts
+and icons from the same OpenCode theme. The terminal is xterm.js, sized to the
+screen, with a key bar for the keys a phone keyboard lacks. The host keeps each
+shell and up to 512 KiB of its output, so reconnecting continues where it was.
+Losing the SSH connection, restarting the host or turning Terminal off for every
+phone closes the shells.
 
 Direct Windows and Linux hosts use the [standalone service](direct-hosts.md).
-They accept a pairing request initiated locally or over the configured SSH
-connection. Each host owns an independent grant. Terminal access is off by
-default. Granting it adds T3 terminal read and operate scopes. Shells use
-the host-resolved Session directory and remain open across socket reconnects.
-Restarting the service, revoking the grant or losing the underlying SSH
-connection closes those shells.
-
-Phone file and source control access has a separate grant. It is off by
-default. The server checks the current shared project on every request.
-See [T3 Mobile](source-control.md#t3-mobile) for the available operations.
+They accept a pairing request made locally or over the configured SSH
+connection. Each host has its own phones. The server checks the current shared
+project on every file and Git request. See [On a phone](source-control.md#on-a-phone)
+for the available operations.
 
 ### Snooze and archive
 
@@ -593,7 +586,7 @@ or from the Transcript uses a separate SSH forward per computer and port.
 The forward ends on disconnect, app exit or one hour after the last
 ⌘-click for that port. Clicking again starts a fresh forward if needed.
 
-The Mac streams explicitly shared tabs using T3 media tickets. The viewer
+The Mac streams explicitly shared tabs to phones with one-use tickets. The viewer
 is read-only and sharing ends on a change of origin. Tabs support width
 presets and zoom. Persistent profiles and explicit cookie import apply to
 local browsing. SSH previews always stay private.

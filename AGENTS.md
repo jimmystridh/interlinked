@@ -62,7 +62,7 @@ crates/interlinked/src/
   workspace.rs     Drafts, saved queues, new and related Sessions
   providers.rs     Account profiles, CLI homes, health and limits
   computers/       Tailscale discovery, SSH transport, remote catalogs and shared access
-  remote/          T3 Code pairing, authentication, RPC and live Session projections
+  remote/          Phone pairing and permissions, the web app in mobile/, its sockets and Session projections
   mcp.rs           Profile-scoped MCP servers and per-turn SDK configuration
   models.rs        Model discovery state, favorites, defaults and picker actions
   handoff.rs       Logical Sessions, context transfer and merged transcripts
@@ -147,7 +147,7 @@ Finish active turns and quit the app before replacing it. Use `bundle.sh --previ
 - **Live tail must not flicker** (see the spec's "Live tail" rules): keep Part keys stable, and append rather than rebuild.
 - **Interlinked files:**
   - On upgrades, each XDG root reuses its existing `meta-harness` directory if `interlinked` is absent. Use the shared path helpers.
-  - Data lives in `~/.local/share/interlinked/`: `search.sqlite`, `semantic.sqlite`, `models/`, `stars.json`, `labels.json`, `workspace/`, `t3-remote.json`, `profiles/` and `backups/`.
+  - Data lives in `~/.local/share/interlinked/`: `search.sqlite`, `semantic.sqlite`, `models/`, `stars.json`, `labels.json`, `workspace/`, `phones.json`, `profiles/` and `backups/`.
   - Settings live in `~/.config/interlinked/config.json`, with the desktop app's view state under `"desktop"`.
   - Write both by re-reading, merging and replacing atomically: the TUI, `ah` and the app may run at once.
 
