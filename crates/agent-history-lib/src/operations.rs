@@ -154,6 +154,7 @@ impl AgentHistory {
             Harness::Codex => self.codex_writer().rename(&meta.id, name).map(Into::into),
             Harness::Antigravity => self.antigravity_writer().rename(&meta.id, name),
             _ => {
+                self.backup_claude_session(meta)?;
                 let action = rename_session(&meta.file, name)?;
                 // The sessions index is a cache Claude rebuilds; a stale title
                 // there is cosmetic.
@@ -193,7 +194,13 @@ impl AgentHistory {
         match meta.harness {
             Harness::Codex => self.codex_writer().duplicate(&meta.id).map(Into::into),
             _ => {
-                let action = duplicate_session(&meta.file, meta.summary.as_deref())?;
+                let preview = self.preview(meta);
+                let title = meta
+                    .custom_title
+                    .as_deref()
+                    .or(preview.title.as_deref())
+                    .or(meta.title());
+                let action = duplicate_session(&meta.file, title)?;
                 let id = action
                     .new_path
                     .file_stem()
@@ -216,18 +223,23 @@ impl AgentHistory {
                 .repath(&meta.id, new_cwd)
                 .map(Into::into),
             _ => {
-                let id = meta
-                    .file
-                    .file_stem()
-                    .ok_or_else(|| HistoryError::InvalidPath(meta.file.clone()))?;
-                let backups = self.data_dir().join("backups/claude").join(id);
-                std::fs::create_dir_all(&backups)?;
-                let backup = backups.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
-                std::fs::copy(&meta.file, backup)?;
+                self.backup_claude_session(meta)?;
                 let action = repath_session(&meta.file, new_cwd, self.claude_projects_dir())?;
                 Ok(self.claude_outcome(meta, action.new_path))
             }
         }
+    }
+
+    fn backup_claude_session(&self, meta: &ConversationMeta) -> Result<()> {
+        let id = meta
+            .file
+            .file_stem()
+            .ok_or_else(|| HistoryError::InvalidPath(meta.file.clone()))?;
+        let backups = self.data_dir().join("backups/claude").join(id);
+        std::fs::create_dir_all(&backups)?;
+        let backup = backups.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+        std::fs::copy(&meta.file, backup)?;
+        Ok(())
     }
 
     fn require(
@@ -361,6 +373,46 @@ mod tests {
         assert!(!history.supports(&mission, SessionOperation::Resume));
         assert!(!history.supports(&mission, SessionOperation::Transfer));
         assert!(history.supports(&mission, SessionOperation::ExportHtml));
+    }
+
+    #[test]
+    fn claude_rename_outlasts_generated_titles_and_preserves_a_backup() {
+        let temp = TempDir::new().unwrap();
+        let roots = HistoryRoots::under_home(temp.path());
+        let project = roots.claude_projects.join("-repo");
+        std::fs::create_dir_all(&project).unwrap();
+        let file = project.join("test.jsonl");
+        let padding = "x".repeat(160 * 1024);
+        let content = format!(
+            r#"{{"type":"user","message":{{"role":"user","content":"Hello"}}}}
+{{"type":"progress","pad":"{padding}"}}
+{{"type":"ai-title","aiTitle":"Generated"}}
+"#
+        );
+        std::fs::write(&file, &content).unwrap();
+        let history = AgentHistory::with_roots(roots.clone());
+        let meta = history.find_by_id("test").unwrap();
+        assert_eq!(history.preview(&meta).title.as_deref(), Some("Generated"));
+        let copy = history.duplicate(&meta).unwrap();
+        assert_eq!(
+            history.find_by_id(&copy.id).unwrap().title(),
+            Some("(Copy) Generated")
+        );
+
+        history.rename(&meta, "Chosen").unwrap();
+
+        let listed = history.find_by_id("test").unwrap();
+        assert_eq!(listed.title(), Some("Chosen"));
+        assert_eq!(history.preview(&listed).title.as_deref(), Some("Chosen"));
+        let (reopened, _) = history.get_meta_and_transcript(&listed.locator()).unwrap();
+        assert_eq!(reopened.title(), Some("Chosen"));
+        let backup = std::fs::read_dir(roots.data_dir.join("backups/claude/test"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), content);
     }
 
     #[test]

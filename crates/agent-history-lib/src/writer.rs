@@ -73,45 +73,65 @@ pub fn unarchive_session(
     })
 }
 
-/// Rename a session by updating its summary line.
-/// This prepends a new summary line and removes any existing summary lines.
-pub fn rename_session(file: &Path, new_summary: &str) -> Result<SessionAction> {
+/// Keep the name in the listing's head window and make it the last custom
+/// title seen by Claude's full transcript reader as well.
+pub fn rename_session(file: &Path, name: &str) -> Result<SessionAction> {
     if !file.exists() {
         return Err(HistoryError::SessionNotFound(file.to_path_buf()));
     }
 
-    let parent = file.parent().unwrap_or_else(|| Path::new("."));
-    let temp_uuid = generate_uuid();
-    let temp_path = parent.join(format!(".rename-{}.tmp", temp_uuid));
+    let id = file
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or_else(|| HistoryError::InvalidPath(file.into()))?;
+    let staged = titled_session(file, id, name)?;
+    staged.as_file().sync_all()?;
+    staged.persist(file).map_err(|e| e.error)?;
 
-    {
-        let source = File::open(file)?;
-        let reader = BufReader::new(source);
-        let mut dest = File::create(&temp_path)?;
-
-        let summary_json = serde_json::json!({
-            "type": "summary",
-            "summary": new_summary
-        });
-        writeln!(dest, "{}", summary_json)?;
-
-        for line in reader.lines() {
-            let line = line?;
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
-                if v.get("type").and_then(|x| x.as_str()) == Some("summary") {
-                    continue;
-                }
-            }
-            writeln!(dest, "{}", line)?;
-        }
+    let mut first = String::new();
+    BufReader::new(File::open(file)?).read_line(&mut first)?;
+    let saved: serde_json::Value = serde_json::from_str(&first)?;
+    if saved["type"] != "custom-title" || saved["customTitle"] != name || saved["sessionId"] != id {
+        return Err(HistoryError::OverwrittenBy("Claude Code"));
     }
-
-    fs::rename(&temp_path, file)?;
 
     Ok(SessionAction {
         original_path: file.to_path_buf(),
         new_path: file.to_path_buf(),
     })
+}
+
+fn titled_session(file: &Path, id: &str, name: &str) -> Result<tempfile::NamedTempFile> {
+    let parent = file.parent().unwrap_or_else(|| Path::new("."));
+    let mut input = BufReader::new(File::open(file)?);
+    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    let title = serde_json::json!({"type": "custom-title", "customTitle": name, "sessionId": id});
+    writeln!(staged, "{title}")?;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if input.read_line(&mut line)? == 0 {
+            break;
+        }
+        if !line.trim().is_empty() {
+            let record: serde_json::Value = serde_json::from_str(&line)?;
+            match record["type"].as_str() {
+                Some("custom-title") if record["customTitle"].is_string() => continue,
+                Some("custom-title") | None => {
+                    return Err(HistoryError::UnrecognisedStorage(
+                        "Claude Code",
+                        "invalid record type or custom title".into(),
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        staged.write_all(line.as_bytes())?;
+        if !line.ends_with('\n') {
+            writeln!(staged)?;
+        }
+    }
+    Ok(staged)
 }
 
 /// Change the recorded Working directory and keep Claude's Child Sessions
@@ -191,7 +211,7 @@ pub fn repath_session(file: &Path, new_cwd: &str, projects_dir: &Path) -> Result
 }
 
 /// Duplicate a session file with a new UUID and marked as a copy.
-pub fn duplicate_session(file: &Path, original_summary: Option<&str>) -> Result<SessionAction> {
+pub fn duplicate_session(file: &Path, original_title: Option<&str>) -> Result<SessionAction> {
     if !file.exists() {
         return Err(HistoryError::SessionNotFound(file.to_path_buf()));
     }
@@ -210,32 +230,20 @@ pub fn duplicate_session(file: &Path, original_summary: Option<&str>) -> Result<
         .and_then(|s| s.to_str())
         .unwrap_or("unknown");
 
-    {
-        let mut source = File::open(file)?;
-        let mut dest = File::create(&new_path)?;
-
-        let new_summary = match original_summary {
-            Some(s) if !s.is_empty() => format!("(Copy) {}", s),
-            _ => format!("(Copy) {}", original_id),
-        };
-
-        let summary_json = serde_json::json!({
-            "type": "summary",
-            "summary": new_summary
-        });
-        writeln!(dest, "{}", summary_json)?;
-
-        std::io::copy(&mut source, &mut dest)?;
-
-        let dup_msg = serde_json::json!({
-            "type": "assistant",
-            "message": {
-                "role": "assistant",
-                "content": format!("Session duplicated from {}", original_id)
-            }
-        });
-        writeln!(dest, "{}", dup_msg)?;
-    }
+    let title = original_title
+        .filter(|s| !s.is_empty())
+        .unwrap_or(original_id);
+    let mut staged = titled_session(file, &new_id, &format!("(Copy) {title}"))?;
+    let dup_msg = serde_json::json!({
+        "type": "assistant",
+        "message": {
+            "role": "assistant",
+            "content": format!("Session duplicated from {}", original_id)
+        }
+    });
+    writeln!(staged, "{dup_msg}")?;
+    staged.as_file().sync_all()?;
+    staged.persist_noclobber(&new_path).map_err(|e| e.error)?;
 
     Ok(SessionAction {
         original_path: file.to_path_buf(),
@@ -264,19 +272,45 @@ mod tests {
     }
 
     #[test]
-    fn test_rename_session() {
+    fn rename_replaces_only_custom_titles_and_keeps_the_session_id() {
         let tmp = TempDir::new().unwrap();
-        let content = r#"{"type":"summary","summary":"Old summary"}
+        let content = r#"{"type":"summary","summary":"Original summary","leafUuid":"leaf"}
 {"type":"user","message":{"role":"user","content":"Hello"}}
+{"type":"ai-title","aiTitle":"Generated"}
 "#;
-        let path = create_test_session(tmp.path(), "test-session", content);
+        let old = r#"{"type":"custom-title","customTitle":"Old title"}"#;
+        let path = create_test_session(
+            tmp.path(),
+            "test-session",
+            &format!("{old}\n{content}{old}\n"),
+        );
 
-        rename_session(&path, "New summary").unwrap();
+        rename_session(&path, "First name").unwrap();
+        rename_session(&path, "A \"better\" name").unwrap();
 
-        let new_content = fs::read_to_string(&path).unwrap();
-        assert!(new_content.contains("New summary"));
-        assert!(!new_content.contains("Old summary"));
-        assert!(new_content.contains("Hello"));
+        let saved = fs::read_to_string(path).unwrap();
+        let (first, rest) = saved.split_once('\n').unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(first).unwrap(),
+            serde_json::json!({"type":"custom-title","sessionId":"test-session","customTitle":"A \"better\" name"})
+        );
+        assert_eq!(rest, content);
+    }
+
+    #[test]
+    fn rename_leaves_an_unrecognised_transcript_intact() {
+        let tmp = TempDir::new().unwrap();
+        for line in [
+            "incomplete",
+            "{}",
+            r#"{"type":"custom-title","customTitle":42}"#,
+        ] {
+            let content = format!("{{\"type\":\"user\"}}\n{line}");
+            let path = create_test_session(tmp.path(), "session", &content);
+            assert!(rename_session(&path, "New name").is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), content);
+            assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+        }
     }
 
     #[test]
@@ -320,6 +354,7 @@ mod tests {
         let content = r#"{"type":"user","message":{"role":"user","content":"Hello"}}
 "#;
         let path = create_test_session(tmp.path(), "original-id", content);
+        rename_session(&path, "Test session").unwrap();
 
         let result = duplicate_session(&path, Some("Test session")).unwrap();
 
@@ -328,6 +363,8 @@ mod tests {
 
         let new_content = fs::read_to_string(&result.new_path).unwrap();
         assert!(new_content.contains("(Copy) Test session"));
+        let (copy, _) = crate::ChatReader::parse_conversation_file(&result.new_path).unwrap();
+        assert_eq!(copy.title(), Some("(Copy) Test session"));
         assert!(new_content.contains("Hello"));
         assert!(new_content.contains("Session duplicated from original-id"));
     }

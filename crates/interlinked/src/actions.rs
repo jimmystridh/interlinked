@@ -945,6 +945,26 @@ mod tests {
     }
 
     #[test]
+    fn claude_rename_survives_catalog_refresh() {
+        let mut rt = demo();
+        let key = key_titled(&rt, "Retry billing client on 503");
+        assert_eq!(key.harness, Harness::Claude);
+
+        act(&mut rt, &key, "rename");
+        answer_dialog(&mut rt, "Billing retry policy");
+        outcome(&mut rt);
+        assert_eq!(
+            rt.state.catalog.get(&key).unwrap().title,
+            "Billing retry policy"
+        );
+
+        rt.update(|s, _| s.reload_catalog_now());
+        let entry = rt.state.catalog.get(&key).unwrap();
+        assert_eq!(entry.title, "Billing retry policy");
+        assert_eq!(entry.meta.title(), Some("Billing retry policy"));
+    }
+
+    #[test]
     fn codex_sessions_rename_duplicate_and_archive() {
         let mut rt = demo();
         let key = key_titled(&rt, "Fix flaky webhook signature test");

@@ -83,7 +83,7 @@ enum Commands {
     /// Copy a session into another harness's history format
     Transfer(transfer::TransferArgs),
 
-    /// Rename a session (update summary) (Claude Code, Codex, Antigravity)
+    /// Rename a session (Claude Code, Codex, Antigravity)
     Rename(rename::RenameArgs),
 
     /// Archive a session (Claude Code, Codex, Antigravity)
