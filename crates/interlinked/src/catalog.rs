@@ -483,6 +483,7 @@ fn same_row(a: &Entry, b: &Entry) -> bool {
         && a.activity_ms == b.activity_ms
         && a.created_ms == b.created_ms
         && a.project == b.project
+        && a.meta.path == b.meta.path
         && a.meta.file == b.meta.file
         && a.meta.git_branch == b.meta.git_branch
         && a.meta.model == b.meta.model
@@ -775,6 +776,20 @@ mod tests {
 
     fn shown(catalog: &Catalog) -> Vec<String> {
         catalog.entries().map(|e| e.meta.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_directory_change_within_one_project_refreshes_the_session() {
+        let mut catalog = Catalog::default();
+        let mut session = entry("same", "/repo", 1);
+        session.meta.harness = Harness::Codex;
+        catalog.merge(vec![session.clone()]);
+        session.meta.path = Some("/repo/src".into());
+        assert!(catalog.merge(vec![session.clone()]));
+        assert_eq!(
+            catalog.get(&session.key()).unwrap().meta.path,
+            session.meta.path
+        );
     }
 
     #[test]

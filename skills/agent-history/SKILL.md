@@ -54,6 +54,7 @@ ah star <id>        / ah unstar <id>
 ah label <id> bug ci / ah unlabel <id> ci
 ah labels                                # list; also rename, recolour, delete
 ah rename <id> "Better title"            # Claude Code, Codex, Antigravity
+ah repath <id> ~/code/project            # Change working directory in place for Claude Code or Codex
 ah archive <id>     / ah unarchive <id>  # Claude Code, Codex, Antigravity
 ah transfer <id> --to codex              # copy into another harness (claude, claude-desktop, codex, droid)
 ```

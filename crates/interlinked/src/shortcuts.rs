@@ -904,7 +904,11 @@ impl App {
             })
             .filter(|b| {
                 let label = b.description.to_lowercase();
-                query.split_whitespace().all(|word| label.contains(word))
+                query.split_whitespace().all(|word| {
+                    label.contains(word)
+                        || (b.command == Command::Repath
+                            && "change working directory folder repath".contains(word))
+                })
             })
             .collect::<Vec<_>>();
         if !query.trim().is_empty() {

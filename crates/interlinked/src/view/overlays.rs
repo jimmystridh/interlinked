@@ -336,15 +336,71 @@ pub fn dialog(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                 .then_some("Will be applied once the session settles.");
             text_dialog(k, layer, "rename", "Rename session", note, edit, "Rename")
         }
-        Dialog::Repath { edit, .. } => text_dialog(
-            k,
-            layer,
-            "repath",
-            "Move session to directory",
-            Some("Resume will start the agent in this directory."),
+        Dialog::Repath {
             edit,
-            "Move",
-        ),
+            checking,
+            error,
+            ..
+        } => {
+            let input = TextInput::new(edit)
+                .label("Working directory")
+                .placeholder("~/code/project")
+                .width(None)
+                .on_edit_opt(|s: &mut App| match &mut s.dialog {
+                    Some(Dialog::Repath { edit, .. }) => Some(edit),
+                    _ => None,
+                })
+                .on_change(|s: &mut App, _| {
+                    if let Some(Dialog::Repath {
+                        checking, error, ..
+                    }) = &mut s.dialog
+                    {
+                        *checking = None;
+                        *error = None;
+                    }
+                })
+                .on_submit(|s: &mut App, _| crate::actions::submit_dialog(s))
+                .build(k)
+                .grow(1.)
+                .key("repath-input");
+            let choose = Button::new("Choose…")
+                .variant(ButtonVariant::Outline)
+                .disabled(s.demo.is_some() || checking.is_some())
+                .on_press(|s: &mut App, tx: &mut Tx| {
+                    if s.demo.is_none() {
+                        choose_directory(s, tx);
+                    }
+                })
+                .build(k)
+                .key("repath-choose");
+            let body = col()
+                .w_full()
+                .gap(8.)
+                .child(row().w_full().center_y().gap(8.).child(input).child(choose))
+                .children(error.as_ref().map(|message| {
+                    text(message.clone())
+                        .font(k.ty.small)
+                        .color(k.c.danger.fg)
+                        .wrap_anywhere()
+                        .key("repath-error")
+                }));
+            let dialog = KitDialog::new("repath", "Change working directory")
+                .description("This session will continue in the new folder. Project files stay where they are.")
+                .width(540.);
+            let action = if checking.is_some() {
+                "Checking…"
+            } else {
+                "Change directory"
+            };
+            input_dialog(
+                k,
+                layer,
+                dialog,
+                body,
+                action,
+                checking.is_some() || edit.text.trim().is_empty(),
+            );
+        }
         Dialog::Settings(form) => settings_dialog(s, form, k, layer),
         Dialog::Shortcuts => shortcuts_dialog(s, k, layer),
     }
@@ -455,6 +511,52 @@ fn shortcuts_dialog(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
+fn choose_directory(s: &mut App, tx: &mut Tx) {
+    let Some(Dialog::Repath { key, .. }) = &s.dialog else {
+        return;
+    };
+    let key = key.clone();
+    let directory = s
+        .catalog
+        .get(&key)
+        .and_then(|e| e.meta.path.as_deref())
+        .map(Into::into);
+    tx.open_folder(
+        rune::FileDialogOptions {
+            title: "Choose working directory".into(),
+            directory,
+            ..Default::default()
+        },
+        move |s: &mut App, result, _| {
+            let Some(Dialog::Repath {
+                key: target,
+                edit,
+                error,
+                ..
+            }) = &mut s.dialog
+            else {
+                return;
+            };
+            if target != &key {
+                return;
+            }
+            match result {
+                Ok(Some(dir)) => {
+                    let Some(path) = dir.to_str() else {
+                        *error = Some("Choose a folder with a UTF-8 path".into());
+                        return;
+                    };
+                    *edit = rune::TextEdit::new(path);
+                    edit.focused = true;
+                    *error = None;
+                }
+                Err(e) => *error = Some(e.to_string()),
+                Ok(None) => {}
+            }
+        },
+    );
+}
+
 fn text_dialog(
     k: &'static Kit,
     layer: &mut Vec<El>,
@@ -466,16 +568,27 @@ fn text_dialog(
 ) {
     let input = TextInput::new(edit)
         .on_edit_opt(|s: &mut App| match &mut s.dialog {
-            Some(
-                Dialog::Group { edit, .. }
-                | Dialog::Rename { edit, .. }
-                | Dialog::Repath { edit, .. },
-            ) => Some(edit),
+            Some(Dialog::Group { edit, .. } | Dialog::Rename { edit, .. }) => Some(edit),
             _ => None,
         })
         .on_submit(|s: &mut App, _| crate::actions::submit_dialog(s))
         .build(k)
         .key(format!("{key}-input"));
+    let mut dialog = KitDialog::new(key, title).width(440.0);
+    if let Some(description) = description {
+        dialog = dialog.description(description);
+    }
+    input_dialog(k, layer, dialog, input, action, false);
+}
+
+fn input_dialog(
+    k: &'static Kit,
+    layer: &mut Vec<El>,
+    dialog: KitDialog,
+    input: El,
+    action: &str,
+    disabled: bool,
+) {
     let buttons = row()
         .w_full()
         .gap(8.0)
@@ -489,19 +602,15 @@ fn text_dialog(
         )
         .child(
             Button::new(action)
+                .disabled(disabled)
                 .on_press(crate::actions::submit_dialog)
                 .build(k)
                 .key("dialog-submit"),
         );
-    let mut dialog = KitDialog::new(key, title)
-        .width(440.0)
+    dialog
         .fit()
         .open(true)
-        .on_close(|s: &mut App| s.dialog = None);
-    if let Some(description) = description {
-        dialog = dialog.description(description);
-    }
-    dialog
+        .on_close(|s: &mut App| s.dialog = None)
         .child(
             col()
                 .w_full()
@@ -1152,6 +1261,38 @@ pub fn commands(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn choosing_a_working_directory_waits_for_confirmation() {
+        let mut rt = rune::App::new(crate::spec(|| crate::demo_app(false)))
+            .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        rt.update(|s, tx| {
+            crate::scenes::open(s, "Retry billing client");
+            let key = s.selected.clone().unwrap();
+            crate::actions::perform(s, &key, "repath", tx);
+            super::choose_directory(s, tx);
+        });
+        rt.frame(1. / 60.);
+        let original = rt.state.selected_entry().unwrap().meta.path.clone();
+        let (kind, options) = rt.file_dialog().unwrap();
+        assert_eq!(kind, rune::FileDialogKind::Folder);
+        assert_eq!(options.directory, original.as_ref().map(Into::into));
+        let folder = rt
+            .state
+            .demo
+            .as_ref()
+            .unwrap()
+            .path()
+            .join("Another folder");
+        std::fs::create_dir(&folder).unwrap();
+        rt.resolve_file_dialog(Some(folder.clone())).unwrap();
+        rt.frame(1. / 60.);
+        assert!(
+            matches!(&rt.state.dialog, Some(super::Dialog::Repath {edit, checking: None, ..})
+            if edit.text == folder.to_str().unwrap())
+        );
+        assert_eq!(rt.state.selected_entry().unwrap().meta.path, original);
+    }
+
     #[test]
     fn settings_can_scroll_to_the_last_control_in_a_short_window() {
         let mut rt = rune::App::new(crate::spec(|| crate::demo_app(false)))

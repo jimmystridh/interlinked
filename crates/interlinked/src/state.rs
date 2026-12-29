@@ -165,9 +165,20 @@ pub struct Find {
 }
 
 pub enum Dialog {
-    Group { key: SessionKey, edit: TextEdit },
-    Rename { key: SessionKey, edit: TextEdit },
-    Repath { key: SessionKey, edit: TextEdit },
+    Group {
+        key: SessionKey,
+        edit: TextEdit,
+    },
+    Rename {
+        key: SessionKey,
+        edit: TextEdit,
+    },
+    Repath {
+        key: SessionKey,
+        edit: TextEdit,
+        checking: Option<u64>,
+        error: Option<String>,
+    },
     Settings(SettingsForm),
     Shortcuts,
 }
@@ -670,6 +681,10 @@ impl App {
                 self.checked_folder(id, result);
                 true
             }
+            Message::RepathChecked(id, result) => {
+                crate::actions::finish_repath_check(self, id, result);
+                true
+            }
             Message::OpenVisual(result, dark) => {
                 crate::visual::show_visual(self, result, dark);
                 true
@@ -1159,8 +1174,23 @@ impl App {
         {
             self.close_split();
         }
-        for open in self.open.iter_mut().chain(&mut self.split.other) {
+        for (companion, pane) in [(false, &mut self.open), (true, &mut self.split.other)] {
+            let Some(open) = pane else { continue };
             if let Some(entry) = self.catalog.get(&open.key) {
+                if open.meta.file != entry.meta.file
+                    && open.meta.harness == Harness::Claude
+                    && open.generation != 0
+                    && entry
+                        .meta
+                        .path
+                        .as_deref()
+                        .and_then(crate::computers::split)
+                        .is_none()
+                {
+                    open.generation =
+                        self.workers
+                            .open(companion, entry.meta.locator(), open.peer.clone());
+                }
                 open.meta = entry.meta.clone();
             }
         }
@@ -1426,7 +1456,10 @@ impl App {
         }
         self.models.picker = None;
         self.snoozes.showing = false;
-        if matches!(self.pending_select, Some(Selection::Restored(_))) {
+        if matches!(
+            self.pending_select,
+            Some(Selection::Restored(_) | Selection::Repathed(..))
+        ) {
             self.pending_select = None;
         }
         self.scope = scope;
@@ -1508,13 +1541,20 @@ impl App {
     }
 
     fn resolve_selection(&mut self) -> bool {
-        let Some(selection) = self
-            .pending_select
-            .take_if(|target| self.catalog.get(target.key()).is_some())
-        else {
+        let Some(selection) = self.pending_select.take_if(|target| {
+            self.catalog
+                .get(target.key())
+                .is_some_and(|entry| match target {
+                    Selection::Repathed(_, directory) => {
+                        entry.meta.path.as_ref() == Some(directory)
+                    }
+                    _ => true,
+                })
+        }) else {
             return false;
         };
         match selection {
+            Selection::Repathed(key, _) => self.reveal_session(&key),
             Selection::Restored(key) => {
                 let key = self.row_for(&key).clone();
                 self.reveal_session(&key);
@@ -1547,7 +1587,10 @@ impl App {
             return;
         };
         let meta = entry.meta.clone();
-        if matches!(self.pending_select, Some(Selection::Restored(_))) {
+        if matches!(
+            self.pending_select,
+            Some(Selection::Restored(_) | Selection::Repathed(..))
+        ) {
             self.pending_select = None;
         }
         self.blur_composer();

@@ -3,15 +3,15 @@
 
 use agent_history_lib::{
     copy_session, export_html, open_in_claude_desktop, Destination, SessionOperation, SessionScope,
-    TransferRoots,
+    Terminal, TransferRoots,
 };
 use rune::{PopupAnchor, PopupItem, PopupMenu, TextEdit, Tx};
+use std::path::Path;
 
 use crate::catalog::SessionKey;
 use crate::shortcuts::{menu_hint, Command};
 use crate::state::{App, Dialog, Undo};
 use crate::workers::{ActionOutcome, Selection};
-use agent_history_lib::Terminal;
 
 pub fn open_session_menu(s: &mut App, key: &SessionKey, anchor: PopupAnchor, tx: &mut Tx) {
     let Some(menu) = session_menu(s, key) else {
@@ -332,12 +332,28 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
             }
         }
         "rename" => open_rename_dialog(s, key),
-        "repath" => {
-            let mut edit = TextEdit::new(meta.path.clone().unwrap_or_default());
+        "repath" if s.supports(key, SessionOperation::Repath) => {
+            if let Some(blocker) = s.blocker(key) {
+                s.toast(
+                    "Can't change directory",
+                    Some(blocker.reason("change directory")),
+                    true,
+                );
+                return;
+            }
+            let mut edit = TextEdit::new(
+                meta.path
+                    .as_deref()
+                    .map(|p| s.display_path(p))
+                    .unwrap_or_default(),
+            );
+            edit.anchor = 0;
             edit.focused = true;
             s.dialog = Some(Dialog::Repath {
                 key: key.clone(),
                 edit,
+                checking: None,
+                error: None,
             });
         }
         "star" => s.toggle_star(key),
@@ -614,33 +630,124 @@ pub fn archive_selected(s: &mut App, tx: &mut Tx) {
 }
 
 pub fn submit_dialog(s: &mut App) {
+    if let Some(Dialog::Repath {
+        edit,
+        checking,
+        error,
+        ..
+    }) = &mut s.dialog
+    {
+        if checking.is_some() {
+            return;
+        }
+        let id = crate::native::id();
+        *checking = Some(id);
+        *error = None;
+        let input = edit.text.clone();
+        let demo = s.demo.as_ref().map(|home| home.path().to_owned());
+        s.workers.check_repath(id, input, demo);
+        return;
+    }
     let Some(dialog) = s.dialog.take() else {
         return;
     };
     match dialog {
         Dialog::Group { key, edit } => s.name_group(&key, &edit.text),
         Dialog::Rename { key, edit } => s.request_rename(&key, &edit.text),
-        Dialog::Repath { key, edit } => {
-            let Some(entry) = s.catalog.get(&key) else {
-                return;
-            };
-            let meta = entry.meta.clone();
-            let directory = edit.text.trim().to_string();
-            if directory.is_empty() {
-                return;
-            }
-            run(s, move |history| {
-                let outcome = history.repath(&meta, &directory).map(|done| {
-                    Some(Selection::Session(SessionKey {
-                        harness: meta.harness,
-                        id: done.id,
-                    }))
-                });
-                outcome_of(outcome, &format!("Moved to {directory}"), "Couldn't move")
-            });
-        }
-        Dialog::Settings(_) | Dialog::Shortcuts => {}
+        Dialog::Repath { .. } | Dialog::Settings(_) | Dialog::Shortcuts => {}
     }
+}
+
+pub fn working_directory(input: &str, demo: Option<&Path>) -> anyhow::Result<String> {
+    let path = Path::new(input.trim());
+    let path = if let Ok(rest) = path.strip_prefix("~") {
+        demo.map(Path::to_owned)
+            .or_else(dirs::home_dir)
+            .ok_or_else(|| anyhow::anyhow!("Enter the full path to the folder"))?
+            .join(rest)
+    } else {
+        path.to_owned()
+    };
+    if let Some(home) = demo {
+        let canonical_home = home.canonicalize()?;
+        anyhow::ensure!(
+            path.starts_with(home)
+                && !path
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir)
+                && path
+                    .canonicalize()
+                    .is_ok_and(|p| p.starts_with(canonical_home)),
+            "Choose an existing folder inside the demo"
+        );
+    }
+    anyhow::ensure!(
+        interlinked_host::workspace::project_folder(&path, false)?,
+        "Choose an existing folder"
+    );
+    let path = if demo.is_some() {
+        path
+    } else {
+        path.canonicalize()?
+    };
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("Choose a folder with a UTF-8 path"))
+}
+
+pub fn finish_repath_check(s: &mut App, id: u64, result: anyhow::Result<String>) {
+    let Some(Dialog::Repath {
+        key,
+        checking,
+        error,
+        ..
+    }) = &mut s.dialog
+    else {
+        return;
+    };
+    if *checking != Some(id) {
+        return;
+    }
+    *checking = None;
+    let directory = match result {
+        Ok(path) => path,
+        Err(e) => {
+            *error = Some(e.to_string());
+            return;
+        }
+    };
+    let key = key.clone();
+    s.dialog = None;
+    if !s.supports(&key, SessionOperation::Repath) {
+        s.toast("This session can no longer change directory", None, true);
+        return;
+    }
+    if let Some(blocker) = s.blocker(&key) {
+        s.toast(
+            "Can't change directory",
+            Some(blocker.reason("change directory")),
+            true,
+        );
+        return;
+    }
+    let Some(entry) = s.catalog.get(&key) else {
+        return;
+    };
+    if entry.meta.path.as_deref() == Some(&directory) {
+        return;
+    }
+    let meta = entry.meta.clone();
+    let display = s.display_path(&directory);
+    run(s, move |history| {
+        let outcome = history
+            .repath(&meta, &directory)
+            .map(|_| Some(Selection::Repathed(key, directory)));
+        outcome_of(
+            outcome,
+            &format!("Working directory changed to {display}"),
+            "Couldn't change directory",
+        )
+    });
 }
 
 fn open_rename_dialog(s: &mut App, key: &SessionKey) {
@@ -812,6 +919,13 @@ mod tests {
             rt.update(|s, _| {
                 s.drain();
             });
+            if let Some(Dialog::Repath {
+                error: Some(message),
+                ..
+            }) = &rt.state.dialog
+            {
+                panic!("directory check failed: {message}");
+            }
             if let Some(toast) = rt.state.toasts.last().filter(|t| Some(t.id) != shown) {
                 let toast = toast.clone();
                 assert!(!toast.failed, "{}: {:?}", toast.title, toast.detail);
@@ -1402,42 +1516,140 @@ mod tests {
     }
 
     #[test]
+    fn clicking_the_directory_changes_where_the_same_codex_session_resumes() {
+        let mut rt = demo();
+        let key = key_titled(&rt, "Fix flaky webhook signature test");
+        select(&mut rt, &key);
+        rt.frame(1. / 60.);
+        rt.settle_all();
+        rt.frame(1. / 60.);
+        let (x, y) = rt.find("footer-directory").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+        assert!(
+            matches!(&rt.state.dialog, Some(Dialog::Repath { key: target, edit, .. })
+            if target == &key && edit.text == "~/code/acme-api")
+        );
+        typed(&mut rt, "~/code/acme-api/services/billing");
+        press(&mut rt, rune::Key::Enter, rune::Mods::default());
+        outcome(&mut rt);
+        rt.update(|s, _| s.reload_catalog_now());
+        let open = rt.state.open.as_ref().unwrap();
+        assert_eq!(open.key, key);
+        let resume = rt.state.terminal_command(&open.meta).unwrap();
+        assert!(resume.argv.contains(&key.id));
+        assert_eq!(
+            resume.working_directory,
+            Some(
+                rt.state
+                    .demo
+                    .as_ref()
+                    .unwrap()
+                    .path()
+                    .join("code/acme-api/services/billing")
+            )
+        );
+    }
+
+    #[test]
+    fn invalid_or_cancelled_directory_changes_leave_the_session_alone() {
+        let mut rt = demo();
+        let key = key_titled(&rt, "Fix flaky webhook signature test");
+        let original = rt.state.catalog.get(&key).unwrap().meta.clone();
+        let before = std::fs::read(&original.file).unwrap();
+        act(&mut rt, &key, "repath");
+        answer_dialog(&mut rt, "~/missing");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !matches!(rt.state.dialog, Some(Dialog::Repath { error: Some(_), .. })) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+            rt.update(|s, _| {
+                s.drain();
+            });
+        }
+        assert!(
+            matches!(&rt.state.dialog, Some(Dialog::Repath { edit, .. }) if edit.text == "~/missing")
+        );
+        answer_dialog(&mut rt, "~/code/design-system");
+        let Some(Dialog::Repath {
+            checking: Some(id), ..
+        }) = rt.state.dialog
+        else {
+            panic!()
+        };
+        rt.update(move |s, _| {
+            s.dialog = None;
+            finish_repath_check(s, id, Ok("/cancelled".into()));
+            s.drain();
+        });
+        assert!(!rt
+            .state
+            .demo
+            .as_ref()
+            .unwrap()
+            .path()
+            .join("missing")
+            .exists());
+        assert_eq!(std::fs::read(&original.file).unwrap(), before);
+    }
+
+    #[test]
     fn claude_sessions_move_and_copy_to_codex() {
         let mut rt = demo();
         let key = key_titled(&rt, "Retry billing client on 503");
         assert_eq!(key.harness, Harness::Claude);
         let codex_before = live(&rt, Harness::Codex).len();
-        let elsewhere = tempfile::tempdir().unwrap();
-        let elsewhere = elsewhere
-            .path()
-            .canonicalize()
+        let elsewhere = rt
+            .state
+            .demo
+            .as_ref()
             .unwrap()
-            .display()
-            .to_string();
+            .path()
+            .join("code/design-system");
+        let elsewhere = elsewhere.display().to_string();
+        select(&mut rt, &key);
+        let generation = rt.state.open.as_ref().unwrap().generation;
+        let old = rt.state.catalog.get(&key).unwrap();
+        let original = std::fs::read(&old.meta.file).unwrap();
+        let project = old.project_key().into_owned();
+        rt.update(move |s, _| s.filter_project(Some(project)));
 
         act(&mut rt, &key, "repath");
         answer_dialog(&mut rt, &elsewhere);
         outcome(&mut rt);
-        let moved = live(&rt, Harness::Claude);
-        assert!(
-            moved
-                .iter()
-                .any(|m| m.path.as_deref() == Some(elsewhere.as_str())),
-            "the session now runs in {elsewhere}"
-        );
-
-        let moved_key = moved
-            .iter()
-            .find(|m| m.path.as_deref() == Some(elsewhere.as_str()))
-            .map(|m| SessionKey {
-                harness: Harness::Claude,
-                id: m.id.clone(),
-            })
+        rt.update(|s, _| s.reload_catalog_now());
+        let open = rt.state.open.as_ref().unwrap();
+        assert_eq!(open.key, key);
+        assert!(rt.state.project_filter.is_none());
+        assert!(rt.state.items().iter().any(|row| row.is_session(&key)));
+        let backup_dir = rt
+            .state
+            .history()
+            .data_dir()
+            .join("backups/claude")
+            .join(&key.id);
+        let backup = std::fs::read_dir(backup_dir)
+            .unwrap()
+            .next()
+            .unwrap()
             .unwrap();
-        rt.update(|s, _| s.load_now());
+        assert_eq!(std::fs::read(backup.path()).unwrap(), original);
+        assert_eq!(open.meta.path.as_deref(), Some(elsewhere.as_str()));
+        assert_ne!(
+            open.generation, generation,
+            "follow the relocated transcript"
+        );
+        assert!(open
+            .meta
+            .file
+            .with_extension("")
+            .join("subagents/agent-a91f.jsonl")
+            .exists());
         act(
             &mut rt,
-            &moved_key,
+            &key,
             &format!("transfer:{}", Destination::Codex.setting()),
         );
         let copied = outcome(&mut rt);

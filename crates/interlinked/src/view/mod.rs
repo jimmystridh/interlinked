@@ -200,15 +200,46 @@ fn footer(s: &App, k: &'static Kit) -> El {
     };
     let meta = &open.meta;
     let mut left = row().gap(6.0).center_y().shrink();
-    if let Some(path) = &meta.path {
-        left = left
+    let can_move = s.supports(&open.key, agent_history_lib::SessionOperation::Repath);
+    if meta.path.is_some() || can_move {
+        let path = meta
+            .path
+            .as_deref()
+            .map(|p| s.display_path(p))
+            .unwrap_or_else(|| "Choose working directory…".into());
+        let mut folder = row()
+            .gap(6.)
+            .center_y()
+            .shrink()
             .child(icon(&icons::FOLDER, 12.0).color(k.c.icon_faint))
             .child(
-                text(s.display_path(path))
+                text(path.clone())
                     .font(k.ty.small)
                     .color(k.c.text_faint)
-                    .truncate_head(),
+                    .truncate_head()
+                    .shrink(),
             );
+        if can_move {
+            let key = open.key.clone();
+            let hint = crate::shortcuts::with_hint(
+                s,
+                "Change working directory",
+                crate::shortcuts::Command::Repath,
+            );
+            folder = folder
+                .key("footer-directory")
+                .role("button")
+                .label("Change working directory")
+                .help(format!("{path}\n{hint}"))
+                .cursor(rune::Cursor::Pointer)
+                .hover_fill(k.c.surface_hover)
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    crate::actions::perform(s, &key, "repath", tx)
+                });
+        } else {
+            folder = folder.help(path);
+        }
+        left = left.child(folder);
     }
     if let Some(branch) = &meta.git_branch {
         left = left.child(

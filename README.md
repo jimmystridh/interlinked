@@ -125,8 +125,14 @@ window is waiting for you. When the exact state is unknown, the row says
 When sending fails, check the error and transcript before retrying. If the editor is occupied or more
 messages are queued, the interrupted prompt goes to the front of the paused
 queue. Otherwise it returns to the editor.
-The footer shows the working directory. Move a session whose directory no
-longer exists before sending.
+
+To change the working directory of an idle, unlinked Claude Code or Codex
+session on this Mac, click the folder in the footer or choose **⋯ → Move to
+directory…**. You can also press **P** outside text fields. Click **Choose…**
+or type an existing folder such as `~/code/project`, then click **Change
+directory**. This works even if the old folder is gone. The next message
+uses the same session ID and history in the new folder. Project files stay
+where they are. Already open terminal tabs keep their current directories.
 
 The composer is available for live Codex, Antigravity and Claude Code sessions, including
 ordinary Claude Code sessions listed in the Claude desktop app. Cowork,

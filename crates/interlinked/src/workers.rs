@@ -105,6 +105,7 @@ pub enum Message {
     },
     StorageError(String),
     ProjectFolder(u64, anyhow::Result<bool>),
+    RepathChecked(u64, anyhow::Result<String>),
     OpenVisual(Result<String, String>, bool),
     Background(bool, Result<(), String>),
     Models {
@@ -239,13 +240,14 @@ fn scan_tool_output(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selection {
     Session(SessionKey),
+    Repathed(SessionKey, String),
     Restored(SessionKey),
 }
 
 impl Selection {
     pub fn key(&self) -> &SessionKey {
         match self {
-            Self::Session(key) | Self::Restored(key) => key,
+            Self::Session(key) | Self::Restored(key) | Self::Repathed(key, _) => key,
         }
     }
 }
@@ -851,6 +853,14 @@ impl Workers {
         thread::spawn(move || {
             let outcome = work(&history);
             outbox.send(Message::ActionDone(outcome));
+        });
+    }
+
+    pub fn check_repath(&self, id: u64, input: String, demo: Option<std::path::PathBuf>) {
+        let outbox = self.outbox();
+        thread::spawn(move || {
+            let result = crate::actions::working_directory(&input, demo.as_deref());
+            outbox.send(Message::RepathChecked(id, result));
         });
     }
 
