@@ -13,7 +13,6 @@ use crate::harness::Harness;
 use crate::index::update_custom_title;
 use crate::paths::archive_root_dir;
 use crate::reader::ConversationMeta;
-use crate::session::SessionKind;
 use crate::unified::AgentHistory;
 use crate::writer::{
     archive_session, duplicate_session, rename_session, repath_session, unarchive_session,
@@ -80,16 +79,18 @@ pub struct MutationOutcome {
 impl AgentHistory {
     pub fn is_archived(&self, meta: &ConversationMeta) -> bool {
         match meta.harness {
-            Harness::Claude if meta.kind == SessionKind::Cowork => meta.archived,
-            Harness::Claude => meta
-                .file
-                .starts_with(archive_root_dir(self.claude_projects_dir())),
+            Harness::Claude => meta.archived || self.in_claude_archive(meta),
             Harness::Codex => meta
                 .file
                 .starts_with(self.codex_reader().home().archived_dir()),
             Harness::Antigravity => meta.archived,
             Harness::Droid | Harness::Opencode => false,
         }
+    }
+
+    fn in_claude_archive(&self, meta: &ConversationMeta) -> bool {
+        meta.file
+            .starts_with(archive_root_dir(self.claude_projects_dir()))
     }
 
     /// A parked owner can take another send or honor a release request.
@@ -142,7 +143,11 @@ impl AgentHistory {
             SessionOperation::Rename => archivable && !archived,
             SessionOperation::Duplicate | SessionOperation::Repath => writable && !archived,
             SessionOperation::Archive => archivable && !archived,
-            SessionOperation::Unarchive => archivable && archived,
+            SessionOperation::Unarchive => {
+                archivable
+                    && archived
+                    && (meta.harness != Harness::Claude || self.in_claude_archive(meta))
+            }
             SessionOperation::Transfer => !meta.kind.is_factory_mission(),
             SessionOperation::ExportHtml => true,
         }

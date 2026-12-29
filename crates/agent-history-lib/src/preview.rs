@@ -151,6 +151,15 @@ fn title_record(value: &Value) -> Option<(TitleKind, String)> {
     (!title.is_empty()).then(|| (kind, title.to_string()))
 }
 
+/// A recent rename can be newer than the title in the cached file head.
+pub(crate) fn latest_custom_title(file: &Path) -> Option<String> {
+    tail_lines(file)
+        .iter()
+        .rev()
+        .filter_map(title_record)
+        .find_map(|(kind, title)| (kind == TitleKind::Custom).then_some(title))
+}
+
 /// The parsed lines of a file's last [`TAIL_BYTES`], without the one the
 /// window cuts through.
 fn tail_lines(file: &Path) -> Vec<Value> {

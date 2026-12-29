@@ -32,7 +32,7 @@ remains authoritative for the native Transcript.
 |---|---|
 | Sessions | `.claude/projects/<encoded cwd>/<session id>.jsonl`; the encoded cwd is the path with `/` and `.` turned into `-` |
 | Sub-agents | `.claude/projects/<encoded cwd>/<session id>/subagents/agent-<id>.jsonl`; also recognised by a `sessionId` starting with `agent-` |
-| Archive (ours) | `.claude/projects-archive/…`, mirroring `projects/` (Claude Code has no archive of its own) |
+| Interlinked archive | `.claude/projects-archive/…`, mirroring `projects/`. The Claude desktop app can also archive in place. |
 
 - One JSON object per line: `user`, `assistant`, `system`, `summary` records with `uuid`, `parentUuid`, `timestamp`, `cwd`, `gitBranch` and `message.content` blocks (`text`, `thinking`, `tool_use`, `tool_result`). `claude_parse.rs` turns them into a Transcript.
 - Many `user` records weren't typed by the person: slash-command wrappers, `<bash-input>`, command output, background-task notices and injected context. `injected.rs` turns each into the prompt the person actually typed, a Notice, or nothing.
@@ -50,7 +50,7 @@ remains authoritative for the native Transcript.
 
 The app lives in `Library/Application Support/Claude/`. It keeps its own list of sessions, separate from the terminal's (`claude_desktop.rs`):
 
-- **Code tab** (`claude-code-sessions/<account>/<org>/local_<id>.json`): one record per session, pointing at an ordinary `.claude/projects` transcript and carrying the app's title. Sessions the app lists show "Claude desktop" and take that title unless renamed.
+- **Code tab** (`claude-code-sessions/<account>/<org>/local_<id>.json`) records link to ordinary Claude Code transcripts by `cliSessionId`. Interlinked shows "Claude desktop" and uses the latest custom title in the transcript or the app's title. The app can set `isArchived` or `archivedInTerminalAtMs` without moving the transcript. Those Sessions appear in Archive and must be restored in Claude. Interlinked can still restore files it moved into `projects-archive/`.
 - **Cowork** (`local-agent-mode-sessions/<account>/<org>/local_<id>.json`): sessions run in the app's VM. The transcript stays inside the app's folder, at `local_<id>/.claude/projects/<encoded cwd>/<cli session id>.jsonl`, and the cwd exists only in the VM, so the record's user-selected folder stands in as the Working directory. Read-only: no resume, rename, archive or move.
 - `config.json` names the account and org the app last used.
 - **Copying into the app.** The app reads its session list only at startup, so writing a record directly needs an app restart. Instead, a copy is written as a normal Claude Code transcript and then `claude://resume?session=<id>` is opened. The app (launched if needed) takes the session into its Code tab under the signed-in account and opens it.

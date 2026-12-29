@@ -4,7 +4,7 @@
 //!
 //! - Code-tab sessions (`claude-code-sessions`) run Claude Code on this
 //!   machine, so their transcripts are ordinary `~/.claude/projects` files;
-//!   the record adds the title the app shows.
+//!   the record adds the title, last activity and archive state.
 //! - Cowork sessions (`local-agent-mode-sessions`) run Claude Code inside the
 //!   app's virtual machine. Their transcripts stay in the app's folder, in
 //!   `local_<id>/.claude/projects/<encoded cwd>/<cli session id>.jsonl`, and
@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::paths::archive_root_dir;
+use crate::preview::latest_custom_title;
 use crate::reader::{ChatReader, ConversationMeta};
 use crate::session::SessionKind;
 
@@ -35,6 +37,7 @@ struct Record {
     cli_session_id: Option<String>,
     title: Option<String>,
     is_archived: bool,
+    archived_in_terminal_at_ms: Option<i64>,
     created_at: Option<i64>,
     last_activity_at: Option<i64>,
     user_selected_folders: Vec<String>,
@@ -42,6 +45,16 @@ struct Record {
 }
 
 impl Record {
+    fn code_archived(&self) -> bool {
+        self.is_archived || self.archived_in_terminal_at_ms.is_some()
+    }
+
+    fn apply_code(&self, meta: &mut ConversationMeta) {
+        ClaudeDesktop::apply_code_session(meta, self.title());
+        meta.updated_at = self.last_activity_at.or(meta.updated_at);
+        meta.archived |= self.code_archived();
+    }
+
     fn title(&self) -> Option<String> {
         self.title
             .as_deref()
@@ -77,22 +90,64 @@ impl ClaudeDesktop {
         self.root.join(CODE_SESSIONS)
     }
 
+    fn code_records(&self) -> HashMap<String, Record> {
+        records(&self.code_dir())
+            .into_iter()
+            .filter_map(|(_, mut record)| Some((record.cli_session_id.take()?, record)))
+            .collect()
+    }
+
     /// The app's Code-tab sessions by Claude Code session id, with the
     /// title it shows for each.
     pub fn code_sessions(&self) -> HashMap<String, Option<String>> {
-        records(&self.code_dir())
+        self.code_records()
             .into_iter()
-            .filter_map(|(_, record)| Some((record.cli_session_id.clone()?, record.title())))
+            .map(|(id, record)| (id, record.title()))
             .collect()
+    }
+
+    /// Claude archives Code-tab Sessions in place. Interlinked's own archive
+    /// moves the transcript and takes precedence over the app's record.
+    pub(crate) fn project_sessions(
+        &self,
+        reader: &ChatReader,
+        archived: bool,
+    ) -> Vec<ConversationMeta> {
+        let mut code = self.code_records();
+        let mut sessions = Vec::new();
+        if archived {
+            let archive = ChatReader::with_projects_dir(archive_root_dir(reader.projects_dir()));
+            sessions = archive.list_conversations().unwrap_or_default();
+            for meta in &mut sessions {
+                if let Some(record) = code.remove(&meta.id) {
+                    record.apply_code(meta);
+                }
+                meta.archived = true;
+            }
+            if !code.values().any(Record::code_archived) {
+                return sessions;
+            }
+        }
+        for mut meta in reader.list_conversations().unwrap_or_default() {
+            let record = code.get(&meta.id);
+            if record.is_some_and(Record::code_archived) != archived {
+                continue;
+            }
+            if let Some(record) = record {
+                record.apply_code(&mut meta);
+            }
+            sessions.push(meta);
+        }
+        sessions
     }
 
     /// Marks a Claude Code session the app's Code tab runs, and gives it the
     /// app's title when Claude Code has none.
     pub fn apply_code_session(meta: &mut ConversationMeta, title: Option<String>) {
         meta.kind = SessionKind::ClaudeDesktop;
-        if meta.custom_title.is_none() {
-            meta.custom_title = title;
-        }
+        meta.custom_title = latest_custom_title(&meta.file)
+            .or(meta.custom_title.take())
+            .or(title);
     }
 
     /// Cowork sessions that are (`archived`) or are not archived in the app.
@@ -112,8 +167,8 @@ impl ClaudeDesktop {
             if let Some((_, record)) = cowork_record_of(&meta.file) {
                 apply_cowork(meta, &record);
             }
-        } else if let Some(title) = self.code_sessions().remove(&meta.id) {
-            Self::apply_code_session(meta, title);
+        } else if let Some(record) = self.code_records().get(&meta.id) {
+            record.apply_code(meta);
         }
     }
 }
@@ -325,6 +380,78 @@ pub(crate) mod tests {
         assert_eq!(meta.kind, SessionKind::Cowork);
         assert_eq!(meta.path.as_deref(), Some("/Users/me/Documents/taxes"));
         assert_eq!(meta.title(), Some("Sort the receipts"));
+    }
+
+    #[test]
+    fn code_tab_archive_and_restore_follow_the_record_without_moving_the_transcript() {
+        use crate::{AgentHistory, HistoryRoots, SessionOperation};
+
+        let home = tempfile::tempdir().unwrap();
+        let roots = HistoryRoots::under_home(home.path());
+        let project = roots.claude_projects.join("-repo");
+        fs::create_dir_all(&project).unwrap();
+        let transcript = project.join("cli-code.jsonl");
+        let lines = [
+            "{\"type\":\"user\",\"cwd\":\"/repo\",\"message\":{\"role\":\"user\",\"content\":\"Hello\"}}\n",
+            "{\"type\":\"custom-title\",\"customTitle\":\"Earlier name\"}\n",
+            &"{\"type\":\"progress\"}\n".repeat(60),
+            "{\"type\":\"custom-title\",\"customTitle\":\"Latest name\"}\n",
+        ].concat();
+        fs::write(&transcript, &lines).unwrap();
+        let set_archive = |archived: bool| {
+            write_record(
+                &roots.claude_desktop,
+                CODE_SESSIONS,
+                "code",
+                serde_json::json!({
+                    "cliSessionId":"cli-code", "title":"Latest name", "isArchived":archived,
+                    "lastActivityAt":1_790_000_600_000_i64,
+                }),
+            );
+        };
+        let history = AgentHistory::with_roots(roots.clone());
+        set_archive(false);
+        assert!(history.find_by_id("cli-code").is_some());
+        set_archive(true);
+        assert!(history.list_sessions(Some(Harness::Claude)).is_empty());
+        let archive = history.list_archived_sessions(Some(Harness::Claude));
+        assert_eq!(archive.len(), 1);
+        let meta = &archive[0];
+        assert_eq!(meta.file, transcript);
+        assert_eq!(meta.title(), Some("Latest name"));
+        assert_eq!(meta.kind, SessionKind::ClaudeDesktop);
+        assert_eq!(meta.updated_at, Some(1_790_000_600_000));
+        assert!(meta.archived && history.is_archived(meta));
+        for operation in [
+            SessionOperation::Resume,
+            SessionOperation::Continue,
+            SessionOperation::Rename,
+            SessionOperation::Archive,
+            SessionOperation::Unarchive,
+        ] {
+            assert!(!history.supports(meta, operation));
+        }
+        assert!(history.unarchive(meta).is_err());
+        let (opened, transcript_data) = history.get_meta_and_transcript(&meta.locator()).unwrap();
+        assert!(opened.archived);
+        assert_eq!(opened.title(), meta.title());
+        assert_eq!(transcript_data.first_user_text(), Some("Hello"));
+
+        set_archive(false);
+        assert!(history
+            .list_archived_sessions(Some(Harness::Claude))
+            .is_empty());
+        let restored = history.find_by_id("cli-code").unwrap();
+        assert_eq!(restored.title(), Some("Latest name"));
+        assert!(history.supports(&restored, SessionOperation::Continue));
+        assert_eq!(fs::read_to_string(transcript).unwrap(), lines);
+
+        history.archive(&restored).unwrap();
+        let moved = history.find_archived_by_id("cli-code").unwrap();
+        assert_eq!(moved.title(), Some("Latest name"));
+        assert!(history.supports(&moved, SessionOperation::Unarchive));
+        history.unarchive(&moved).unwrap();
+        assert!(history.find_by_id("cli-code").is_some());
     }
 
     #[test]

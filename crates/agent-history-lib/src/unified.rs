@@ -11,7 +11,6 @@ use crate::factory::{FactoryReader, SessionHead};
 use crate::harness::Harness;
 use crate::head_cache::FileStamp;
 use crate::opencode::OpenCodeReader;
-use crate::paths::archive_root_dir;
 use crate::reader::{ChatReader, ConversationMeta};
 use crate::session::{SessionKind, SessionLocator, SessionScope};
 use crate::transcript::{ChildRef, Transcript};
@@ -25,8 +24,7 @@ pub struct HistoryRoots {
     pub opencode_db: PathBuf,
     /// `~/.gemini`, home of the Antigravity IDE and CLI.
     pub gemini_home: PathBuf,
-    /// The Claude desktop app's folder, which keeps its Cowork sessions and
-    /// the titles of its Code-tab sessions.
+    /// The Claude desktop app's Cowork and Code-tab records.
     pub claude_desktop: PathBuf,
     /// Application data, including the search index and backups.
     pub data_dir: PathBuf,
@@ -215,15 +213,7 @@ impl AgentHistory {
         let want = |h: Harness| filter.is_none_or(|f| f == h);
 
         if want(Harness::Claude) {
-            if let Ok(mut list) = self.claude.list_conversations() {
-                let mut desktop = self.claude_desktop.code_sessions();
-                for meta in &mut list {
-                    if let Some(title) = desktop.remove(&meta.id) {
-                        ClaudeDesktop::apply_code_session(meta, title);
-                    }
-                }
-                out.extend(list);
-            }
+            out.extend(self.claude_desktop.project_sessions(&self.claude, false));
             out.extend(self.claude_desktop.cowork_sessions(false));
         }
         if want(Harness::Codex) {
@@ -253,14 +243,7 @@ impl AgentHistory {
         let want = |h: Harness| filter.is_none_or(|f| f == h);
         let mut out = Vec::new();
         if want(Harness::Claude) {
-            let archive_dir = archive_root_dir(self.claude.projects_dir());
-            if archive_dir.exists() {
-                out.extend(
-                    ChatReader::with_projects_dir(archive_dir)
-                        .list_conversations()
-                        .unwrap_or_default(),
-                );
-            }
+            out.extend(self.claude_desktop.project_sessions(&self.claude, true));
             out.extend(self.claude_desktop.cowork_sessions(true));
         }
         if want(Harness::Codex) {
@@ -312,6 +295,7 @@ impl AgentHistory {
             SessionLocator::ClaudeFile { file, .. } => {
                 let (mut meta, transcript) = ChatReader::parse_conversation_file(file)?;
                 self.claude_desktop.annotate(&mut meta);
+                meta.archived = self.is_archived(&meta);
                 Ok((meta, transcript))
             }
             SessionLocator::CodexFile { id, file } => self
@@ -369,9 +353,12 @@ impl AgentHistory {
             .find(|meta| meta.id == id)
     }
 
-    /// Resolve an archived Claude session file under the projects-archive dir.
+    /// Resolve a Claude Session in either the Code tab's or Interlinked's archive.
     pub fn claude_archive_file(&self, id: &str) -> Option<PathBuf> {
-        self.find_archived_by_id(id).map(|meta| meta.file)
+        self.list_archived_sessions(Some(Harness::Claude))
+            .into_iter()
+            .find(|meta| meta.id == id)
+            .map(|meta| meta.file)
     }
 }
 
