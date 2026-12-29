@@ -65,6 +65,11 @@ async function run() {
     await page.locator(".step-body pre").first().waitFor();
     const draft = page.locator("#draft");
     assert.equal(await send.isDisabled(), true);
+    await draft.press("ArrowUp");
+    const original = await draft.inputValue();
+    assert.match(original, /webhook signature test/);
+    await draft.press("ArrowDown");
+    assert.equal(await draft.inputValue(), "");
     await draft.fill("Mobile fixture");
     await page.reload();
     await page.waitForSelector("#feed article");
@@ -100,6 +105,16 @@ async function run() {
       .getByText("Mobile fixture", { exact: true })
       .first()
       .waitFor();
+    await draft.fill("Unsent draft");
+    await draft.evaluate((input) => input.setSelectionRange(0, 0));
+    await draft.press("ArrowUp");
+    assert.equal(await draft.inputValue(), "Mobile fixture");
+    await draft.press("ArrowUp");
+    assert.equal(await draft.inputValue(), original);
+    await draft.press("ArrowDown");
+    assert.equal(await draft.inputValue(), "Mobile fixture");
+    await draft.press("ArrowDown");
+    assert.equal(await draft.inputValue(), "Unsent draft");
     await page.click("#new");
     await page.fill("dialog textarea", "Fresh mobile Session");
     await page.getByRole("button", { name: "Start", exact: true }).click();

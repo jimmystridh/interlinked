@@ -43,6 +43,7 @@ pub struct Composer {
 
     pub choice: Option<crate::models::Choice>,
     pub draft: TextEdit,
+    pub(crate) prompt_history: Option<Box<crate::compose::PromptHistory>>,
     pub status: String,
     pub steps: VecDeque<(i64, String)>,
     pub agents: Option<runner::AgentActivity>,
@@ -238,6 +239,7 @@ impl Composer {
     }
 
     pub fn reset_edit(&mut self) {
+        self.prompt_history = None;
         self.follow_up.edited();
         self.draft = TextEdit::new(&self.record.draft.text);
         self.draft.focused = true;
@@ -1515,6 +1517,100 @@ mod tests {
         assert_eq!(rt.state.selected.as_ref(), Some(&target));
         assert!(rt.presented("request/41").is_some());
         assert_eq!(rt.state.composers[&other].draft.text, "do this later");
+    }
+
+    fn press(rt: &mut rune::Runtime<App>, key: Key) {
+        rt.key(KeyEvent::from(key));
+        rt.frame(1. / 60.);
+    }
+
+    #[test]
+    fn prompt_history_steps_through_user_turns_and_resubmits_only_on_return() {
+        const RECENT: &str = "Run it again\nwith 🦀";
+        let mut rt = rune::App::new(spec(|| {
+            let mut s = session();
+            scenes::example_answer(&mut s);
+            let open = s.open.as_ref().unwrap();
+            let transcript = open.transcript.as_ref().unwrap();
+            s.composers.get_mut(&open.key).unwrap().preview =
+                Some(Preview::new(transcript, RECENT.to_owned()));
+            s
+        }))
+        .headless_runtime((1024., 740.), rune::Env::new(true, 1.));
+        let key = rt.state.selected.clone().unwrap();
+        let open = rt.state.open.as_ref().unwrap();
+        let transcript = open.transcript.as_ref().unwrap();
+        let first = transcript.first_user_text().unwrap().to_owned();
+        rt.frame(0.);
+        press(&mut rt, Key::Enter);
+        press(&mut rt, Key::Up);
+        assert_eq!(rt.state.composers[&key].draft.text, RECENT);
+        assert!(!rt.state.running(&key));
+        rt.update(|s, _| {
+            let open = s.open.as_mut().unwrap();
+            let mut t = open.transcript.as_ref().unwrap().clone();
+            std::sync::Arc::make_mut(&mut t)
+                .turns
+                .push(agent_history_lib::Turn {
+                    key: "recent".into(),
+                    role: Role::User,
+                    model: None,
+                    timestamp_ms: None,
+                    parts: vec![Part::Text {
+                        key: "text".into(),
+                        text: RECENT.into(),
+                    }],
+                });
+            open.set_transcript(t);
+        });
+        press(&mut rt, Key::Up);
+        assert_eq!(rt.state.composers[&key].draft.text, first);
+        press(&mut rt, Key::Up);
+        assert_eq!(rt.state.composers[&key].draft.text, first);
+        press(&mut rt, Key::Down);
+        assert_eq!(rt.state.composers[&key].record.draft.text, RECENT);
+        press(&mut rt, Key::Down);
+        assert!(rt.state.composers[&key].draft.text.is_empty());
+        press(&mut rt, Key::Up);
+        press(&mut rt, Key::Text("!".into()));
+        press(&mut rt, Key::Down);
+        assert_eq!(rt.state.composers[&key].draft.text, format!("{RECENT}!"));
+        assert!(!rt.state.running(&key));
+        press(&mut rt, Key::Enter);
+        let c = &rt.state.composers[&key];
+        assert_eq!(c.preview.as_ref().unwrap().prompt, format!("{RECENT}!"));
+        assert!(c.draft.text.is_empty() && c.prompt_history.is_none());
+    }
+
+    #[test]
+    fn prompt_history_respects_completion_selection_and_multiline_editing() {
+        let mut rt =
+            rune::App::new(spec(session)).headless_runtime((1024., 740.), rune::Env::new(true, 1.));
+        let key = rt.state.selected.clone().unwrap();
+        rt.frame(0.);
+        press(&mut rt, Key::Enter);
+        press(&mut rt, Key::Text("/".into()));
+        press(&mut rt, Key::Up);
+        let c = &rt.state.composers[&key];
+        assert_eq!(c.draft.text, "/");
+        assert_eq!(c.highlight, c.suggestions.len() - 1);
+        press(&mut rt, Key::Escape);
+        let text = "/notes\nnext";
+        press(&mut rt, Key::Text("notes\nnext".into()));
+        press(&mut rt, Key::Up);
+        let moved = &rt.state.composers[&key].draft;
+        assert_eq!(moved.text, text);
+        assert!(moved.focus <= "/notes".len());
+        rt.update(|s, _| s.composers.get_mut(&key).unwrap().draft.set_selection(2, 0));
+        press(&mut rt, Key::Up);
+        assert_eq!(rt.state.composers[&key].draft.text, text);
+        press(&mut rt, Key::Home);
+        press(&mut rt, Key::Up);
+        assert_ne!(rt.state.composers[&key].draft.text, text);
+        press(&mut rt, Key::Down);
+        let restored = &rt.state.composers[&key].draft;
+        assert_eq!(restored.text, text);
+        assert_eq!(restored.focus, 0);
     }
 
     #[test]

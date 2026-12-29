@@ -43,6 +43,7 @@ let revision = 0;
 let items = [];
 let cursor;
 let sharedDraft = "";
+let promptHistory;
 let connected = false;
 let namespace = "";
 let visiting = false;
@@ -510,6 +511,7 @@ function open(id) {
   revision++;
   closeSheets();
   current = id;
+  promptHistory = null;
   selection = null;
   attachments = [];
   showAttachments();
@@ -832,15 +834,69 @@ $("shared-draft").onclick = () => {
   draft.focus();
 };
 
-draft.oninput = () => {
+function saveDraft() {
   if (current) localStorage[key("draft")] = draft.value;
   grow();
   updateComposer();
   updateShared();
+}
+
+draft.oninput = () => {
+  promptHistory = null;
+  saveDraft();
 };
+
+const stepPrompt = guard(async (older) => {
+  const id = current;
+  const previous = promptHistory;
+  const { value, selectionStart } = draft;
+  const original = previous?.original ?? value;
+  const position = previous?.ordinal ?? Infinity;
+  const prompt = (item) => item.type === "user_message" && item.text.trim();
+  const before = (item) => item.ordinal < position && prompt(item);
+  const after = (item) => item.ordinal > position && prompt(item);
+  let next = older ? items.findLast(before) : items.find(after);
+  while (older && !next && cursor) {
+    const page = cursor;
+    await earlier();
+    if (
+      current !== id ||
+      promptHistory !== previous ||
+      draft.value !== value ||
+      draft.selectionStart !== selectionStart ||
+      draft.selectionEnd !== selectionStart ||
+      document.activeElement !== draft ||
+      cursor === page
+    )
+      return;
+    next = items.findLast(before);
+  }
+  if (older && !next) return;
+  promptHistory = next ? { original, ordinal: next.ordinal } : null;
+  draft.value = next?.text ?? original;
+  const caret = next ? draft.value.length : 0;
+  draft.setSelectionRange(caret, caret);
+  saveDraft();
+});
+
 draft.onkeydown = (event) => {
+  if (event.isComposing) return;
+  if (
+    (event.key === "ArrowUp" || (event.key === "ArrowDown" && promptHistory)) &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.shiftKey &&
+    draft.selectionStart === draft.selectionEnd &&
+    (draft.selectionStart === 0 ||
+      (promptHistory && draft.selectionStart === draft.value.length))
+  ) {
+    event.preventDefault();
+    stepPrompt(event.key === "ArrowUp");
+    return;
+  }
   const keyboard = matchMedia("(hover: hover) and (pointer: fine)").matches;
-  if (event.key !== "Enter" || event.isComposing) return;
+  if (event.key !== "Enter") return;
   if (event.metaKey || event.ctrlKey || (keyboard && !event.shiftKey)) {
     event.preventDefault();
     $("compose").requestSubmit();
@@ -944,7 +1000,10 @@ async function deliver(payload) {
     delete localStorage[receipt];
     if (localStorage[saved] === payload.text) delete localStorage[saved];
     if (current === id) {
-      if (draft.value === payload.text) draft.value = "";
+      if (draft.value === payload.text) {
+        draft.value = "";
+        promptHistory = null;
+      }
       grow();
       selection = null;
       feed.scrollTop = feed.scrollHeight;

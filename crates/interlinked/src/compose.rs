@@ -1,10 +1,11 @@
-use agent_history_lib::Harness;
+use agent_history_lib::{Harness, Part, Role, Transcript, Turn};
 use rune::{TextEdit, Tx};
 use std::path::{Path, PathBuf};
 
 use crate::catalog::SessionKey;
 use crate::conversation::Composer;
 use crate::models::Tab;
+use crate::shortcuts::PromptStep;
 use crate::state::App;
 use crate::workers::Message;
 use crate::workspace::{Draft, Kind, Panel};
@@ -54,6 +55,22 @@ impl Suggestion {
             Self::Reference(name, _) => name.clone(),
         }
     }
+}
+
+pub(crate) struct PromptHistory {
+    draft: TextEdit,
+    turn: usize,
+}
+
+pub(crate) fn prompt_text(turn: &Turn) -> String {
+    turn.parts
+        .iter()
+        .filter_map(|p| match p {
+            Part::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 fn token(edit: &TextEdit) -> Option<&str> {
@@ -187,9 +204,80 @@ impl Composer {
         self.record.steering_index = Some(index);
         Ok(())
     }
+
+    fn adjacent_prompt(
+        &self,
+        transcript: &Transcript,
+        step: PromptStep,
+    ) -> Option<(usize, String)> {
+        let end = transcript.turns.len();
+        let cursor = self.prompt_history.as_ref().map_or(end + 1, |h| h.turn);
+        let prompt_at = |index: usize| {
+            let text = match transcript.turns.get(index) {
+                Some(turn) if turn.role == Role::User => prompt_text(turn),
+                Some(_) => return None,
+                None => self.preview.as_ref()?.pending(transcript).0.to_owned(),
+            };
+            (!text.trim().is_empty()).then_some((index, text))
+        };
+        match step {
+            PromptStep::Older => (0..cursor.min(end + 1)).rev().find_map(prompt_at),
+            PromptStep::Newer => (cursor + 1..=end).find_map(prompt_at),
+        }
+    }
 }
 
 impl App {
+    pub fn step_prompt(&mut self, key: &SessionKey, step: PromptStep) -> bool {
+        let Some(c) = self.composers.get_mut(key) else {
+            return false;
+        };
+        if c.draft.is_composing() {
+            return false;
+        }
+        let n = c.suggestions.len();
+        if n > 0 {
+            c.highlight = match step {
+                PromptStep::Older => (c.highlight + n - 1) % n,
+                PromptStep::Newer => (c.highlight + 1) % n,
+            };
+            return true;
+        }
+        let at_start = c.draft.focus == 0;
+        let at_recalled_end = c.prompt_history.is_some() && c.draft.focus == c.draft.text.len();
+        if c.draft.anchor != c.draft.focus || !(at_start || at_recalled_end) {
+            return false;
+        }
+        let Some(transcript) = self
+            .open
+            .as_ref()
+            .filter(|o| o.key == *key)
+            .and_then(|o| o.transcript.as_deref())
+        else {
+            return false;
+        };
+        if let Some((turn, text)) = c.adjacent_prompt(transcript, step) {
+            let draft = std::mem::replace(&mut c.draft, TextEdit::new(text));
+            if let Some(history) = &mut c.prompt_history {
+                history.turn = turn;
+            } else {
+                c.prompt_history = Some(Box::new(PromptHistory { draft, turn }));
+            }
+            c.draft.focused = true;
+        } else if step == PromptStep::Newer {
+            let Some(history) = c.prompt_history.take() else {
+                return false;
+            };
+            c.draft = history.draft;
+        } else {
+            return c.prompt_history.is_some();
+        }
+        c.follow_up.edited();
+        c.request += 1;
+        self.save_draft(key);
+        true
+    }
+
     pub fn insert_text(&mut self, key: &SessionKey, text: &str) {
         if let Some(c) = self.composers.get_mut(key) {
             c.draft.insert_user(text);
@@ -203,6 +291,7 @@ impl App {
         let Some(c) = self.composers.get_mut(key) else {
             return;
         };
+        c.prompt_history = None;
         c.follow_up.edited();
         c.request += 1;
         c.suggestions.clear();
@@ -580,6 +669,7 @@ impl App {
             self.toast("Send your first message before branching", None, true);
             return true;
         }
+        c.prompt_history = None;
         let branch = matches!(cmd, "side" | "fork" | "delegate");
         let args = if cmd == "visual" {
             crate::visual::request(&args)

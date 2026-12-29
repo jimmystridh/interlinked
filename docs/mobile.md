@@ -36,6 +36,7 @@ Interlinked runs Tailscale Serve only while it needs it, and stops it on exit. K
 - **The Session menu** has files, Git, terminal, permissions, related Sessions, fork, snooze, archive, rewind, and sending with a fresh context.
 - **Terminal** is a full terminal that fits the screen. The key bar has Esc, Tab, Ctrl, arrows and other keys that phone keyboards lack. Hold an arrow to repeat it. The menu has text size, select and copy, restart and end. A shell keeps running when you leave, and you return to it with its recent output.
 - **Drafts** stay on the phone until you send them. A draft on the computer shows above the message box. **Move draft to the computer** goes the other way.
+- **Prompt history** works with a hardware keyboard. Press ↑ in an empty message box or at the start of a draft to recall the last prompt in this Session. Press ↑ again for older prompts or ↓ to return to your draft. Edit or send the text when ready.
 
 A disconnected phone leaves the work running. When it returns it fetches a fresh snapshot. If a message couldn't be confirmed, the app keeps it and offers **Retry**, which never sends it twice.
 

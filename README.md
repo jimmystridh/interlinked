@@ -86,7 +86,10 @@ ungroup its sessions. Paired phones share your stars.
 1. Select a row or use **⌘K** to find a session by title, project, message,
    ID, remote operating system or SSH destination.
 2. Click the message box or press **Return** to focus it. **Shift-Return**
-   inserts a line break. **Return** or the up arrow sends the message.
+   inserts a line break. Press **Return** or click the arrow button to send.
+   In an empty box, press **↑** to recall your last prompt. Keep pressing
+   **↑** for older prompts in this session or **↓** to go forward. You can
+   edit a recalled prompt before sending it again.
 3. Review any tool requests, then **Allow once** or **Decline**. **Stop**
    interrupts the running turn. You can switch to another session and come
    back. Drafts and queued messages are saved locally.

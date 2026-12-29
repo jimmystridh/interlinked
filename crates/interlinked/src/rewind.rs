@@ -1,4 +1,4 @@
-use agent_history_lib::{Part, Role};
+use agent_history_lib::Role;
 use anyhow::{bail, ensure, Result};
 use interlinked_host::protocol::{Event, Request};
 use interlinked_host::rewind::{self, Preview};
@@ -64,15 +64,7 @@ impl App {
         else {
             return;
         };
-        let prompt = t.turns[i]
-            .parts
-            .iter()
-            .filter_map(|p| match p {
-                Part::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        let prompt = crate::compose::prompt_text(&t.turns[i]);
         let Some(cwd) = open.meta.path.clone() else {
             return;
         };
@@ -229,7 +221,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_history_lib::Turn;
+    use agent_history_lib::{Part, Turn};
 
     #[test]
     fn preview_shows_alternatives_before_a_separate_restore_confirmation() {

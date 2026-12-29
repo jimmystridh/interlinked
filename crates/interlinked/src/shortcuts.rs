@@ -926,6 +926,23 @@ impl App {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PromptStep {
+    Older,
+    Newer,
+}
+
+pub fn prompt_step(event: &KeyEvent) -> Option<PromptStep> {
+    if event.mods != rune::Mods::default() {
+        return None;
+    }
+    match event.key {
+        Key::Up => Some(PromptStep::Older),
+        Key::Down => Some(PromptStep::Newer),
+        _ => None,
+    }
+}
+
 pub fn suggestion_action(event: &KeyEvent) -> Option<bool> {
     let mods = event.mods;
     if mods.ctrl || mods.cmd || mods.shift || mods.alt {

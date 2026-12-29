@@ -356,6 +356,9 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                     }
                 })
                 .on_key_preview(move |s: &mut App, event, tx| {
+                    if let Some(step) = crate::shortcuts::prompt_step(event) {
+                        return s.step_prompt(&steer, step);
+                    }
                     if let Some(accept) = crate::shortcuts::suggestion_action(event) {
                         if let Some((id, _)) = s.composers.get(&steer).and_then(|c| c.suggestion())
                         {
@@ -382,15 +385,12 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                         .get_mut(&escape)
                         .filter(|c| !c.suggestions.is_empty())
                     {
-                        let n = c.suggestions.len();
                         let selected = c.highlight;
                         match event.key {
                             Key::Escape => {
                                 c.suggestions.clear();
                                 c.request += 1;
                             }
-                            Key::Down => c.highlight = (selected + 1) % n,
-                            Key::Up => c.highlight = (selected + n - 1) % n,
                             Key::Tab | Key::Enter => s.pick_suggestion(&escape, selected),
                             _ => return false,
                         }
