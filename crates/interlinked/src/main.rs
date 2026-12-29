@@ -264,16 +264,6 @@ fn spec(init: fn() -> App) -> AppSpec<App> {
     }
 }
 
-/// A bundled app gets its icon from `Interlinked.app`; `cargo run` would
-/// otherwise show the generic executable icon in the Dock.
-fn show_icon_when_unbundled() {
-    let bundled = std::env::current_exe()
-        .is_ok_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"));
-    if !bundled {
-        let _ = rune::set_app_icon(include_bytes!("../assets/AppIcon.icns").as_slice());
-    }
-}
-
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--browser-mcp") {
         if let Err(e) = interlinked_host::browser::stdio() {
@@ -311,7 +301,9 @@ fn main() {
     } else {
         None
     };
-    show_icon_when_unbundled();
+    if let Err(error) = rune::set_app_icon(include_bytes!("../assets/AppIcon.icns").as_slice()) {
+        eprintln!("Could not set the Dock icon: {error}");
+    }
     let chrome = Chrome {
         full_size_content: true,
         traffic_lights: Some((16.0, 25.0)),
