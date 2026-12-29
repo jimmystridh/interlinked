@@ -75,11 +75,20 @@ pub(super) async fn serve(
     store: Store,
     mut stop: oneshot::Receiver<()>,
 ) -> Result<()> {
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("Cannot listen on {addr}"))?;
-    let addr = listener.local_addr()?;
     let managed = store.pair_mobile || store.grant.as_ref().is_some_and(|g| g.mobile);
+    // Tailscale Serve claims this port for a mobile grant, so one tailnet rule covers either client.
+    let listener = if managed && !cfg!(test) {
+        None
+    } else {
+        Some(
+            tokio::net::TcpListener::bind(addr)
+                .await
+                .with_context(|| format!("Cannot listen on {addr}"))?,
+        )
+    };
+    let addr = listener
+        .as_ref()
+        .map_or(Ok(addr), tokio::net::TcpListener::local_addr)?;
     let site = tokio::select! {
         _=&mut stop=>return Ok(()),
         result=super::mobile::prepare(managed)=>result?,
@@ -175,12 +184,22 @@ pub(super) async fn serve(
         }
         true
     });
+    let direct = async {
+        let Some(listener) = listener else {
+            return std::future::pending().await;
+        };
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+    };
     tokio::select! {
         biased;
         _ = &mut stop => Ok(()),
         result = mobile => result,
         result = watch_address(addr), if !cfg!(test) => result,
-        result = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()) => Ok(result?),
+        result = direct => Ok(result?),
         _ = async {
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;

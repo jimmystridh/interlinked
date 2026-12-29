@@ -227,6 +227,7 @@ fn remote(s: &App, k: &'static Kit) -> El {
         body = if let Some(code) = &remote.mobile_code {
             body.child(note(k,"Scan with your camera, then tap Pair this device. To install, add to your Home Screen first, open Interlinked there and enter this code within 5 minutes."))
                 .child(title(k,format!("Pairing code   {}  {}  {}",&code[..4],&code[4..8],&code[8..])))
+                .child(note(k,format!("If the page times out, allow this phone to reach TCP {} on this Mac in your Tailscale access controls.",remote.address.map_or(0,|a|a.port()))))
         } else if remote.mobile_url.is_some() {
             body.child(note(
                 k,

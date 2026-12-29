@@ -10,9 +10,8 @@ use axum::{
 use std::net::SocketAddr;
 
 pub(super) const PORT: u16 = 3775;
-const HTTPS_PORT: &str = "8443";
 
-fn authority(status: &serde_json::Value) -> Result<String> {
+fn authority(status: &serde_json::Value, port: u16) -> Result<String> {
     let name = status["Self"]["DNSName"]
         .as_str()
         .unwrap_or_default()
@@ -27,20 +26,20 @@ fn authority(status: &serde_json::Value) -> Result<String> {
             .is_some_and(|domains| domains.iter().any(|d| d == name)),
         "Enable HTTPS certificates in your tailnet’s DNS settings, then try again."
     );
-    Ok(format!("{name}:{HTTPS_PORT}"))
+    Ok(format!("{name}:{port}"))
 }
 
-fn port_busy(config: &serde_json::Value) -> bool {
-    !config["TCP"][HTTPS_PORT].is_null()
+fn port_busy(config: &serde_json::Value, port: u16) -> bool {
+    !config["TCP"][port.to_string()].is_null()
         || config["AllowFunnel"].as_object().is_some_and(|routes| {
             routes
                 .iter()
-                .any(|(host, on)| host.ends_with(":8443") && on == true)
+                .any(|(host, on)| host.ends_with(&format!(":{port}")) && on == true)
         })
         || ["Foreground", "Services"].iter().any(|key| {
             config[*key]
                 .as_object()
-                .is_some_and(|entries| entries.values().any(port_busy))
+                .is_some_and(|entries| entries.values().any(|v| port_busy(v, port)))
         })
 }
 
@@ -66,17 +65,18 @@ pub(super) struct Proxy {
 impl Proxy {
     pub async fn start() -> Result<Self> {
         use std::process::Stdio;
-        let authority = authority(&inspect(&["status", "--json"]).await?)?;
+        let port = super::port();
+        let authority = authority(&inspect(&["status", "--json"]).await?, port)?;
         let config = inspect(&["serve", "status", "--json"]).await?;
         ensure!(
-            !port_busy(&config),
-            "Tailscale port 8443 is already in use. Existing routes were left alone."
+            !port_busy(&config, port),
+            "Tailscale port {port} is already in use. Existing routes were left alone."
         );
         let mut command = tokio::process::Command::from(super::tailscale_command()?);
         let mut child = command
             .args([
                 "serve",
-                &format!("--https={HTTPS_PORT}"),
+                &format!("--https={port}"),
                 &format!("http://127.0.0.1:{PORT}"),
             ])
             .kill_on_drop(true)
@@ -275,18 +275,19 @@ mod tests {
         use serde_json::json;
         let mut status =
             json!({"BackendState":"Running","Self":{"DNSName":"desk.private.ts.net."}});
-        assert!(authority(&status).is_err());
+        assert!(authority(&status, 3774).is_err());
         status["CertDomains"] = json!(["desk.private.ts.net"]);
-        let host = authority(&status).unwrap();
-        assert_eq!(host, "desk.private.ts.net:8443");
-        let config = json!({"Foreground":{"test":{"TCP":{"8443":{"HTTPS":true}},"Web":{(host.clone()):{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3775"}}}}}}});
-        assert!(port_busy(&config));
+        let host = authority(&status, 3774).unwrap();
+        assert_eq!(host, "desk.private.ts.net:3774");
+        let config = json!({"Foreground":{"test":{"TCP":{"3774":{"HTTPS":true}},"Web":{(host.clone()):{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3775"}}}}}}});
+        assert!(port_busy(&config, 3774));
         assert!(has_proxy(&config, &host));
-        assert!(!has_proxy(&config, "another.ts.net:8443"));
+        assert!(!has_proxy(&config, "another.ts.net:3774"));
         assert!(port_busy(
-            &json!({"AllowFunnel":{"desk.private.ts.net:8443":true}})
+            &json!({"AllowFunnel":{"desk.private.ts.net:3774":true}}),
+            3774
         ));
-        assert!(!port_busy(&json!({"TCP":{"443":{"HTTPS":true}}})));
+        assert!(!port_busy(&json!({"TCP":{"443":{"HTTPS":true}}}), 3774));
     }
     #[tokio::test]
     async fn only_the_configured_https_origin_can_use_the_proxy() {
