@@ -656,6 +656,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 let toggle = key.clone();
                 let mut area = col()
                     .key(format!("approval/{}", request.id))
+                    .selection_group(request.prompt.needs_answer())
                     .w_full()
                     .mb(6.)
                     .padding(10.)
@@ -667,6 +668,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 header = header
                     .child(
                         text(request.title.clone())
+                            .selectable(request.prompt.needs_answer())
                             .truncate()
                             .grow(1.)
                             .min_w(0.)
@@ -905,6 +907,7 @@ fn approval(
                     })
                     .child(
                         text(option.label.clone())
+                            .selectable(true)
                             .font(k.ty.ui_medium)
                             .color(k.c.text_base)
                             .wrap_anywhere(),
@@ -912,6 +915,7 @@ fn approval(
                 if !option.description.trim().is_empty() && option.description != option.label {
                     choice = choice.child(
                         text(option.description.clone())
+                            .selectable(true)
                             .font(k.ty.ui)
                             .color(k.c.text_muted)
                             .wrap_anywhere(),
@@ -1020,6 +1024,88 @@ pub fn preview(s: &App, open: &OpenSession, k: &'static Kit) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copying_question_text_does_not_choose_an_answer() {
+        let mut rt = rune::App::new(crate::spec(|| {
+            let mut s = crate::demo_app(false);
+            let (_, show) = crate::scenes::SCENES
+                .iter()
+                .find(|(name, _)| *name == "question")
+                .unwrap();
+            show(&mut s);
+            s
+        }))
+        .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        let key = rt.state.selected.clone().unwrap();
+        let (answer, mut response) = tokio::sync::oneshot::channel();
+        let c = rt.state.composers.get_mut(&key).unwrap();
+        c.approvals.front_mut().unwrap().answer = answer;
+        c.answer_input = rune::TextEdit::new("My answer");
+        c.answer_input.focused = true;
+        for _ in 0..15 {
+            rt.frame(1. / 60.);
+        }
+
+        let command = |rt: &mut rune::Runtime<App>, ch| {
+            rt.key(rune::KeyEvent {
+                key: Key::Command(ch),
+                mods: rune::Mods {
+                    cmd: true,
+                    ..Default::default()
+                },
+            });
+            rt.frame(1. / 60.);
+        };
+        let elements = rt.elements();
+        let text_start = |text: &str| {
+            let [x, y, _, h] = elements
+                .iter()
+                .find(|e| e.text.as_deref() == Some(text))
+                .unwrap()
+                .rect;
+            (x + 1., y + h / 2.)
+        };
+        let question = "Which tests should I run before submitting the fix?";
+        for text in [question, "Webhook tests"] {
+            let (x, y) = text_start(text);
+            rt.pointer_down(x, y);
+            rt.pointer_move(x + 30., y);
+            rt.pointer_up(x + 30., y);
+            rt.frame(1. / 60.);
+            command(&mut rt, 'c');
+            let copied = clipboard.text().expect("copied part of the text");
+            assert!((1..text.len()).contains(&copied.len()));
+            assert!(text.starts_with(copied.as_str()));
+        }
+        command(&mut rt, 'a');
+        command(&mut rt, 'c');
+        assert_eq!(
+            clipboard.text().unwrap().as_str(),
+            format!(
+                "Test coverage\n{question}\nWebhook tests\nCheck signatures and event delivery.\n\
+                     Full suite\nInclude the integration tests."
+            )
+        );
+        assert_eq!(rt.state.composers[&key].answer_input.text, "My answer");
+        assert_eq!(
+            response.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        );
+
+        let (x, y) = text_start("Webhook tests");
+        let x = x + 50.;
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+        assert_eq!(
+            response.try_recv(),
+            Ok(Reply::Answer("Webhook tests".into()))
+        );
+    }
 
     #[test]
     fn mcp_confirmation_is_clickable_without_editing_the_draft() {
