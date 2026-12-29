@@ -114,116 +114,80 @@ pub fn rename_session(file: &Path, new_summary: &str) -> Result<SessionAction> {
     })
 }
 
-/// Move a session to a different project directory (change its cwd).
-/// This updates the metadata in the file and moves it to the appropriate directory.
+/// Change the recorded Working directory and keep Claude's Child Sessions
+/// beside the parent transcript.
 pub fn repath_session(file: &Path, new_cwd: &str, projects_dir: &Path) -> Result<SessionAction> {
-    if !file.exists() {
-        return Err(HistoryError::SessionNotFound(file.to_path_buf()));
-    }
-
     let new_cwd = new_cwd.trim();
     if new_cwd.is_empty() {
         return Err(HistoryError::EmptyPath);
     }
-
-    let file_name = file
+    compute_relative_path(file, projects_dir)?;
+    let name = file
         .file_name()
-        .ok_or_else(|| HistoryError::InvalidPath(file.to_path_buf()))?;
-
-    let new_dir_name = encode_path_to_dir_name(new_cwd);
-    let new_dir = projects_dir.join(&new_dir_name);
-
-    fs::create_dir_all(&new_dir)?;
-
-    let new_file_path = new_dir.join(file_name);
-
-    if new_file_path.exists() && new_file_path != file {
-        return Err(HistoryError::DestinationExists(new_file_path));
-    }
-
-    if new_file_path == file {
-        // Only update metadata, don't move file
-        let parent = file.parent().unwrap_or_else(|| Path::new("."));
-        let temp_uuid = generate_uuid();
-        let temp_path = parent.join(format!(".repath-{}.tmp", temp_uuid));
-
-        {
-            let source = File::open(file)?;
-            let reader = BufReader::new(source);
-            let mut dest = File::create(&temp_path)?;
-
-            let metadata_json = serde_json::json!({
-                "type": "metadata",
-                "cwd": new_cwd
-            });
-            writeln!(dest, "{}", metadata_json)?;
-
-            for line in reader.lines() {
-                let line = line?;
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
-                    if v.get("type").and_then(|x| x.as_str()) == Some("metadata") {
-                        if let Some(obj) = v.as_object() {
-                            let has_only_path_fields = obj.keys().all(|k| {
-                                matches!(k.as_str(), "type" | "cwd" | "workspace" | "path")
-                            });
-                            if has_only_path_fields {
-                                continue;
-                            }
-                        }
-                    }
-                }
-                writeln!(dest, "{}", line)?;
+        .ok_or_else(|| HistoryError::InvalidPath(file.into()))?;
+    let dir = projects_dir.join(encode_path_to_dir_name(new_cwd));
+    let target = dir.join(name);
+    let children = file.with_extension("");
+    let target_children = target.with_extension("");
+    if target != file {
+        for path in [&target, &target_children] {
+            if path.try_exists()? || path.is_symlink() {
+                return Err(HistoryError::DestinationExists(path.to_owned()));
             }
         }
+    }
 
-        fs::rename(&temp_path, file)?;
+    let source = File::open(file)?;
+    fs::create_dir_all(&dir)?;
+    let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
+    let metadata = serde_json::json!({"type": "metadata", "cwd": new_cwd});
+    writeln!(staged, "{metadata}")?;
+    for line in BufReader::new(source).lines() {
+        let line = line?;
+        if !line.trim().is_empty() {
+            let record: serde_json::Value = serde_json::from_str(&line)?;
+            let Some(kind) = record["type"].as_str() else {
+                return Err(HistoryError::UnrecognisedStorage(
+                    "Claude Code",
+                    "missing record type".into(),
+                ));
+            };
+            if kind == "metadata"
+                && record.as_object().is_some_and(|obj| {
+                    obj.keys()
+                        .all(|k| matches!(k.as_str(), "type" | "cwd" | "workspace" | "path"))
+                })
+            {
+                continue;
+            }
+        }
+        writeln!(staged, "{line}")?;
+    }
+    staged.as_file().sync_all()?;
 
-        Ok(SessionAction {
-            original_path: file.to_path_buf(),
-            new_path: file.to_path_buf(),
-        })
+    if target == file {
+        staged.persist(&target).map_err(|e| e.error)?;
     } else {
-        // Move file to new directory with updated metadata
-        let temp_uuid = generate_uuid();
-        let temp_path = new_dir.join(format!(".repath-{}.tmp", temp_uuid));
-
-        {
-            let source = File::open(file)?;
-            let reader = BufReader::new(source);
-            let mut dest = File::create(&temp_path)?;
-
-            let metadata_json = serde_json::json!({
-                "type": "metadata",
-                "cwd": new_cwd
-            });
-            writeln!(dest, "{}", metadata_json)?;
-
-            for line in reader.lines() {
-                let line = line?;
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
-                    if v.get("type").and_then(|x| x.as_str()) == Some("metadata") {
-                        if let Some(obj) = v.as_object() {
-                            let has_only_path_fields = obj.keys().all(|k| {
-                                matches!(k.as_str(), "type" | "cwd" | "workspace" | "path")
-                            });
-                            if has_only_path_fields {
-                                continue;
-                            }
-                        }
-                    }
-                }
-                writeln!(dest, "{}", line)?;
+        let move_children = children.try_exists()?;
+        staged.persist_noclobber(&target).map_err(|e| e.error)?;
+        if move_children {
+            if let Err(error) = fs::rename(&children, &target_children) {
+                fs::remove_file(&target)?;
+                return Err(error.into());
             }
         }
-
-        fs::rename(&temp_path, &new_file_path)?;
-        fs::remove_file(file)?;
-
-        Ok(SessionAction {
-            original_path: file.to_path_buf(),
-            new_path: new_file_path,
-        })
+        if let Err(error) = fs::remove_file(file) {
+            if move_children {
+                fs::rename(&target_children, &children)?;
+            }
+            fs::remove_file(&target)?;
+            return Err(error.into());
+        }
     }
+    Ok(SessionAction {
+        original_path: file.into(),
+        new_path: target,
+    })
 }
 
 /// Duplicate a session file with a new UUID and marked as a copy.
@@ -313,6 +277,41 @@ mod tests {
         assert!(new_content.contains("New summary"));
         assert!(!new_content.contains("Old summary"));
         assert!(new_content.contains("Hello"));
+    }
+
+    #[test]
+    fn repath_refuses_malformed_records_and_existing_child_directories() {
+        let tmp = TempDir::new().unwrap();
+        let projects = tmp.path();
+        let session = create_test_session(projects, "session", "broken json");
+        assert!(repath_session(&session, "/new", projects).is_err());
+        assert_eq!(fs::read_to_string(&session).unwrap(), "broken json");
+        let target = projects.join("-new/session.jsonl");
+        assert!(!target.exists());
+
+        fs::write(&session, r#"{"type":"user","cwd":"/old"}"#).unwrap();
+        fs::create_dir_all(target.with_extension("")).unwrap();
+        assert!(matches!(
+            repath_session(&session, "/new", projects),
+            Err(HistoryError::DestinationExists(_))
+        ));
+        assert!(session.exists());
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn repath_replaces_only_the_directory_metadata_in_the_same_encoded_folder() {
+        let tmp = TempDir::new().unwrap();
+        let encoded = tmp.path().join("-my-project");
+        fs::create_dir(&encoded).unwrap();
+        let content = "{\"type\":\"metadata\",\"cwd\":\"/my_project\"}\n{\"type\":\"user\",\"message\":\"look in /my_project\"}\n";
+        let session = create_test_session(&encoded, "session", content);
+        let result = repath_session(&session, "/my-project", tmp.path()).unwrap();
+        assert_eq!(result.new_path, session);
+        let updated = fs::read_to_string(&session).unwrap();
+        assert_eq!(updated.matches("metadata").count(), 1);
+        assert!(updated.contains("/my-project"));
+        assert!(updated.contains("look in /my_project"));
     }
 
     #[test]

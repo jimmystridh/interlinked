@@ -42,7 +42,7 @@ remains authoritative for the native Transcript.
   - rename puts a single `{"type":"summary"}` record first and drops older ones;
   - archive moves the file to the archive folder;
   - duplicate copies it with a new id;
-  - repath moves it to the new encoded-cwd folder and adds a metadata record with the new `cwd`.
+  - repath backs up the transcript under `backups/claude/<id>/`, validates the JSONL records, and replaces the directory metadata with the new `cwd`. The transcript and its companion directory, including Child Sessions, move together to the new encoded folder. Existing destination files or companion directories block the move.
 - Claude Code versions with a Session registry write `sessions/<pid>.json` next to `projects/`. Interlinked matches `sessionId` and the live PID, using process start information when available to reject reused PIDs. An idle terminal can still write to its Session. This check is best effort when a client does not register its Session. See [Claude Code's guidance on concurrent resumes](https://code.claude.com/docs/en/sessions).
 - Resume: `claude --resume <id>`, run in the session's directory.
 

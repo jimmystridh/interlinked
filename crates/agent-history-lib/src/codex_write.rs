@@ -10,7 +10,7 @@ use fs2::FileExt;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use crate::codex_store::{existing_rollout, open_state_db, CodexHome};
@@ -292,18 +292,17 @@ impl CodexWriter {
         let result = (|| -> Result<()> {
             let tx = conn.transaction()?;
             for thread in &ids {
-                let Ok(rollout) = self.rollout_of(&tx, thread) else {
-                    continue;
-                };
-                if rollout.extension().is_some_and(|ext| ext == "zst") {
+                let rollout = self.rollout_of(&tx, thread)?;
+                if rollout.starts_with(self.home.archived_dir())
+                    || rollout.extension().is_some_and(|ext| ext == "zst")
+                {
                     return Err(HistoryError::Unsupported(
                         "unarchive this session before changing its directory".into(),
                     ));
                 }
+                let staged = stage_repath(&rollout, thread, new_cwd)?;
                 let backup = self.backup(thread, &rollout)?;
-                let staged = rollout.with_extension("jsonl.agent-history-tmp");
-                rewrite_rollout(&rollout, &staged, |line| with_new_cwd(line, new_cwd))?;
-                fs::rename(&staged, &rollout)?;
+                staged.persist(&rollout).map_err(|e| e.error)?;
                 rewritten.push((backup, rollout));
                 update_one(
                     &tx,
@@ -315,17 +314,20 @@ impl CodexWriter {
             Ok(())
         })();
         if let Err(error) = result {
+            let mut rollback = Ok(());
             for (backup, rollout) in &rewritten {
-                let _ = fs::copy(backup, rollout);
+                rollback = rollback.and(restore_rollout(backup, rollout));
             }
+            rollback?;
             return Err(error);
         }
         Ok(CodexChange {
             id: id.into(),
             rollout: rewritten
-                .first()
-                .map(|(_, rollout)| rollout.clone())
-                .unwrap_or_default(),
+                .into_iter()
+                .next()
+                .expect("family includes the selected session")
+                .1,
         })
     }
 
@@ -486,35 +488,57 @@ fn rewrite_rollout(source: &Path, target: &Path, map: impl Fn(&str) -> String) -
     Ok(())
 }
 
-/// A rollout line with its recorded Working directory replaced, or the line
-/// unchanged when it records none.
-fn with_new_cwd(line: &str, new_cwd: &str) -> String {
-    let Ok(mut v) = serde_json::from_str::<Value>(line) else {
-        return line.to_string();
-    };
-    let line_type = v.get("type").and_then(Value::as_str).unwrap_or("");
-    if !matches!(line_type, "session_meta" | "turn_context") {
-        return line.to_string();
-    }
-    let Some(payload) = v.get_mut("payload").and_then(Value::as_object_mut) else {
-        return line.to_string();
-    };
-    let old = payload.get("cwd").and_then(Value::as_str).map(String::from);
-    if old.is_none() {
-        return line.to_string();
-    }
-    payload.insert("cwd".into(), Value::String(new_cwd.into()));
-    if let Some(roots) = payload
-        .get_mut("runtime_workspace_roots")
-        .and_then(Value::as_array_mut)
-    {
-        for root in roots.iter_mut() {
-            if root.as_str() == old.as_deref() {
-                *root = Value::String(new_cwd.into());
+fn stage_repath(rollout: &Path, id: &str, new_cwd: &str) -> Result<tempfile::NamedTempFile> {
+    let dir = rollout
+        .parent()
+        .ok_or_else(|| HistoryError::InvalidPath(rollout.into()))?;
+    let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+    let mut header = false;
+    for line in crate::codex_store::rollout_lines(rollout)?.lines() {
+        let line = line?;
+        let mut record: Value = serde_json::from_str(&line)?;
+        let kind = record["type"].as_str();
+        if !header {
+            if kind != Some("session_meta") || record["payload"]["id"].as_str() != Some(id) {
+                return Err(HistoryError::UnrecognisedStorage(
+                    "Codex",
+                    "session header does not match the selected session".into(),
+                ));
+            }
+            header = true;
+        }
+        if !matches!(kind, Some("session_meta" | "turn_context")) {
+            writeln!(staged, "{line}")?;
+            continue;
+        }
+        let Some(old) = record["payload"]["cwd"].as_str().map(String::from) else {
+            return Err(HistoryError::UnrecognisedStorage(
+                "Codex",
+                "missing working directory".into(),
+            ));
+        };
+        let payload = &mut record["payload"];
+        payload["cwd"] = new_cwd.into();
+        if let Some(roots) = payload
+            .get_mut("runtime_workspace_roots")
+            .and_then(Value::as_array_mut)
+        {
+            for root in roots {
+                if root.as_str() == Some(&old) {
+                    *root = new_cwd.into();
+                }
             }
         }
+        writeln!(staged, "{record}")?;
     }
-    v.to_string()
+    if !header {
+        return Err(HistoryError::UnrecognisedStorage(
+            "Codex",
+            "empty rollout".into(),
+        ));
+    }
+    staged.as_file().sync_all()?;
+    Ok(staged)
 }
 
 /// Inserts a copy of a `threads` row, carrying over every column Codex has,
@@ -673,6 +697,36 @@ mod tests {
             .expect("backup dir")
             .collect();
         assert_eq!(backups.len(), 1, "original rollout backed up");
+    }
+
+    #[test]
+    fn repath_refuses_a_missing_or_mismatched_rollout() {
+        let f = fixture();
+        assert!(f.writer.repath("unknown", "/new").is_err());
+        let unrelated = r#"{"type":"session_meta","payload":{"id":"other","cwd":"/old"}}"#;
+        fs::write(&f.rollout, unrelated).unwrap();
+        assert!(f.writer.repath(ID, "/new").is_err());
+        assert_eq!(fs::read_to_string(&f.rollout).unwrap(), unrelated);
+        assert_eq!(read_thread(&f.home, ID).unwrap().cwd, "/old");
+    }
+
+    #[test]
+    fn repath_rolls_back_the_parent_when_a_child_is_unreadable() {
+        let f = fixture();
+        let original = fs::read(&f.rollout).unwrap();
+        let child = f.rollout.with_file_name("child.jsonl");
+        fs::write(&child, "torn record").unwrap();
+        insert_thread(&f.conn, "child", &child, "/old", "sub");
+        f.conn
+            .execute(
+                "INSERT INTO thread_spawn_edges VALUES (?1, 'child', 'done')",
+                [ID],
+            )
+            .unwrap();
+        assert!(f.writer.repath(ID, "/new").is_err());
+        assert_eq!(fs::read(&f.rollout).unwrap(), original);
+        assert_eq!(read_thread(&f.home, ID).unwrap().cwd, "/old");
+        assert_eq!(read_thread(&f.home, "child").unwrap().cwd, "/old");
     }
 
     #[test]

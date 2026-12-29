@@ -216,6 +216,14 @@ impl AgentHistory {
                 .repath(&meta.id, new_cwd)
                 .map(Into::into),
             _ => {
+                let id = meta
+                    .file
+                    .file_stem()
+                    .ok_or_else(|| HistoryError::InvalidPath(meta.file.clone()))?;
+                let backups = self.data_dir().join("backups/claude").join(id);
+                std::fs::create_dir_all(&backups)?;
+                let backup = backups.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+                std::fs::copy(&meta.file, backup)?;
                 let action = repath_session(&meta.file, new_cwd, self.claude_projects_dir())?;
                 Ok(self.claude_outcome(meta, action.new_path))
             }
