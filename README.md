@@ -1,8 +1,6 @@
-<p align="center">
-  <img src="docs/images/icon.png" width="104" height="104" alt="">
-</p>
-
-<h1 align="center">Interlinked</h1>
+<h1 align="center">
+  <img src="docs/images/logo.svg" width="100%" alt="Within Cells Interlinked">
+</h1>
 
 Start a Codex, Claude Code or Antigravity session on your Mac or pick an existing one
 and send the next message in its recorded working directory. You can switch projects while it works, see tool calls,

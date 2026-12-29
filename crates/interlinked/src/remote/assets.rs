@@ -36,7 +36,6 @@ files! {
     "/terminal.js" => "terminal.js", JS;
     "/transcript.js" => "transcript.js", JS;
     "/work.js" => "work.js", JS;
-    "/icon.svg" => "icon.svg", SVG;
     "/vendor/addon-fit.js" => "vendor/addon-fit.js", JS;
     "/vendor/marked.js" => "vendor/marked.js", JS;
     "/vendor/xterm.css" => "vendor/xterm.css", CSS;
@@ -45,7 +44,6 @@ files! {
 }
 
 const WORKER: &str = include_str!("mobile/worker.js");
-/// iOS ignores SVG icons on the Home Screen.
 const HOME_ICON: &[u8] = include_bytes!("mobile/icon.png");
 const FONT_FILES: [&str; 3] = ["inter.ttf", "mono.ttf", "mono-medium.ttf"];
 
@@ -201,8 +199,7 @@ fn manifest(pair: Option<&str>) -> Value {
     json!({"name":"Interlinked","short_name":"Interlinked","id":"/","scope":"/","display":"standalone",
         "start_url":code.map_or("/".into(), |code| format!("/#pair={code}")),
         "background_color":"#161616","theme_color":"#161616",
-        "icons":[{"src":"/icon.png","sizes":"512x512","type":"image/png"},
-            {"src":"/icon.svg","sizes":"any","type":"image/svg+xml"}]})
+        "icons":[{"src":"/icon.png","sizes":"512x512","type":"image/png"}]})
 }
 
 pub(super) fn routes(api: Router) -> Router {

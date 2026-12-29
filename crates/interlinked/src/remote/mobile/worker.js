@@ -13,7 +13,6 @@ const shell = [
   "/theme.css",
   "/icons.svg",
   "/icon.png",
-  "/icon.svg",
 ];
 const large = [
   "/vendor/marked.js",

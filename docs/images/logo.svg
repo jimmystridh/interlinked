@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" width="1200" height="600">
+
+  <rect width="1200" height="600" fill="#060606" />
+
+
+  <g transform="translate(534, 118)" fill="#DC3922">
+
+    <path d="M0,0 H132 V36 H120 V12 H12 V128 H120 V74 H132 V140 H0 Z" />
+
+    <path d="M24,24 H108 V60 H96 V36 H36 V104 H108 V116 H24 Z" />
+
+    <path d="M48,48 H84 V60 H60 V80 H96 V72 H108 V92 H48 Z" />
+  </g>
+
+
+  <text x="600" y="314" text-anchor="middle" fill="#5C5C5C" font-family="&#39;Courier New&#39;, Courier, monospace" font-size="24" font-weight="600" letter-spacing="18">WITHIN  CELLS</text>
+
+
+  <text x="600" y="448" text-anchor="middle" fill="#F4ECD8" font-family="&#39;Montserrat&#39;, &#39;Gotham Black&#39;, &#39;Arial Black&#39;, &#39;Helvetica Neue&#39;, sans-serif" font-size="136" font-weight="900" letter-spacing="-2">INTERLINKED</text>
+</svg>
