@@ -124,6 +124,7 @@ mod scenes_match_their_goldens {
     scene!(command_palette, "command-palette");
     scene!(session_tabs, "session-tabs");
     scene!(recent, "recent");
+    scene!(recent_working, "recent-working");
     scene!(recent_created, "recent-created");
     scene!(transcript, "transcript");
     scene!(steps, "steps");

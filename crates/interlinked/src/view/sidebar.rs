@@ -851,6 +851,18 @@ fn activity_label(status: &str) -> &str {
     }
 }
 
+/// Keeps the Project in the same spot as a Session starts and stops working.
+/// The harness name gives up its room, since the row's glyph already shows it.
+fn project_first(project: Option<String>, activity: &str) -> String {
+    match project {
+        Some(project) => {
+            let state = activity.rsplit(" · ").next().unwrap_or(activity);
+            format!("{project} · {state}")
+        }
+        None => activity.to_owned(),
+    }
+}
+
 fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
     match s.items().get(i) {
         Some(SidebarItem::Group {
@@ -926,8 +938,9 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
                     .unwrap_or_else(|| entry.source_label().to_string()),
                 SidebarMode::ByDate => entry.project.name(),
             };
+            let project = (s.mode == SidebarMode::ByDate).then(|| entry.project.name());
             let subtitle = if let Some(input) = &input {
-                input.label.clone()
+                project_first(project, &input.label)
             } else if let Some(ms) = s
                 .snoozes
                 .until(key)
@@ -935,9 +948,9 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
             {
                 crate::snooze::wake_label(ms)
             } else if let Some(c) = running {
-                activity_label(&c.status).to_owned()
+                project_first(project, activity_label(&c.status))
             } else if let Some((native, owner)) = owner {
-                owner.label(native.harness)
+                project_first(project, &owner.label(native.harness))
             } else if crate::remote::reader::unseen(s, key, entry.activity_ms) {
                 format!("Unread · {subtitle}")
             } else {
@@ -1406,6 +1419,27 @@ mod tests {
         );
         assert_eq!(activity_label("Responding"), "Responding");
         assert_eq!(activity_label("arbitrary tool title\r\noutput"), "Working");
+    }
+
+    #[test]
+    fn recent_rows_keep_the_project_beside_the_activity() {
+        let project = || Some("acme-api".to_string());
+        let owner = |activity| crate::presence::Owner {
+            activity,
+            attach: false,
+        };
+        assert_eq!(
+            project_first(project(), "Responding"),
+            "acme-api · Responding"
+        );
+        assert_eq!(
+            project_first(project(), &owner(Activity::Waiting).label(Harness::Codex)),
+            "acme-api · Needs input"
+        );
+        assert_eq!(
+            project_first(None, &owner(Activity::Working).label(Harness::Codex)),
+            "Codex · Working"
+        );
     }
 
     #[test]

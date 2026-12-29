@@ -40,6 +40,28 @@ pub const SCENES: &[Scene] = &[
         );
     }),
     ("recent", |s| s.set_mode(SidebarMode::ByDate)),
+    ("recent-working", |s| {
+        s.set_mode(SidebarMode::ByDate);
+        for (title, activity) in [
+            ("Retry billing client", agent_history_lib::Activity::Working),
+            ("Fix flaky webhook", agent_history_lib::Activity::Waiting),
+            ("Audit every icon", agent_history_lib::Activity::Idle),
+        ] {
+            let key = s
+                .catalog
+                .entries()
+                .find(|entry| entry.title.contains(title))
+                .unwrap()
+                .key();
+            s.live.owners.insert(
+                key,
+                crate::presence::Owner {
+                    activity,
+                    attach: false,
+                },
+            );
+        }
+    }),
     ("recent-created", |s| {
         s.set_mode(SidebarMode::ByDate);
         s.set_recent_order(RecentOrder::Created);
