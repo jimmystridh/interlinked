@@ -965,6 +965,45 @@ mod tests {
     }
 
     #[test]
+    fn code_tab_session_survives_archive_and_restore_with_the_same_path() {
+        let mut rt = demo();
+        let key = key_titled(&rt, "Retry billing client on 503");
+        let file = rt.state.catalog.get(&key).unwrap().meta.file.clone();
+        let dir = fresh(&rt).claude_desktop().code_dir().join("account/org");
+        std::fs::create_dir_all(&dir).unwrap();
+        let record = dir.join("local_gui.json");
+        let data = serde_json::json!({
+            "sessionId": "local_gui", "cliSessionId": key.id, "isArchived": false
+        });
+        std::fs::write(&record, data.to_string()).unwrap();
+        rt.update(|s, _| s.reload_catalog_now());
+
+        act(&mut rt, &key, "archive");
+        outcome(&mut rt);
+        rt.update(|s, _| s.reload_catalog_now());
+        assert!(rt.state.catalog.get(&key).is_none());
+        rt.update(|s, _| {
+            s.set_scope(SessionScope::Archive);
+            s.reload_catalog_now();
+        });
+        let archived = &rt.state.catalog.get(&key).unwrap().meta;
+        assert!(archived.archived);
+        assert_eq!(archived.file, file);
+        assert!(rt
+            .state
+            .history()
+            .supports(archived, SessionOperation::Unarchive));
+
+        act(&mut rt, &key, "unarchive");
+        outcome(&mut rt);
+        rt.update(|s, _| s.reload_catalog_now());
+        assert_eq!(rt.state.scope, SessionScope::Live);
+        let restored = &rt.state.catalog.get(&key).unwrap().meta;
+        assert_eq!(restored.file, file);
+        assert!(!restored.archived);
+    }
+
+    #[test]
     fn codex_sessions_rename_duplicate_and_archive() {
         let mut rt = demo();
         let key = key_titled(&rt, "Fix flaky webhook signature test");

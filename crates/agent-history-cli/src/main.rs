@@ -10,8 +10,8 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 use commands::{
-    archive, duplicate, export, label, list, rename, repath, resume, search, semantic, show, star,
-    transfer, unarchive,
+    archive, duplicate, export, label, list, migrate_claude_archives, rename, repath, resume,
+    search, semantic, show, star, transfer, unarchive,
 };
 use output::{Formattable, OutputFormat};
 
@@ -92,6 +92,9 @@ enum Commands {
     /// Restore an archived session (Claude Code, Codex, Antigravity)
     Unarchive(unarchive::UnarchiveArgs),
 
+    /// Preview migration of archived Claude Code desktop sessions to Claude's native archive
+    MigrateClaudeArchives(migrate_claude_archives::MigrateClaudeArchivesArgs),
+
     /// Duplicate a session (Claude Code, Codex)
     Duplicate(duplicate::DuplicateArgs),
 
@@ -166,6 +169,9 @@ fn main() -> Result<()> {
         Commands::Rename(args) => rename::execute(&history, args)?.format(cli.format)?,
         Commands::Archive(args) => archive::execute(&history, args)?.format(cli.format)?,
         Commands::Unarchive(args) => unarchive::execute(&history, args)?.format(cli.format)?,
+        Commands::MigrateClaudeArchives(args) => {
+            migrate_claude_archives::execute(&history, filter, args)?.format(cli.format)?
+        }
         Commands::Duplicate(args) => duplicate::execute(&history, args)?.format(cli.format)?,
         Commands::Repath(args) => repath::execute(&history, args)?.format(cli.format)?,
         Commands::Star(args) => star::execute(&history, args, true)?.format(cli.format)?,

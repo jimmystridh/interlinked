@@ -346,6 +346,39 @@ impl Formattable for ActionOutput {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct ClaudeArchiveMigrationOutput {
+    pub dry_run: bool,
+    pub total: usize,
+    pub ids: Vec<String>,
+}
+
+impl Formattable for ClaudeArchiveMigrationOutput {
+    fn format_markdown(&self) -> Result<String> {
+        let action = if self.dry_run {
+            "Dry run. Would migrate"
+        } else {
+            "Migrated"
+        };
+        let sessions = if self.total == 1 {
+            "session"
+        } else {
+            "sessions"
+        };
+        let mut out = format!(
+            "{action} {} {sessions} to Claude's native archive.\n",
+            self.total
+        );
+        for id in &self.ids {
+            out.push_str(&format!("- {id}\n"));
+        }
+        if self.dry_run && self.total > 0 {
+            out.push_str("\nRun `ah migrate-claude-archives --apply` to migrate these sessions.\n");
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct StarOutput {
     pub action: String,
     pub id: String,

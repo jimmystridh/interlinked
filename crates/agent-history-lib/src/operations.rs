@@ -14,9 +14,7 @@ use crate::index::update_custom_title;
 use crate::paths::archive_root_dir;
 use crate::reader::ConversationMeta;
 use crate::unified::AgentHistory;
-use crate::writer::{
-    archive_session, duplicate_session, rename_session, repath_session, unarchive_session,
-};
+use crate::writer::{duplicate_session, rename_session, repath_session};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SessionOperation {
@@ -143,11 +141,7 @@ impl AgentHistory {
             SessionOperation::Rename => archivable && !archived,
             SessionOperation::Duplicate | SessionOperation::Repath => writable && !archived,
             SessionOperation::Archive => archivable && !archived,
-            SessionOperation::Unarchive => {
-                archivable
-                    && archived
-                    && (meta.harness != Harness::Claude || self.in_claude_archive(meta))
-            }
+            SessionOperation::Unarchive => archivable && archived,
             SessionOperation::Transfer => !meta.kind.is_factory_mission(),
             SessionOperation::ExportHtml => true,
         }
@@ -174,10 +168,7 @@ impl AgentHistory {
         match meta.harness {
             Harness::Codex => self.codex_writer().archive(&meta.id).map(Into::into),
             Harness::Antigravity => self.antigravity_writer().archive(&meta.id),
-            _ => {
-                let action = archive_session(&meta.file, self.claude_projects_dir())?;
-                Ok(self.claude_outcome(meta, action.new_path))
-            }
+            _ => self.set_claude_archived(meta, true),
         }
     }
 
@@ -186,11 +177,7 @@ impl AgentHistory {
         match meta.harness {
             Harness::Codex => self.codex_writer().unarchive(&meta.id).map(Into::into),
             Harness::Antigravity => self.antigravity_writer().unarchive(&meta.id),
-            _ => {
-                let projects = self.claude_projects_dir();
-                let action = unarchive_session(&meta.file, &archive_root_dir(projects), projects)?;
-                Ok(self.claude_outcome(meta, action.new_path))
-            }
+            _ => self.set_claude_archived(meta, false),
         }
     }
 
@@ -247,7 +234,7 @@ impl AgentHistory {
         Ok(())
     }
 
-    fn require(
+    pub(crate) fn require(
         &self,
         meta: &ConversationMeta,
         operation: SessionOperation,

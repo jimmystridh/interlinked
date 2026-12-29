@@ -1,8 +1,8 @@
-use agent_history_lib::{archive_root_dir, Destination, Harness, HistoryRoots, Transcript};
+use agent_history_lib::{Destination, Harness, HistoryRoots, Transcript};
 use anyhow::Result;
 use crossterm::event::KeyCode;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
 use crate::app_state::{
@@ -24,7 +24,6 @@ use crate::session_source::SessionSource;
 use crate::text_search::CaseInsensitiveQuery;
 
 pub(crate) struct App {
-    projects_dir: PathBuf,
     roots: HistoryRoots,
     hands_copies_to_desktop_app: bool,
     viewing_archive: bool,
@@ -56,7 +55,6 @@ pub(crate) struct App {
 
 impl App {
     pub(crate) fn new_with_roots(roots: HistoryRoots) -> Result<Self> {
-        let projects_dir = roots.claude_projects.clone();
         let harness_filter_pref = load_harness_filter_pref();
         let initial_source = SessionSource::live(roots.clone(), harness_filter_pref);
         let first_msg_source = SessionSource::live(roots.clone(), harness_filter_pref);
@@ -71,14 +69,13 @@ impl App {
         let rows = initial_source.list_rows(SortKey::Created, true);
 
         let ping_rx = if watch_pref {
-            spawn_project_watcher(&projects_dir)
+            spawn_project_watcher(&roots)
         } else {
             None
         };
 
         let roots_for_semantic = roots.clone();
         let mut app = Self {
-            projects_dir: projects_dir.clone(),
             roots,
             hands_copies_to_desktop_app: true,
             viewing_archive: false,
@@ -321,7 +318,14 @@ impl App {
         });
     }
 
+    fn invalidate_pending_lists(&mut self) {
+        self.workers.next_update_generation();
+        self.workers.next_sort_generation();
+        self.workers.next_list_search_generation();
+    }
+
     pub(crate) fn remove_session_from_rows(&mut self, id: &str) {
+        self.invalidate_pending_lists();
         self.remove_session_cache(id);
         let _ = remove_row_by_id(&mut self.list.all_rows, id);
         let _ = remove_row_by_id(&mut self.list.rows, id);
@@ -330,6 +334,7 @@ impl App {
     }
 
     pub(crate) fn insert_session_row(&mut self, row: RowItem) -> bool {
+        self.invalidate_pending_lists();
         self.remove_session_cache(&row.id);
         self.list.all_rows.push(row.clone());
         load_missing_last_message_times(&mut self.list.all_rows, self.list.sort_key);
@@ -725,13 +730,7 @@ impl App {
 
     pub(crate) fn toggle_archive_view(&mut self) {
         self.viewing_archive = !self.viewing_archive;
-        let archive_dir = archive_root_dir(&self.roots.claude_projects);
-        let claude_dir = if self.viewing_archive {
-            archive_dir.clone()
-        } else {
-            self.roots.claude_projects.clone()
-        };
-        self.projects_dir = claude_dir.clone();
+        self.invalidate_pending_lists();
 
         self.list.all_rows.clear();
         self.list.rows.clear();
@@ -747,10 +746,6 @@ impl App {
         let (first_msg_tx, first_msg_rx) = spawn_first_msg_loader(self.session_source());
         self.first_msg_tx = Some(first_msg_tx);
         self.first_msg_rx = Some(first_msg_rx);
-
-        if self.workers.watcher_enabled {
-            self.workers.fs_ping_rx = spawn_project_watcher(&claude_dir);
-        }
 
         let rows = self
             .session_source()
@@ -947,7 +942,7 @@ pub(crate) fn apply_sort(app: &mut App) {
 }
 
 pub(crate) fn spawn_fs_watcher(app: &mut App) {
-    app.workers.fs_ping_rx = spawn_project_watcher(&app.projects_dir);
+    app.workers.fs_ping_rx = spawn_project_watcher(&app.roots);
 }
 
 #[cfg(test)]

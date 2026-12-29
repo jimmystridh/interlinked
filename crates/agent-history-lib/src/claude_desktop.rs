@@ -11,9 +11,10 @@
 //!   their working directory only exists in the VM, so the record's
 //!   user-selected folder stands in for it.
 //!
-//! Nothing here writes the app's records: a copy reaches the Code tab by
-//! opening the app's own `claude://resume` link, so the running app adds it
-//! without a restart.
+//! Only Code-tab archive changes edit the app's records. Copies use the
+//! app's own `claude://resume` link. Cowork records stay read-only.
+
+mod archive;
 
 use std::collections::HashMap;
 use std::fs;
@@ -404,7 +405,7 @@ pub(crate) mod tests {
                 CODE_SESSIONS,
                 "code",
                 serde_json::json!({
-                    "cliSessionId":"cli-code", "title":"Latest name", "isArchived":archived,
+                    "sessionId":"local_code","cliSessionId":"cli-code", "title":"Latest name", "isArchived":archived,
                     "lastActivityAt":1_790_000_600_000_i64,
                 }),
             );
@@ -427,26 +428,27 @@ pub(crate) mod tests {
             SessionOperation::Continue,
             SessionOperation::Rename,
             SessionOperation::Archive,
-            SessionOperation::Unarchive,
         ] {
             assert!(!history.supports(meta, operation));
         }
-        assert!(history.unarchive(meta).is_err());
+        assert!(history.supports(meta, SessionOperation::Unarchive));
         let (opened, transcript_data) = history.get_meta_and_transcript(&meta.locator()).unwrap();
         assert!(opened.archived);
         assert_eq!(opened.title(), meta.title());
         assert_eq!(transcript_data.first_user_text(), Some("Hello"));
 
-        set_archive(false);
+        assert_eq!(history.unarchive(meta).unwrap().file, transcript);
         assert!(history
             .list_archived_sessions(Some(Harness::Claude))
             .is_empty());
         let restored = history.find_by_id("cli-code").unwrap();
         assert_eq!(restored.title(), Some("Latest name"));
         assert!(history.supports(&restored, SessionOperation::Continue));
-        assert_eq!(fs::read_to_string(transcript).unwrap(), lines);
+        assert_eq!(fs::read_to_string(&transcript).unwrap(), lines);
 
-        history.archive(&restored).unwrap();
+        assert_eq!(history.archive(&restored).unwrap().file, transcript);
+        assert_eq!(fs::read_to_string(&transcript).unwrap(), lines);
+        assert!(!archive_root_dir(&roots.claude_projects).exists());
         let moved = history.find_archived_by_id("cli-code").unwrap();
         assert_eq!(moved.title(), Some("Latest name"));
         assert!(history.supports(&moved, SessionOperation::Unarchive));

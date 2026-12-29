@@ -155,6 +155,22 @@ Droid and OpenCode keep their existing browsing and supported
 actions. **R** still opens a supported session in a terminal. **T** copies
 a conversation to a different harness with a new ID.
 
+### Archive Claude Code sessions
+
+**Archive** and **Restore from archive** use the Claude desktop app’s own
+archive for sessions in its Code tab. Quit Claude desktop before changing
+those sessions from Interlinked. Claude reads the updated records when it
+reopens. Terminal-only sessions still move to `~/.claude/projects-archive/`.
+Cowork stays read-only.
+
+For sessions archived by an older Interlinked release, run
+`ah migrate-claude-archives` to preview the matching Code-tab session IDs.
+With Claude desktop closed, `ah migrate-claude-archives --apply` backs up the
+original records and transcripts and returns the transcripts to their
+project folders with the native archive flag set. You can run it again
+safely. Claude’s normal [transcript retention rules](https://code.claude.com/docs/en/sessions#archive-a-session)
+apply to sessions in those folders.
+
 ### Edit an earlier prompt
 
 Right-click one of your prompts and choose **Edit from here…**. Interlinked

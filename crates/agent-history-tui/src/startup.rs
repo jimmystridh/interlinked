@@ -38,10 +38,7 @@ pub(crate) fn prepare_startup(args: &[String]) -> Result<Option<StartupContext>>
     let claude_projects = startup_args
         .projects_override(None)
         .unwrap_or_else(|| base_roots.claude_projects.clone());
-    let roots = HistoryRoots {
-        claude_projects,
-        ..base_roots
-    };
+    let roots = base_roots.with_projects_dir(claude_projects);
     let reader = ChatReader::with_projects_dir(roots.claude_projects.clone());
 
     if let Some(command) = startup_args.command {

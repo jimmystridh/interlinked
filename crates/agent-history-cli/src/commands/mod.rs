@@ -8,6 +8,7 @@ pub mod duplicate;
 pub mod export;
 pub mod label;
 pub mod list;
+pub mod migrate_claude_archives;
 pub mod rename;
 pub mod repath;
 pub mod resume;

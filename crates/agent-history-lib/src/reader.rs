@@ -281,7 +281,7 @@ fn scan_message_time<P: AsRef<Path>>(file: P, choose: impl Fn(i64, i64) -> i64) 
 /// Reads a Claude Code session file's metadata from its first lines; full
 /// previews are loaded lazily by the first-message worker. Empty or corrupt
 /// stub files give nothing.
-fn read_conversation_head(path: &Path) -> Option<ConversationMeta> {
+pub(crate) fn read_conversation_head(path: &Path) -> Option<ConversationMeta> {
     let id = path.file_stem()?.to_str()?.to_string();
     let (summary, custom_title, cwd, created_at, has_conversation_data) =
         if let Ok(file) = File::open(path) {

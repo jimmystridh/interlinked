@@ -59,6 +59,11 @@ ah archive <id>     / ah unarchive <id>  # Claude Code, Codex, Antigravity
 ah transfer <id> --to codex              # copy into another harness (claude, claude-desktop, codex, droid)
 ```
 
+Archive and restore use Claude desktop’s native Code-tab records while Claude
+desktop is closed. Terminal-only sessions use the separate file archive.
+`ah migrate-claude-archives` previews the IDs of older Code-tab file archives.
+Use `ah migrate-claude-archives --apply` when the user requests migration.
+
 Prefer `ah resume <id> --print` and let the user run it, unless they asked
 you to open it.
 

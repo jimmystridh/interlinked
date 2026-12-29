@@ -35,14 +35,14 @@ pub struct HistoryRoots {
 impl HistoryRoots {
     pub fn discover() -> Self {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from(""));
+        let projects = std::env::var_os("CLAUDE_CONFIG_DIR")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .unwrap_or_else(|| home.join(".claude"))
+            .join("projects");
         Self {
             turn_locks: crate::paths::data_dir().join("turn-locks"),
             data_dir: crate::paths::data_dir(),
-            claude_projects: std::env::var_os("CLAUDE_CONFIG_DIR")
-                .map(PathBuf::from)
-                .filter(|dir| dir.is_absolute())
-                .unwrap_or_else(|| home.join(".claude"))
-                .join("projects"),
             codex_home: std::env::var_os("CODEX_HOME")
                 .map(PathBuf::from)
                 .filter(|dir| dir.is_absolute())
@@ -52,6 +52,16 @@ impl HistoryRoots {
                 .unwrap_or_else(|| Self::desktop_under(&home)),
             ..Self::under_home(&home)
         }
+        .with_projects_dir(projects)
+    }
+
+    /// A separate transcript store must never edit the default desktop account.
+    pub fn with_projects_dir(mut self, projects: PathBuf) -> Self {
+        if self.claude_projects != projects {
+            self.claude_desktop = projects.with_file_name("desktop");
+            self.claude_projects = projects;
+        }
+        self
     }
 
     /// The default layout below an arbitrary home directory (fixtures, tests).
@@ -125,10 +135,7 @@ impl AgentHistory {
     /// Like `new()` but points the Claude Code reader at an explicit projects
     /// directory (used by `--projects-dir` / `--demo`).
     pub fn with_claude_projects_dir(claude_dir: PathBuf) -> Self {
-        Self::with_roots(HistoryRoots {
-            claude_projects: claude_dir,
-            ..HistoryRoots::discover()
-        })
+        Self::with_roots(HistoryRoots::discover().with_projects_dir(claude_dir))
     }
 
     pub fn data_dir(&self) -> &Path {
