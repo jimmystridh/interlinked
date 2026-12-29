@@ -288,12 +288,14 @@ fn new_session(s: &App, k: &'static Kit, path: &TextEdit, harness: Harness) -> E
                         .grow(1.)
                         .key("new-folder"),
                 )
-                .children(
-                    s.computers
-                        .new_on
-                        .is_none()
-                        .then(|| folder(k, None, s.demo.is_some())),
-                ),
+                .children(s.computers.new_on.is_none().then(|| {
+                    Button::new("Choose folder…")
+                        .variant(ButtonVariant::Outline)
+                        .disabled(s.demo.is_some())
+                        .on_press(choose_project_folder)
+                        .build(k)
+                        .key("new-folder-choose")
+                })),
         )
         .child(buttons.child(note(k, name)))
         .child(note(
@@ -308,30 +310,55 @@ fn new_session(s: &App, k: &'static Kit, path: &TextEdit, harness: Harness) -> E
         )
 }
 
-fn folder(k: &'static Kit, h: Option<Harness>, offline: bool) -> El {
+fn choose_project_folder(s: &mut App, tx: &mut Tx) {
+    let Some(Panel::New { path, .. }) = &s.panel else {
+        return;
+    };
+    let initial = std::path::Path::new(path.text.trim());
+    tx.open_folder(
+        rune::FileDialogOptions {
+            title: "Choose a project folder".into(),
+            directory: initial.is_absolute().then(|| initial.to_owned()),
+            ..Default::default()
+        },
+        |s: &mut App, result, _| {
+            let Some(Panel::New { path, .. }) = &mut s.panel else {
+                return;
+            };
+            if s.computers.new_on.is_some() {
+                return;
+            }
+            match result {
+                Ok(Some(dir)) => {
+                    let Some(folder) = dir.to_str() else {
+                        s.toast("Choose a folder with a UTF-8 path", None, true);
+                        return;
+                    };
+                    *path = TextEdit::new(folder);
+                    path.focused = true;
+                    s.folder_changed();
+                }
+                Ok(None) => {}
+                Err(e) => s.toast("Couldn’t open the folder picker", Some(e.to_string()), true),
+            }
+        },
+    );
+}
+
+fn profile_folder(k: &'static Kit, h: Harness) -> El {
     Button::new("Choose…")
         .variant(ButtonVariant::Outline)
-        .disabled(offline)
         .on_press(move |_: &mut App, tx: &mut Tx| {
             tx.open_folder(
                 rune::FileDialogOptions {
                     title: "Choose folder".into(),
                     ..Default::default()
                 },
-                move |s: &mut App, result, _| {
-                    let Ok(Some(dir)) = result else {
-                        return;
-                    };
-                    match h {
-                        Some(Harness::Codex) => s.providers.edit.codex = Some(dir),
-                        Some(_) => s.providers.edit.claude = Some(dir),
-                        None => {
-                            if let Some(Panel::New { path, .. }) = &mut s.panel {
-                                *path = TextEdit::new(dir.display().to_string());
-                                s.folder_changed();
-                            }
-                        }
-                    }
+                move |s: &mut App, result, _| match result {
+                    Ok(Some(dir)) if h == Harness::Codex => s.providers.edit.codex = Some(dir),
+                    Ok(Some(dir)) => s.providers.edit.claude = Some(dir),
+                    Ok(None) => {}
+                    Err(e) => s.providers.error = Some(e.to_string()),
                 },
             );
         })
@@ -488,7 +515,7 @@ fn providers(s: &App, k: &'static Kit) -> El {
                     )
                     .grow(1.),
                 )
-                .child(folder(k, Some(h), false)),
+                .child(profile_folder(k, h)),
         );
     }
     body.child(
@@ -1199,4 +1226,44 @@ fn mcp(s: &App, k: &'static Kit, m: &crate::mcp::Manager) -> El {
         .child(note(k,"Only add servers you trust. Commands run locally. Use variable names from the app environment for secrets. URLs and arguments are stored as plain text."))
         .child(line().justify_between().child(action(k,"Cancel",App::show_mcp))
             .child(submit(k,"Save server",|s|s.update_mcp(Manager::save)).key("save-mcp")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_session_folder_picker_only_replaces_the_path_on_selection() {
+        // Headless dialogs work even when Rune's native backend is missing.
+        let _native = rune::FileDialogs::native();
+        let mut rt = rune::App::new(crate::spec(|| crate::demo_app(false)))
+            .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        let home = rt.state.demo.as_ref().unwrap().path().to_owned();
+        let project = home.join("My Project");
+        std::fs::create_dir(&project).unwrap();
+        rt.update(|s, _| {
+            s.new_on(None);
+            let Some(Panel::New { path, .. }) = &mut s.panel else {
+                panic!()
+            };
+            *path = TextEdit::new(home.to_str().unwrap());
+        });
+        for answer in [None, Some(project)] {
+            rt.update(choose_project_folder);
+            rt.frame(1. / 60.);
+            let (kind, options) = rt.file_dialog().unwrap();
+            assert_eq!(kind, rune::FileDialogKind::Folder);
+            assert_eq!(options.directory.as_ref(), Some(&home));
+            rt.resolve_file_dialog(answer.clone()).unwrap();
+            rt.frame(1. / 60.);
+            let Some(Panel::New { path, .. }) = &rt.state.panel else {
+                panic!("choosing a folder must leave New session open")
+            };
+            assert_eq!(
+                path.text,
+                answer.as_ref().unwrap_or(&home).to_str().unwrap()
+            );
+            assert_eq!(path.focused, answer.is_some());
+        }
+    }
 }

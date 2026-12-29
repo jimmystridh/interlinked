@@ -269,7 +269,10 @@ request suggestions.
 
 ### Drafts, accounts and related work
 
-⌘N opens a draft after checking the chosen directory on its owning computer.
+⌘N opens New session. On **This Mac**, **Choose folder…** opens the macOS
+folder picker at the current absolute path. Choosing a folder fills the
+editable Project folder field. Cancelling leaves the field unchanged.
+Opening the draft checks the directory on its owning computer.
 Missing directories require confirmation before creating the hierarchy.
 Declining returns to the path field. A file or failed creation blocks the draft. A draft can be discarded
 without modifying any Harness history. Once the first turn finishes and
