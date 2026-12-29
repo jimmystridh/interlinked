@@ -36,7 +36,7 @@ pub struct TranscriptTail {
 enum Source {
     Jsonl(JsonlFollower),
     /// Sessions that cannot be read incrementally (SQLite, missions,
-    /// compressed archives): reloaded when their stamp changes.
+    /// compressed rollouts): reloaded when their stamp changes.
     Reload(Option<Stamp>),
 }
 

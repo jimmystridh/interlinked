@@ -61,8 +61,8 @@ The app lives in `Library/Application Support/Claude/`. It keeps its own list of
 
 | What | Where |
 |---|---|
-| Live rollouts | `.codex/sessions/YYYY/MM/DD/rollout-<timestamp>-<thread id>.jsonl` |
-| Archived rollouts | `.codex/archived_sessions/<same name>.jsonl`, or `.jsonl.zst` when Codex compressed them |
+| Live rollouts | `.codex/sessions/YYYY/MM/DD/rollout-<timestamp>-<thread id>.jsonl` or `.jsonl.zst` |
+| Archived rollouts | `.codex/archived_sessions/` with the same filenames and either extension |
 | Thread metadata | `.codex/state_5.sqlite`: `threads` and `thread_spawn_edges` (parent → child) |
 | Names | `.codex/session_index.jsonl` (append-only `{id, thread_name}`) plus `threads.title` |
 | Open sessions | `.codex/thread-writer-locks/<thread id>.lock`, held with `flock` by every running Codex that has the thread open, even when idle |
@@ -76,7 +76,8 @@ The app lives in `Library/Application Support/Claude/`. It keeps its own list of
   - It has a `threads` row with a `preview`. Codex itself adds the row only when a thread is resumed.
   - Its rollout has `event_msg` turn events. Without them, Codex can resume the thread (the model sees the history) but shows an empty transcript.
   Copies into Codex therefore write both (`transfer.rs`).
-- **Mutations** (`codex_write.rs`, ADR 0003): rename, archive/unarchive (move the rollout plus `threads.archived`), duplicate and repath, each with the five safeguards. A thread whose writer lock is held is refused, with "Open in Codex: close it there to archive"; that is the common case for anyone who leaves Codex terminals open. Backups go to `~/.local/share/interlinked/backups/codex/<id>/<timestamp>.jsonl`.
+- **Mutations** (`codex_write.rs`, ADR 0003) include rename, archive/unarchive (move the rollout and update `threads.archived`), duplicate and repath. Each uses the five safeguards. An open Codex terminal may hold the writer lock even when idle.
+- **Changing the Working directory.** Codex can compress a live rollout while `threads.rollout_path` still ends in `.jsonl`. Repath checks the archive flag and location for the Session and each Child Session. It preserves each rollout’s compression and recorded path, and backs up the original bytes under `~/.local/share/interlinked/backups/codex/<id>/` as `<timestamp>.jsonl` or `<timestamp>.jsonl.zst`.
 - Resume: `codex resume <id>`. Interlinked tests the native writer lock directly even for rollout-only Sessions without a state database. A leftover lock file alone does not count.
 
 ## Factory Droid

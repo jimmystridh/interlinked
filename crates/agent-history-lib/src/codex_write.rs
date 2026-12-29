@@ -13,7 +13,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use crate::codex_store::{existing_rollout, open_state_db, CodexHome};
+use crate::codex_store::{existing_rollout, is_compressed, open_state_db, CodexHome};
 use crate::error::{HistoryError, Result};
 use crate::formatting::lossy_lines;
 
@@ -119,7 +119,7 @@ impl CodexWriter {
         }
         let _lock = self.lock(id)?;
         let mut conn = open_state_db(&self.home, true)?;
-        let rollout = self.rollout_of(&conn, id)?;
+        let (rollout, _) = self.rollout_of(&conn, id)?;
         let tx = conn.transaction()?;
         update_one(
             &tx,
@@ -150,7 +150,7 @@ impl CodexWriter {
         let result = (|| -> Result<()> {
             let tx = conn.transaction()?;
             for thread in &ids {
-                let Ok(from) = self.rollout_of(&tx, thread) else {
+                let Ok((from, _)) = self.rollout_of(&tx, thread) else {
                     continue;
                 };
                 if from.starts_with(&archived_dir) {
@@ -195,7 +195,7 @@ impl CodexWriter {
         let result = (|| -> Result<()> {
             let tx = conn.transaction()?;
             for thread in &ids {
-                let Ok(from) = self.rollout_of(&tx, thread) else {
+                let Ok((from, _)) = self.rollout_of(&tx, thread) else {
                     continue;
                 };
                 if !from.starts_with(self.home.archived_dir()) {
@@ -244,7 +244,7 @@ impl CodexWriter {
     pub fn duplicate(&self, id: &str) -> Result<CodexChange> {
         let _lock = self.lock(id)?;
         let mut conn = open_state_db(&self.home, true)?;
-        let source = self.rollout_of(&conn, id)?;
+        let (source, _) = self.rollout_of(&conn, id)?;
         let new_id = uuid::Uuid::now_v7().to_string();
         let now = Utc::now();
         let target = self
@@ -292,13 +292,16 @@ impl CodexWriter {
         let result = (|| -> Result<()> {
             let tx = conn.transaction()?;
             for thread in &ids {
-                let rollout = self.rollout_of(&tx, thread)?;
-                if rollout.starts_with(self.home.archived_dir())
-                    || rollout.extension().is_some_and(|ext| ext == "zst")
-                {
-                    return Err(HistoryError::Unsupported(
-                        "unarchive this session before changing its directory".into(),
-                    ));
+                let (rollout, archived) = self.rollout_of(&tx, thread)?;
+                if archived || rollout.starts_with(self.home.archived_dir()) {
+                    let session = if thread == id {
+                        "this session".to_owned()
+                    } else {
+                        format!("child session {thread}")
+                    };
+                    return Err(HistoryError::Unsupported(format!(
+                        "unarchive {session} before changing the working directory"
+                    )));
                 }
                 let staged = stage_repath(&rollout, thread, new_cwd)?;
                 let backup = self.backup(thread, &rollout)?;
@@ -390,16 +393,18 @@ impl CodexWriter {
         Ok(ids)
     }
 
-    fn rollout_of(&self, conn: &Connection, id: &str) -> Result<PathBuf> {
-        let recorded: String = conn
+    fn rollout_of(&self, conn: &Connection, id: &str) -> Result<(PathBuf, bool)> {
+        let (recorded, archived): (String, bool) = conn
             .query_row(
-                "SELECT rollout_path FROM threads WHERE id = ?1",
+                "SELECT rollout_path, archived FROM threads WHERE id = ?1",
                 [id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .map_err(|_| HistoryError::SessionNotFound(PathBuf::from(id)))?;
-        existing_rollout(Path::new(&recorded))
-            .ok_or_else(|| HistoryError::SessionNotFound(PathBuf::from(recorded)))
+            .optional()?
+            .ok_or_else(|| HistoryError::SessionNotFound(PathBuf::from(id)))?;
+        let rollout = existing_rollout(Path::new(&recorded))
+            .ok_or_else(|| HistoryError::SessionNotFound(PathBuf::from(recorded)))?;
+        Ok((rollout, archived))
     }
 
     fn live_rollout_path(&self, archived: &Path) -> Result<PathBuf> {
@@ -420,7 +425,15 @@ impl CodexWriter {
     fn backup(&self, id: &str, rollout: &Path) -> Result<PathBuf> {
         let dir = self.backup_root.join("codex").join(id);
         fs::create_dir_all(&dir)?;
-        let backup = dir.join(format!("{}.jsonl", Utc::now().format("%Y%m%dT%H%M%S%.3fZ")));
+        let suffix = if is_compressed(rollout) {
+            "jsonl.zst"
+        } else {
+            "jsonl"
+        };
+        let backup = dir.join(format!(
+            "{}.{suffix}",
+            Utc::now().format("%Y%m%dT%H%M%S%.3fZ")
+        ));
         fs::copy(rollout, &backup)?;
         Ok(backup)
     }
@@ -463,17 +476,23 @@ fn undo_moves(moves: &[(PathBuf, PathBuf)]) {
     }
 }
 
+fn stage_rollout(target: &Path) -> Result<tempfile::NamedTempFile> {
+    let dir = target
+        .parent()
+        .ok_or_else(|| HistoryError::InvalidPath(target.into()))?;
+    Ok(tempfile::NamedTempFile::new_in(dir)?)
+}
+
 fn restore_rollout(from: &Path, to: &Path) -> Result<()> {
-    let staged = to.with_extension("jsonl.agent-history-tmp");
-    if from.extension().is_some_and(|ext| ext == "zst") {
-        let mut decoder = zstd::Decoder::new(File::open(from)?)?;
-        let mut out = File::create(&staged)?;
-        std::io::copy(&mut decoder, &mut out)?;
-        out.sync_all()?;
+    let mut staged = stage_rollout(to)?;
+    let mut source = File::open(from)?;
+    if is_compressed(from) && !is_compressed(to) {
+        std::io::copy(&mut zstd::Decoder::new(source)?, staged.as_file_mut())?;
     } else {
-        fs::copy(from, &staged)?;
+        std::io::copy(&mut source, staged.as_file_mut())?;
     }
-    fs::rename(&staged, to)?;
+    staged.as_file().sync_all()?;
+    staged.persist(to).map_err(|e| e.error)?;
     Ok(())
 }
 
@@ -489,10 +508,19 @@ fn rewrite_rollout(source: &Path, target: &Path, map: impl Fn(&str) -> String) -
 }
 
 fn stage_repath(rollout: &Path, id: &str, new_cwd: &str) -> Result<tempfile::NamedTempFile> {
-    let dir = rollout
-        .parent()
-        .ok_or_else(|| HistoryError::InvalidPath(rollout.into()))?;
-    let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+    let mut staged = stage_rollout(rollout)?;
+    if is_compressed(rollout) {
+        let mut encoder = zstd::Encoder::new(staged.as_file_mut(), 3)?;
+        write_repathed(rollout, id, new_cwd, &mut encoder)?;
+        encoder.finish()?;
+    } else {
+        write_repathed(rollout, id, new_cwd, staged.as_file_mut())?;
+    }
+    staged.as_file().sync_all()?;
+    Ok(staged)
+}
+
+fn write_repathed(rollout: &Path, id: &str, new_cwd: &str, out: &mut impl Write) -> Result<()> {
     let mut header = false;
     for line in crate::codex_store::rollout_lines(rollout)?.lines() {
         let line = line?;
@@ -508,7 +536,7 @@ fn stage_repath(rollout: &Path, id: &str, new_cwd: &str) -> Result<tempfile::Nam
             header = true;
         }
         if !matches!(kind, Some("session_meta" | "turn_context")) {
-            writeln!(staged, "{line}")?;
+            writeln!(out, "{line}")?;
             continue;
         }
         let Some(old) = record["payload"]["cwd"].as_str().map(String::from) else {
@@ -529,7 +557,7 @@ fn stage_repath(rollout: &Path, id: &str, new_cwd: &str) -> Result<tempfile::Nam
                 }
             }
         }
-        writeln!(staged, "{record}")?;
+        writeln!(out, "{record}")?;
     }
     if !header {
         return Err(HistoryError::UnrecognisedStorage(
@@ -537,8 +565,7 @@ fn stage_repath(rollout: &Path, id: &str, new_cwd: &str) -> Result<tempfile::Nam
             "empty rollout".into(),
         ));
     }
-    staged.as_file().sync_all()?;
-    Ok(staged)
+    Ok(())
 }
 
 /// Inserts a copy of a `threads` row, carrying over every column Codex has,
@@ -630,6 +657,14 @@ mod tests {
         }
     }
 
+    fn compress_rollout(plain: &Path) -> PathBuf {
+        let compressed = plain.with_extension("jsonl.zst");
+        let data = zstd::encode_all(File::open(plain).unwrap(), 3).unwrap();
+        fs::write(&compressed, data).unwrap();
+        fs::remove_file(plain).unwrap();
+        compressed
+    }
+
     #[test]
     fn rename_sets_name_and_appends_session_index() {
         let f = fixture();
@@ -648,11 +683,7 @@ mod tests {
         assert!(archived.starts_with(f.home.archived_dir()));
         assert!(read_thread(&f.home, ID).expect("row").archived);
 
-        // Codex later compresses archived rollouts in place.
-        let compressed = PathBuf::from(format!("{}.zst", archived.display()));
-        let data = zstd::encode_all(File::open(&archived).expect("open"), 3).expect("zstd");
-        fs::write(&compressed, data).expect("write zst");
-        fs::remove_file(&archived).expect("remove plain");
+        let compressed = compress_rollout(&archived);
 
         let restored = f.writer.unarchive(ID).expect("unarchive").rollout;
         assert_eq!(restored, f.rollout, "back in its dated directory");
@@ -697,6 +728,95 @@ mod tests {
             .expect("backup dir")
             .collect();
         assert_eq!(backups.len(), 1, "original rollout backed up");
+    }
+
+    #[test]
+    fn repath_preserves_compressed_live_rollouts_and_their_recorded_paths() {
+        let f = fixture();
+        let child = f.rollout.with_file_name("child.jsonl");
+        let header = r#"{"type":"session_meta","payload":{"id":"child","cwd":"/old"}}"#;
+        let history = fs::read_to_string(&f.rollout).unwrap();
+        fs::write(&child, format!("{header}\n{history}")).unwrap();
+        insert_thread(&f.conn, "child", &child, "/old", "sub");
+        f.conn
+            .execute(
+                "INSERT INTO thread_spawn_edges VALUES (?1, 'child', 'done')",
+                [ID],
+            )
+            .unwrap();
+        let compressed = compress_rollout(&f.rollout);
+        let compressed_child = compress_rollout(&child);
+        let original = fs::read(&compressed).unwrap();
+
+        let change = f.writer.repath(ID, "/new").unwrap();
+        assert_eq!(change.rollout, compressed);
+        for (id, plain, file) in [
+            (ID, &f.rollout, &compressed),
+            ("child", &child, &compressed_child),
+        ] {
+            let row = read_thread(&f.home, id).unwrap();
+            assert!(!row.archived);
+            assert_eq!(row.cwd, "/new");
+            assert_eq!(&row.rollout_path, plain);
+            assert_eq!(row.existing_rollout().as_ref(), Some(file));
+            assert!(!plain.exists());
+            let text =
+                String::from_utf8(zstd::decode_all(File::open(file).unwrap()).unwrap()).unwrap();
+            assert!(text.contains(r#""cwd":"/new""#));
+            assert!(!text.contains(r#""cwd":"/old""#));
+            assert!(text.contains(r#""runtime_workspace_roots":["/new"]"#));
+            assert!(text.contains("hi /old"));
+        }
+        let backup = fs::read_dir(f.writer.backup_root.join("codex").join(ID))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(backup.extension().unwrap(), "zst");
+        assert_eq!(fs::read(backup).unwrap(), original);
+    }
+
+    #[test]
+    fn failed_repath_restores_the_original_compressed_bytes() {
+        let f = fixture();
+        let compressed = compress_rollout(&f.rollout);
+        let original = fs::read(&compressed).unwrap();
+        f.conn.execute_batch(
+            "CREATE TRIGGER refuse BEFORE UPDATE OF cwd ON threads BEGIN SELECT RAISE(ABORT, 'no'); END;",
+        ).unwrap();
+        assert!(matches!(
+            f.writer.repath(ID, "/new"),
+            Err(HistoryError::Sqlite(_))
+        ));
+        assert_eq!(fs::read(compressed).unwrap(), original);
+        assert_eq!(read_thread(&f.home, ID).unwrap().cwd, "/old");
+    }
+
+    #[test]
+    fn repath_refuses_archived_rows_and_rollouts_in_the_archive() {
+        let f = fixture();
+        f.conn
+            .execute("UPDATE threads SET archived = 1", [])
+            .unwrap();
+        assert!(matches!(
+            f.writer.repath(ID, "/new"),
+            Err(HistoryError::Unsupported(_))
+        ));
+        f.conn
+            .execute("UPDATE threads SET archived = 0", [])
+            .unwrap();
+        let archived = f.writer.archive(ID).unwrap().rollout;
+        let original = fs::read(&archived).unwrap();
+        f.conn
+            .execute("UPDATE threads SET archived = 0", [])
+            .unwrap();
+        assert!(matches!(
+            f.writer.repath(ID, "/new"),
+            Err(HistoryError::Unsupported(_))
+        ));
+        assert_eq!(fs::read(archived).unwrap(), original);
+        assert_eq!(read_thread(&f.home, ID).unwrap().cwd, "/old");
     }
 
     #[test]

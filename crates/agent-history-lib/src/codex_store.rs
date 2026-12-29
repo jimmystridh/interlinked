@@ -116,8 +116,7 @@ pub(crate) struct ThreadRow {
 }
 
 impl ThreadRow {
-    /// The rollout as it exists on disk: Codex compresses archived rollouts
-    /// to `.jsonl.zst` without updating `rollout_path`.
+    /// Codex can compress live or archived rollouts without updating `rollout_path`.
     pub fn existing_rollout(&self) -> Option<PathBuf> {
         existing_rollout(&self.rollout_path)
     }
@@ -259,11 +258,14 @@ pub(crate) fn read_thread(home: &CodexHome, id: &str) -> Option<ThreadRow> {
     read_threads(home)?.into_iter().find(|row| row.id == id)
 }
 
+pub(crate) fn is_compressed(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "zst")
+}
+
 /// Line reader over a rollout, transparently decompressing `.zst`.
 pub fn rollout_lines(path: &Path) -> std::io::Result<Box<dyn BufRead>> {
     let file = File::open(path)?;
-    let is_compressed = path.extension().is_some_and(|ext| ext == "zst");
-    let reader: Box<dyn Read> = if is_compressed {
+    let reader: Box<dyn Read> = if is_compressed(path) {
         Box::new(zstd::Decoder::new(file)?)
     } else {
         Box::new(file)

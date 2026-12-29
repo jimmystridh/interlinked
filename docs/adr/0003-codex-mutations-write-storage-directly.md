@@ -14,7 +14,7 @@ Rename, archive/unarchive, duplicate and repath for Codex Sessions are implement
 
 ## Codex read model
 
-Session metadata (name, archived, Working directory, parent edges, timestamps) is read from `state_5.sqlite`, the same store we write; Transcripts are parsed from rollout files (`.jsonl`, or `.jsonl.zst` when archived). The Session list is the union of `threads` rows and rollout files the database does not reference. We do not read `thread_history_1.sqlite`'s `thread_items`, even though it is richer: measured on a real install, every thread with content also has a rollout, while ~2% of real sessions (pre-database history and failed `legacy_to_paginated` migrations) exist only as rollouts; reading items would also oblige our duplicate/repath/transfer writes to maintain that projection, and it lags live Sessions.
+Session metadata (name, archived, Working directory, parent edges, timestamps) is read from `state_5.sqlite`, the same store we write. Both live and archived Transcripts can use `.jsonl` or `.jsonl.zst` rollout files. The Session list is the union of `threads` rows and rollout files the database does not reference. We do not read `thread_history_1.sqlite`'s `thread_items`, even though it is richer: measured on a real install, every thread with content also has a rollout, while ~2% of real sessions (pre-database history and failed `legacy_to_paginated` migrations) exist only as rollouts; reading items would also oblige our duplicate/repath/transfer writes to maintain that projection, and it lags live Sessions.
 
 ## Copies into Codex
 
