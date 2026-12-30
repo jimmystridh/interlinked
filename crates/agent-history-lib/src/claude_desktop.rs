@@ -16,7 +16,7 @@
 
 mod archive;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -107,37 +107,36 @@ impl ClaudeDesktop {
             .collect()
     }
 
-    /// Claude archives Code-tab Sessions in place. Interlinked's own archive
-    /// moves the transcript and takes precedence over the app's record.
+    /// Native archives keep the transcript in place. A legacy archive
+    /// still owns its row until the file has been migrated.
     pub(crate) fn project_sessions(
         &self,
         reader: &ChatReader,
         archived: bool,
     ) -> Vec<ConversationMeta> {
-        let mut code = self.code_records();
+        let code = self.code_records();
         let mut sessions = Vec::new();
+        let mut seen = HashSet::new();
         if archived {
-            let archive = ChatReader::with_projects_dir(archive_root_dir(reader.projects_dir()));
-            sessions = archive.list_conversations().unwrap_or_default();
-            for meta in &mut sessions {
-                if let Some(record) = code.remove(&meta.id) {
-                    record.apply_code(meta);
-                }
-                meta.archived = true;
-            }
-            if !code.values().any(Record::code_archived) {
-                return sessions;
-            }
+            let legacy = ChatReader::with_projects_dir(archive_root_dir(reader.projects_dir()));
+            sessions = legacy.list_conversations().unwrap_or_default();
+            sessions.retain(|meta| seen.insert(meta.id.clone()));
         }
-        for mut meta in reader.list_conversations().unwrap_or_default() {
-            let record = code.get(&meta.id);
-            if record.is_some_and(Record::code_archived) != archived {
-                continue;
+        let native = reader.list_matching(archived, |file, id| {
+            code.get(id)
+                .map_or_else(|| archive::terminal_archived(file), Record::code_archived)
+                == archived
+        });
+        sessions.extend(
+            native
+                .into_iter()
+                .filter(|meta| !archived || seen.insert(meta.id.clone())),
+        );
+        for meta in &mut sessions {
+            meta.archived = archived;
+            if let Some(record) = code.get(&meta.id) {
+                record.apply_code(meta);
             }
-            if let Some(record) = record {
-                record.apply_code(&mut meta);
-            }
-            sessions.push(meta);
         }
         sessions
     }
@@ -162,7 +161,8 @@ impl ClaudeDesktop {
 
     /// Gives `meta`, freshly read from its transcript, what the app knows
     /// about it: a Cowork session's title, folder, dates and kind, or a
-    /// Code-tab session's title when Claude Code has none.
+    /// Code-tab session's title and archive state. Terminal-only Sessions
+    /// take their archive state from the companion file.
     pub fn annotate(&self, meta: &mut ConversationMeta) {
         if meta.file.starts_with(self.cowork_dir()) {
             if let Some((_, record)) = cowork_record_of(&meta.file) {
@@ -170,6 +170,8 @@ impl ClaudeDesktop {
             }
         } else if let Some(record) = self.code_records().get(&meta.id) {
             record.apply_code(meta);
+        } else {
+            meta.archived = archive::terminal_archived(&meta.file);
         }
     }
 }
@@ -381,6 +383,97 @@ pub(crate) mod tests {
         assert_eq!(meta.kind, SessionKind::Cowork);
         assert_eq!(meta.path.as_deref(), Some("/Users/me/Documents/taxes"));
         assert_eq!(meta.title(), Some("Sort the receipts"));
+    }
+
+    fn write_terminal(root: &Path) -> PathBuf {
+        let path = root.join("-repo/terminal.jsonl");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"{"type":"user","cwd":"/repo","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"Hello"}}"#,
+        )
+        .unwrap();
+        path
+    }
+
+    fn set_terminal_archive(transcript: &Path, archived: bool) {
+        let dir = transcript.with_extension("");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("archived.json"),
+            serde_json::json!({"archived":archived,"at":"2026-12-30T01:00:00.000Z","by":"cli"})
+                .to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn terminal_archive_changes_override_cached_heads_and_refresh_on_reopen() {
+        use crate::{AgentHistory, HistoryRoots, SessionOperation};
+
+        let home = tempfile::tempdir().unwrap();
+        let roots = HistoryRoots::under_home(home.path());
+        let file = write_terminal(&roots.claude_projects);
+        let first = AgentHistory::with_roots(roots.clone());
+        let live = first.find_claude_by_id("terminal", false).unwrap();
+        set_terminal_archive(&file, true);
+
+        let history = AgentHistory::with_roots(roots);
+        history.seed_listing_heads(first.listing_heads());
+        assert!(history.list_sessions(Some(Harness::Claude)).is_empty());
+        let archived = history.list_archived_sessions(Some(Harness::Claude));
+        assert_eq!(archived.len(), 1);
+        assert!(archived[0].archived);
+        assert_eq!(archived[0].file, file);
+        assert_eq!(archived[0].kind, SessionKind::File);
+        assert!(history.supports(&archived[0], SessionOperation::Unarchive));
+        assert!(history.claude_reader().heads.snapshot().is_empty());
+        let (opened, transcript) = history.get_meta_and_transcript(&live.locator()).unwrap();
+        assert!(opened.archived);
+        assert_eq!(transcript.first_user_text(), Some("Hello"));
+
+        set_terminal_archive(&file, false);
+        assert!(history.find_claude_by_id("terminal", false).is_some());
+        assert!(history
+            .list_archived_sessions(Some(Harness::Claude))
+            .is_empty());
+        assert_eq!(history.claude_reader().heads.snapshot().len(), 1);
+        let (restored, _) = history
+            .get_meta_and_transcript(&archived[0].locator())
+            .unwrap();
+        assert!(!restored.archived);
+    }
+
+    #[test]
+    fn terminal_archive_defers_to_legacy_files_and_code_records() {
+        use crate::{AgentHistory, HistoryRoots};
+
+        let home = tempfile::tempdir().unwrap();
+        let roots = HistoryRoots::under_home(home.path());
+        let file = write_terminal(&roots.claude_projects);
+        set_terminal_archive(&file, true);
+        let legacy = write_terminal(&archive_root_dir(&roots.claude_projects));
+        let history = AgentHistory::with_roots(roots.clone());
+        let archived = history.list_archived_sessions(Some(Harness::Claude));
+        assert_eq!(archived.len(), 1);
+        assert_eq!(archived[0].file, legacy);
+        assert!(archived[0].archived);
+        assert!(history.list_sessions(Some(Harness::Claude)).is_empty());
+
+        fs::remove_file(legacy).unwrap();
+        write_record(
+            &roots.claude_desktop,
+            CODE_SESSIONS,
+            "code",
+            serde_json::json!({"sessionId":"local_code","cliSessionId":"terminal","isArchived":false}),
+        );
+        assert!(history
+            .list_archived_sessions(Some(Harness::Claude))
+            .is_empty());
+        let live = history.find_claude_by_id("terminal", false).unwrap();
+        assert_eq!(live.kind, SessionKind::ClaudeDesktop);
+        let (opened, _) = history.get_meta_and_transcript(&live.locator()).unwrap();
+        assert!(!opened.archived);
     }
 
     #[test]

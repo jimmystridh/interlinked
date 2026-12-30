@@ -1,9 +1,13 @@
-//! Claude Desktop owns the Code-tab archive flag. A legacy file must not
-//! reappear as live between setting that flag and returning it to projects.
+//! Set native archive state before returning legacy files to their projects.
+
+mod marker;
+mod migration;
+mod prompts;
+mod transfer;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
@@ -12,16 +16,17 @@ use serde_json::{json, Value};
 use tempfile::NamedTempFile;
 
 use super::{is_record, ClaudeDesktop, Record};
-use crate::writer::{archive_session, unarchive_session};
 use crate::{
     archive_root_dir, encode_path_to_dir_name, AgentHistory, ConversationMeta, HistoryError,
-    MutationOutcome, Result, SessionKind, SessionOperation,
+    MutationOutcome, Result, SessionKind,
 };
+pub(super) use marker::terminal_archived;
+use transfer::Transfer;
 
 const APP: &str = "Claude desktop";
 
 fn invalid(reason: &str) -> HistoryError {
-    HistoryError::UnrecognisedStorage(APP, reason.into())
+    HistoryError::UnrecognisedStorage("Claude Code", reason.into())
 }
 
 impl AgentHistory {
@@ -35,68 +40,21 @@ impl AgentHistory {
         let legacy = meta.file.starts_with(&archive);
         let desktop = self.claude_desktop();
         let links = desktop.archive_links(legacy)?;
-        let file = if let Some(paths) = links.get(&meta.id) {
-            let _guard = desktop.guard_archive()?;
-            let change = NativeArchive::plan(self, meta, paths, archived)?;
-            change.apply()?;
-            change.transcript
-        } else if meta.kind == SessionKind::ClaudeDesktop || (!archived && !legacy) {
-            return Err(invalid("the Code-tab record is missing"));
-        } else if archived {
-            archive_session(&meta.file, projects)?.new_path
-        } else {
-            unarchive_session(&meta.file, &archive, projects)?.new_path
-        };
+        let paths = links.get(&meta.id).map(Vec::as_slice).unwrap_or_default();
+        let _desktop = (!paths.is_empty())
+            .then(|| desktop.guard_archive())
+            .transpose()?;
+        if legacy {
+            if let Some(existing) = migration::transcripts(projects)?.get(&meta.id) {
+                return Err(HistoryError::DestinationExists(existing[0].clone()));
+            }
+        }
+        let change = NativeArchive::plan(self, meta, paths, archived, false)?;
+        change.apply()?;
         Ok(MutationOutcome {
             id: meta.id.clone(),
-            file,
+            file: change.transcript,
         })
-    }
-
-    /// Preview or migrate just the file archives that belong to the Code tab.
-    /// Preflight the entire batch, then recheck each Session under its own lock.
-    pub fn migrate_claude_archives(&self, apply: bool) -> Result<Vec<String>> {
-        let desktop = self.claude_desktop();
-        let links = desktop.archive_links(true)?;
-        let archive = archive_root_dir(self.claude_projects_dir());
-        if !archive.try_exists()? || links.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut candidates = Vec::new();
-        for entry in walkdir::WalkDir::new(archive).min_depth(2).max_depth(2) {
-            let entry = entry.map_err(std::io::Error::from)?;
-            let file = entry.path();
-            if file.extension().is_none_or(|ext| ext != "jsonl")
-                || !file
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|id| links.contains_key(id))
-            {
-                continue;
-            }
-            if !entry.file_type().is_file() {
-                return Err(HistoryError::InvalidPath(file.into()));
-            }
-            let meta = crate::reader::read_conversation_head(file)
-                .ok_or_else(|| invalid("unreadable archived transcript"))?;
-            candidates.push(meta);
-        }
-        candidates.sort_by(|a, b| a.id.cmp(&b.id));
-        if candidates.windows(2).any(|pair| pair[0].id == pair[1].id) {
-            return Err(invalid("multiple archived transcripts have the same ID"));
-        }
-        for meta in &mut candidates {
-            meta.kind = SessionKind::ClaudeDesktop;
-            meta.archived = true;
-            NativeArchive::plan(self, meta, &links[&meta.id], true)?;
-        }
-        if apply {
-            for meta in &candidates {
-                let _guard = self.require(meta, SessionOperation::Unarchive)?;
-                self.set_claude_archived(meta, true)?;
-            }
-        }
-        Ok(candidates.into_iter().map(|meta| meta.id).collect())
     }
 }
 
@@ -190,10 +148,10 @@ fn lost_link(record: &Value) -> Option<&str> {
 }
 
 struct NativeArchive {
-    source: PathBuf,
     transcript: PathBuf,
     backup: PathBuf,
-    record: Change,
+    transfer: Option<Transfer>,
+    record: Option<Change>,
     marker: Option<Change>,
 }
 
@@ -203,69 +161,98 @@ impl NativeArchive {
         meta: &ConversationMeta,
         paths: &[PathBuf],
         archived: bool,
+        join: bool,
     ) -> Result<Self> {
-        let [path] = paths else {
-            return Err(invalid(
-                "multiple Code-tab records claim the same transcript",
-            ));
-        };
         let source = &meta.file;
         let transcript = live_path(history.claude_projects_dir(), meta)?;
+        let legacy = source != &transcript;
+        let transfer = legacy
+            .then(|| Transfer::plan(source, &transcript, join))
+            .transpose()?;
         let now = Utc::now();
-        let record = Change::code_record(path, meta, archived, source != &transcript, now)?;
-        let marker = Change::existing_marker(&transcript, archived, now)?;
+        let record = match paths {
+            [] if meta.kind == SessionKind::ClaudeDesktop => {
+                return Err(invalid("the Code-tab record is missing"));
+            }
+            [] => {
+                if legacy {
+                    migration::validate_transcript(source, &meta.id, false, true)?;
+                }
+                None
+            }
+            [path] => Some(Change::code_record(path, meta, archived, legacy, now)?),
+            _ => {
+                return Err(invalid(
+                    "multiple Code-tab records claim the same transcript",
+                ))
+            }
+        };
+        let marker = marker::plan(source, &transcript, archived, record.is_some(), now)?;
         Ok(Self {
-            source: source.clone(),
             transcript,
             backup: history
                 .data_dir()
                 .join("backups/claude")
                 .join(&meta.id)
                 .join(uuid::Uuid::new_v4().to_string()),
+            transfer,
             record,
             marker,
         })
     }
 
     fn apply(&self) -> Result<()> {
-        fs::create_dir_all(&self.backup)?;
-        save_new(&self.backup.join("record.json"), &self.record.original)?;
+        for (change, name) in [
+            (&self.record, "record.json"),
+            (&self.marker, "archived.json"),
+        ] {
+            if let Some(bytes) = change.as_ref().and_then(|c| c.original.as_ref()) {
+                private_dir(&self.backup)?;
+                save_new(&self.backup.join(name), bytes)?;
+            }
+        }
+        if let Some(transfer) = &self.transfer {
+            private_dir(&self.backup)?;
+            private_dir(self.transcript.parent().unwrap())?;
+            transfer.backup(&self.backup)?;
+        }
+        if let Some(record) = &self.record {
+            record.write()?;
+        }
         if let Some(marker) = &self.marker {
-            save_new(&self.backup.join("archived.json"), &marker.original)?;
-        }
-        let moving = self.source != self.transcript;
-        if moving {
-            fs::create_dir_all(self.transcript.parent().unwrap())?;
-            let mut backup = NamedTempFile::new_in(&self.backup)?;
-            std::io::copy(&mut File::open(&self.source)?, &mut backup)?;
-            backup.as_file().sync_all()?;
-            backup
-                .persist_noclobber(self.backup.join("transcript.jsonl"))
-                .map_err(|e| e.error)?;
-        }
-        self.record.write()?;
-        let result = (|| -> Result<()> {
-            if let Some(marker) = &self.marker {
-                marker.write()?;
-            }
-            if moving {
-                // Both paths share a filesystem. Link first so a racing file
-                // at the destination can never be overwritten by rename.
-                fs::hard_link(&self.source, &self.transcript)?;
-                if let Err(error) = fs::remove_file(&self.source) {
-                    fs::remove_file(&self.transcript)?;
-                    return Err(error.into());
+            if let Err(error) = marker.write() {
+                if let Some(record) = &self.record {
+                    record.rollback()?;
                 }
+                return Err(error);
             }
-            Ok(())
-        })();
-        if result.is_err() {
-            let marker_result = self.marker.as_ref().map(Change::rollback).transpose();
-            self.record.rollback()?;
-            marker_result?;
         }
-        result
+        if let Some(transfer) = &self.transfer {
+            if let Err(error) = transfer.apply(&self.backup) {
+                let marker_result = self.marker.as_ref().map(Change::rollback).transpose();
+                if let Some(record) = &self.record {
+                    record.rollback()?;
+                }
+                marker_result?;
+                return Err(error);
+            }
+        }
+        Ok(())
     }
+}
+
+fn private_dir(path: &Path) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(path)?;
+    if path.is_symlink() {
+        return Err(HistoryError::InvalidPath(path.to_owned()));
+    }
+    Ok(())
 }
 
 fn live_path(projects: &Path, meta: &ConversationMeta) -> Result<PathBuf> {
@@ -292,47 +279,12 @@ fn live_path(projects: &Path, meta: &ConversationMeta) -> Result<PathBuf> {
     if projects.is_symlink() || transcript.parent().is_some_and(Path::is_symlink) {
         return Err(HistoryError::InvalidPath(transcript));
     }
-    if legacy && projects.try_exists()? {
-        for project in fs::read_dir(projects)? {
-            let other = project?.path().join(source.file_name().unwrap());
-            if other.is_file() || other.is_symlink() {
-                return Err(HistoryError::DestinationExists(other));
-            }
-        }
-    }
-
     Ok(transcript)
-}
-
-fn validate_transcript(file: &Path, id: &str, repair: bool) -> Result<()> {
-    let mut matched = false;
-    let mut message = false;
-    for line in BufReader::new(File::open(file)?).lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let row: Value = serde_json::from_str(&line)?;
-        let kind = row["type"]
-            .as_str()
-            .ok_or_else(|| invalid("invalid transcript row"))?;
-        message |= matches!(kind, "assistant" | "user");
-        if let Some(session) = row.get("sessionId") {
-            if repair && session != id {
-                return Err(invalid("conflicting transcript IDs"));
-            }
-            matched |= session == id;
-        }
-    }
-    if !message || (repair && !matched) {
-        return Err(invalid("cannot verify archived transcript"));
-    }
-    Ok(())
 }
 
 struct Change {
     path: PathBuf,
-    original: Vec<u8>,
+    original: Option<Vec<u8>>,
     updated: Vec<u8>,
 }
 
@@ -382,7 +334,7 @@ impl Change {
             }
         }
         if legacy {
-            validate_transcript(source, &meta.id, repair)?;
+            migration::validate_transcript(source, &meta.id, repair, false)?;
         }
 
         let timestamp = now.timestamp_millis();
@@ -427,76 +379,54 @@ impl Change {
         serde::Serializer::collect_map(&mut serde_json::Serializer::new(&mut updated), ordered)?;
         Ok(Self {
             path: path.to_owned(),
-            original,
+            original: Some(original),
             updated,
         })
     }
 
-    fn existing_marker(
-        transcript: &Path,
-        archived: bool,
-        now: chrono::DateTime<Utc>,
-    ) -> Result<Option<Self>> {
-        let dir = transcript.with_extension("");
-        let path = dir.join("archived.json");
-        if dir.is_symlink() || path.is_symlink() {
-            return Err(HistoryError::InvalidPath(path));
-        }
-        if !path.try_exists()? {
-            return Ok(None);
-        }
-        if !path.is_file() || path.metadata()?.len() > 4096 {
-            return Err(invalid("unexpected terminal archive marker"));
-        }
-        let original = fs::read(&path)?;
-        let mut mark: Value = serde_json::from_slice(&original)?;
-        if !mark["archived"].is_boolean()
-            || mark["at"]
-                .as_str()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .is_none()
+    fn verify(&self, expected: &[u8]) -> Result<()> {
+        if self.path.parent().is_some_and(Path::is_symlink)
+            || self.path.is_symlink()
+            || fs::read(&self.path)? != expected
         {
-            return Err(invalid("unrecognised terminal archive marker"));
-        }
-        if mark["archived"] == archived {
-            return Ok(None);
-        }
-        mark["archived"] = archived.into();
-        mark["by"] = "sdk".into();
-        mark["at"] = now
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-            .into();
-        Ok(Some(Self {
-            path,
-            original,
-            updated: serde_json::to_vec(&mark)?,
-        }))
-    }
-
-    fn write(&self) -> Result<()> {
-        if self.updated != self.original {
-            self.replace(&self.original, &self.updated)?;
-        }
-        if fs::read(&self.path)? != self.updated {
-            return Err(HistoryError::OverwrittenBy(APP));
+            let app = if self.path.ends_with("archived.json") {
+                "Claude Code"
+            } else {
+                APP
+            };
+            return Err(HistoryError::OverwrittenBy(app));
         }
         Ok(())
     }
 
+    fn write(&self) -> Result<()> {
+        if let Some(original) = &self.original {
+            if self.updated != *original {
+                self.replace(original, &self.updated)?;
+            }
+        } else {
+            private_dir(self.path.parent().unwrap())?;
+            save_new(&self.path, &self.updated)?;
+        }
+        self.verify(&self.updated)
+    }
+
     fn rollback(&self) -> Result<()> {
-        if self.updated != self.original && fs::read(&self.path)? == self.updated {
-            self.replace(&self.updated, &self.original)?;
+        self.verify(&self.updated)?;
+        match &self.original {
+            Some(original) if self.updated != *original => self.replace(&self.updated, original)?,
+            None => fs::remove_file(&self.path)?,
+            _ => {}
         }
         Ok(())
     }
 
     fn replace(&self, expected: &[u8], bytes: &[u8]) -> Result<()> {
+        self.verify(expected)?;
         let mut file = NamedTempFile::new_in(self.path.parent().unwrap())?;
         file.write_all(bytes)?;
         file.as_file().sync_all()?;
-        if fs::read(&self.path)? != expected || self.path.is_symlink() {
-            return Err(HistoryError::OverwrittenBy(APP));
-        }
+        self.verify(expected)?;
         file.persist(&self.path).map_err(|e| e.error)?;
         Ok(())
     }

@@ -92,7 +92,7 @@ enum Commands {
     /// Restore an archived session (Claude Code, Codex, Antigravity)
     Unarchive(unarchive::UnarchiveArgs),
 
-    /// Preview migration of archived Claude Code desktop sessions to Claude's native archive
+    /// Preview migration of legacy Claude Code terminal and Code-tab archives
     MigrateClaudeArchives(migrate_claude_archives::MigrateClaudeArchivesArgs),
 
     /// Duplicate a session (Claude Code, Codex)

@@ -115,7 +115,7 @@ fn a_terminal_mark_on_a_code_tab_session_is_cleared_on_restore() {
 }
 
 #[test]
-fn migration_previews_backs_up_and_moves_only_code_tab_transcripts_once() {
+fn migration_previews_backs_up_and_moves_terminal_and_code_tab_transcripts_once() {
     let home = Home::new(true);
     let terminal = home.old.with_file_name("terminal.jsonl");
     fs::write(&terminal, TRANSCRIPT.replace("chat", "terminal")).unwrap();
@@ -124,12 +124,21 @@ fn migration_previews_backs_up_and_moves_only_code_tab_transcripts_once() {
     let original = record.to_string();
     fs::write(&home.record, &original).unwrap();
     let history = &home.history;
-    assert_eq!(history.migrate_claude_archives(false).unwrap(), ["chat"]);
+    assert_eq!(
+        history.migrate_claude_archives(false).unwrap(),
+        ["chat", "terminal"]
+    );
     assert!(!home.backups().exists() && !home.live.exists());
     assert_eq!(fs::read_to_string(&home.record).unwrap(), original);
-    assert_eq!(history.migrate_claude_archives(true).unwrap(), ["chat"]);
+    assert_eq!(
+        history.migrate_claude_archives(true).unwrap(),
+        ["chat", "terminal"]
+    );
     assert!(history.migrate_claude_archives(true).unwrap().is_empty());
-    assert!(!home.old.exists() && terminal.exists());
+    assert!(!home.old.exists() && !terminal.exists());
+    assert!(terminal_archived(
+        &home.live.with_file_name("terminal.jsonl")
+    ));
     assert_eq!(fs::read_to_string(&home.live).unwrap(), TRANSCRIPT);
     let backup = fs::read_dir(home.backups())
         .unwrap()
@@ -159,7 +168,7 @@ fn migration_previews_backs_up_and_moves_only_code_tab_transcripts_once() {
             .archive(&history.find_by_id("terminal").unwrap())
             .unwrap()
             .file,
-        terminal
+        restored.file
     );
 }
 
@@ -226,8 +235,14 @@ fn refuses_ambiguous_stale_changed_and_open_desktop_records() {
     fs::copy(&home.record, &duplicate).unwrap();
     assert!(history.archive(&meta).is_err());
     fs::remove_file(duplicate).unwrap();
-    let change =
-        NativeArchive::plan(history, &meta, std::slice::from_ref(&home.record), true).unwrap();
+    let change = NativeArchive::plan(
+        history,
+        &meta,
+        std::slice::from_ref(&home.record),
+        true,
+        false,
+    )
+    .unwrap();
     let mut invalid = read(&home.record);
     invalid["isArchived"] = "yes".into();
     fs::write(&home.record, invalid.to_string()).unwrap();
@@ -249,6 +264,7 @@ fn a_destination_collision_rolls_back_the_record_and_preserves_both_files() {
         &meta,
         std::slice::from_ref(&home.record),
         true,
+        false,
     )
     .unwrap();
     fs::create_dir_all(home.live.parent().unwrap()).unwrap();
@@ -258,4 +274,151 @@ fn a_destination_collision_rolls_back_the_record_and_preserves_both_files() {
     assert_eq!(fs::read_to_string(&home.live).unwrap(), "different");
     assert_eq!(fs::read_to_string(&home.old).unwrap(), TRANSCRIPT);
     assert_eq!(fs::read(&home.record).unwrap(), original);
+}
+
+#[test]
+fn terminal_archive_and_restore_only_change_the_native_marker() {
+    let home = Home::new(false);
+    fs::remove_file(&home.record).unwrap();
+    let history = &home.history;
+    let live = history.find_by_id("chat").unwrap();
+    let dir = home.live.with_extension("");
+    let marker = dir.join("archived.json");
+    assert_eq!(history.archive(&live).unwrap().file, home.live);
+    let mark = read(&marker);
+    assert_eq!(mark["archived"], true);
+    assert_eq!(mark["by"], "cli");
+    let at = mark["at"].as_str().unwrap();
+    assert!(at.ends_with('Z') && chrono::DateTime::parse_from_rfc3339(at).is_ok());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            marker.metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+    }
+    assert!(history.archive(&live).is_err());
+    assert!(history.find_by_id("chat").is_none());
+    let archived = history.find_archived_by_id("chat").unwrap();
+    assert_eq!(history.unarchive(&archived).unwrap().file, home.live);
+    assert!(history.find_by_id("chat").is_some());
+    assert!(history.find_archived_by_id("chat").is_none());
+    assert_eq!(read(&marker)["archived"], false);
+    assert_eq!(read(&marker)["by"], "cli");
+    let backup = fs::read_dir(home.backups())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(read(&backup.join("archived.json")), mark);
+    assert!(!backup.join("transcript.jsonl").exists());
+    assert!(!home.old.exists());
+    assert_eq!(fs::read_to_string(home.live).unwrap(), TRANSCRIPT);
+}
+
+#[test]
+fn restoring_a_legacy_terminal_session_sets_a_native_restore_marker() {
+    let home = Home::new(true);
+    fs::remove_file(&home.record).unwrap();
+    let archived = home.history.find_archived_by_id("chat").unwrap();
+    home.history.unarchive(&archived).unwrap();
+    assert_eq!(
+        read(&home.live.with_extension("").join("archived.json"))["archived"],
+        false
+    );
+    assert_eq!(fs::read_to_string(&home.live).unwrap(), TRANSCRIPT);
+    assert!(!home.old.exists());
+    assert!(home.history.find_by_id("chat").is_some());
+}
+
+#[test]
+fn migration_checks_every_file_and_preserves_sessions_with_only_metadata() {
+    let home = Home::new(true);
+    fs::remove_file(&home.record).unwrap();
+    let stub = home.old.with_file_name("stub.jsonl");
+    fs::write(&stub, r#"{"type":"unknown"}"#).unwrap();
+    assert!(home.history.migrate_claude_archives(true).is_err());
+    assert!(home.old.exists() && !home.live.exists() && !home.backups().exists());
+    let queue = r#"{"type":"queue-operation","operation":"enqueue"}"#;
+    fs::write(&stub, queue).unwrap();
+    let ids = home.history.migrate_claude_archives(true).unwrap();
+    assert_eq!(ids, ["chat", "stub"]);
+    let target = home.live.with_file_name("stub.jsonl");
+    assert!(terminal_archived(&target));
+    assert_eq!(fs::read_to_string(target).unwrap(), queue);
+}
+
+#[test]
+fn joining_is_opt_in_and_only_for_the_same_terminal_project() {
+    let home = Home::new(true);
+    let history = &home.history;
+    let source = TRANSCRIPT.replace(r#""type":"user""#, r#""type":"user","uuid":"first""#);
+    fs::write(&home.old, &source).unwrap();
+    let later = r#"{"sessionId":"chat","type":"assistant","uuid":"second","parentUuid":"first"}"#;
+    fs::create_dir_all(home.live.parent().unwrap()).unwrap();
+    fs::write(&home.live, later).unwrap();
+    assert!(history
+        .migrate_claude_archives_with_options(true, true)
+        .is_err());
+    fs::remove_file(&home.record).unwrap();
+    assert!(history.migrate_claude_archives(true).is_err());
+    let other = history.claude_projects_dir().join("-other/chat.jsonl");
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    fs::rename(&home.live, &other).unwrap();
+    assert!(history
+        .migrate_claude_archives_with_options(true, true)
+        .is_err());
+    fs::rename(&other, &home.live).unwrap();
+    assert_eq!(
+        history
+            .migrate_claude_archives_with_options(false, true)
+            .unwrap(),
+        ["chat"]
+    );
+    assert!(!home.backups().exists() && !terminal_archived(&home.live));
+    assert_eq!(
+        history
+            .migrate_claude_archives_with_options(true, true)
+            .unwrap(),
+        ["chat"]
+    );
+    let backup = fs::read_dir(home.backups())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(
+        fs::read_to_string(backup.join("transcript.jsonl")).unwrap(),
+        source
+    );
+    assert_eq!(
+        fs::read_to_string(backup.join("continuation.jsonl")).unwrap(),
+        later
+    );
+    assert_eq!(
+        fs::read_to_string(&home.live).unwrap(),
+        format!("{source}\n{later}")
+    );
+    assert!(terminal_archived(&home.live));
+    assert!(!home.old.exists() && history.find_by_id("chat").is_none());
+    assert!(history.migrate_claude_archives(true).unwrap().is_empty());
+}
+
+#[test]
+fn migration_never_clobbers_a_marker_created_during_preflight() {
+    let home = Home::new(true);
+    fs::remove_file(&home.record).unwrap();
+    let archived = home.history.find_archived_by_id("chat").unwrap();
+    let plan = NativeArchive::plan(&home.history, &archived, &[], true, false).unwrap();
+    let dir = home.live.with_extension("");
+    fs::create_dir_all(&dir).unwrap();
+    let marker = dir.join("archived.json");
+    fs::write(&marker, "other writer").unwrap();
+    assert!(plan.apply().is_err());
+    assert_eq!(fs::read_to_string(marker).unwrap(), "other writer");
+    assert!(!home.live.exists() && home.old.exists());
 }

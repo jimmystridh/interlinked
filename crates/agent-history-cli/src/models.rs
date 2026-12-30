@@ -372,7 +372,7 @@ impl Formattable for ClaudeArchiveMigrationOutput {
             out.push_str(&format!("- {id}\n"));
         }
         if self.dry_run && self.total > 0 {
-            out.push_str("\nRun `ah migrate-claude-archives --apply` to migrate these sessions.\n");
+            out.push_str("\nRun the same command with `--apply` to migrate these sessions.\n");
         }
         Ok(out)
     }

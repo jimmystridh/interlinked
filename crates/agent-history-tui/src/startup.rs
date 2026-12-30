@@ -1,5 +1,8 @@
 use agent_history_lib::fixtures::build_fixture_home;
-use agent_history_lib::{export_html, sort_conversations_by_earliest, ChatReader, HistoryRoots};
+use agent_history_lib::{
+    export_html, sort_conversations_by_earliest, AgentHistory, ConversationMeta, Harness,
+    HistoryRoots, SessionKind,
+};
 use anyhow::Result;
 use std::path::PathBuf;
 use tempfile::TempDir;
@@ -39,15 +42,9 @@ pub(crate) fn prepare_startup(args: &[String]) -> Result<Option<StartupContext>>
         .projects_override(None)
         .unwrap_or_else(|| base_roots.claude_projects.clone());
     let roots = base_roots.with_projects_dir(claude_projects);
-    let reader = ChatReader::with_projects_dir(roots.claude_projects.clone());
 
     if let Some(command) = startup_args.command {
-        match command {
-            StartupCommand::OldestPath => print_oldest_path(&reader)?,
-            StartupCommand::Oldest => print_oldest_conversation(&reader)?,
-            StartupCommand::ExportOldest => export_oldest_conversation(&reader)?,
-            StartupCommand::ExportId(id) => export_conversation_by_id(&reader, &id)?,
-        }
+        run_command(&AgentHistory::with_roots(roots), command)?;
         return Ok(None);
     }
 
@@ -126,65 +123,42 @@ fn parse_startup_command(args: &[String]) -> Option<StartupCommand> {
         .map(StartupCommand::ExportId)
 }
 
-fn print_oldest_path(reader: &ChatReader) -> Result<()> {
-    let mut list = reader.list_conversations()?;
-    if list.is_empty() {
-        println!("No conversations found.");
-        return Ok(());
-    }
-
+fn oldest_session(history: &AgentHistory) -> Option<ConversationMeta> {
+    let mut list = history.list_sessions(Some(Harness::Claude));
+    list.retain(|meta| meta.kind != SessionKind::Cowork);
     sort_conversations_by_earliest(&mut list);
-    let pick = &list[0];
-    println!("{}", pick.file.display());
-    Ok(())
+    list.into_iter().next()
 }
 
-fn print_oldest_conversation(reader: &ChatReader) -> Result<()> {
-    let mut list = reader.list_conversations()?;
-    if list.is_empty() {
-        println!("No conversations found.");
-        return Ok(());
+fn run_command(history: &AgentHistory, command: StartupCommand) -> Result<()> {
+    let (meta, transcript) = match &command {
+        StartupCommand::ExportId(id) => history.claude_reader().get_transcript_by_id(id)?,
+        _ => {
+            let Some(pick) = oldest_session(history) else {
+                println!("No conversations found.");
+                return Ok(());
+            };
+            if command == StartupCommand::OldestPath {
+                println!("{}", pick.file.display());
+                return Ok(());
+            }
+            history.get_meta_and_transcript(&pick.locator())?
+        }
+    };
+    if command == StartupCommand::Oldest {
+        let (_, lines) = crate::message_format::render_message_lines(&transcript, true, true);
+        for line in lines {
+            println!("{line}");
+        }
+    } else {
+        let path = export_html(
+            &std::env::current_dir()?.join("exports"),
+            &meta.id,
+            &meta.path.unwrap_or_default(),
+            &transcript,
+        )?;
+        println!("Exported: {}", path.display());
     }
-
-    sort_conversations_by_earliest(&mut list);
-    let pick = &list[0];
-    let (_, transcript) = reader.get_transcript_by_id(&pick.id)?;
-    let (_, lines) = crate::message_format::render_message_lines(&transcript, true, true);
-    for line in lines {
-        println!("{line}");
-    }
-    Ok(())
-}
-
-fn export_oldest_conversation(reader: &ChatReader) -> Result<()> {
-    let mut list = reader.list_conversations()?;
-    if list.is_empty() {
-        println!("No conversations found.");
-        return Ok(());
-    }
-
-    sort_conversations_by_earliest(&mut list);
-    let pick = &list[0];
-    let (meta, transcript) = reader.get_transcript_by_id(&pick.id)?;
-    let path = export_html(
-        &std::env::current_dir()?.join("exports"),
-        &pick.id,
-        &meta.path.unwrap_or_default(),
-        &transcript,
-    )?;
-    println!("Exported: {}", path.display());
-    Ok(())
-}
-
-fn export_conversation_by_id(reader: &ChatReader, id: &str) -> Result<()> {
-    let (meta, transcript) = reader.get_transcript_by_id(id)?;
-    let path = export_html(
-        &std::env::current_dir()?.join("exports"),
-        id,
-        &meta.path.unwrap_or_default(),
-        &transcript,
-    )?;
-    println!("Exported: {}", path.display());
     Ok(())
 }
 
@@ -194,6 +168,31 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn oldest_skips_terminal_archives_until_restored() {
+        let home = tempfile::tempdir().unwrap();
+        let roots = HistoryRoots::under_home(home.path());
+        let project = roots.claude_projects.join("-repo");
+        std::fs::create_dir_all(project.join("older")).unwrap();
+        for (id, day) in [("older", "01"), ("newer", "02")] {
+            std::fs::write(
+                project.join(format!("{id}.jsonl")),
+                format!(r#"{{"type":"user","timestamp":"2026-01-{day}T00:00:00Z","message":{{"role":"user","content":"Hello"}}}}"#),
+            )
+            .unwrap();
+        }
+        let marker = project.join("older/archived.json");
+        std::fs::write(
+            &marker,
+            r#"{"archived":true,"at":"2026-12-30T01:00:00.000Z","by":"cli"}"#,
+        )
+        .unwrap();
+        let history = AgentHistory::with_roots(roots);
+        assert_eq!(oldest_session(&history).unwrap().id, "newer");
+        std::fs::remove_file(marker).unwrap();
+        assert_eq!(oldest_session(&history).unwrap().id, "older");
     }
 
     #[test]

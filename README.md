@@ -157,19 +157,28 @@ a conversation to a different harness with a new ID.
 
 ### Archive Claude Code sessions
 
-**Archive** and **Restore from archive** use the Claude desktop app’s own
-archive for sessions in its Code tab. Quit Claude desktop before changing
-those sessions from Interlinked. Claude reads the updated records when it
-reopens. Terminal-only sessions still move to `~/.claude/projects-archive/`.
-Cowork stays read-only.
+**Archive** and **Restore from archive** keep Claude Code transcripts in
+their project folders. Interlinked uses Claude’s native `archived.json`
+marker for terminal sessions. Where the `claude --resume` picker shows
+**Ctrl+E**, use it to archive or restore a session and **Ctrl+S** to show
+or hide archived sessions. Claude’s [transcript retention rules](https://code.claude.com/docs/en/sessions#archive-a-session)
+still apply.
 
-For sessions archived by an older Interlinked release, run
-`ah migrate-claude-archives` to preview the matching Code-tab session IDs.
-With Claude desktop closed, `ah migrate-claude-archives --apply` backs up the
-original records and transcripts and returns the transcripts to their
-project folders with the native archive flag set. You can run it again
-safely. Claude’s normal [transcript retention rules](https://code.claude.com/docs/en/sessions#archive-a-session)
-apply to sessions in those folders.
+Sessions in Claude desktop’s Code tab use its own archive records. Quit
+Claude desktop before changing those records from Interlinked. Cowork
+stays read-only.
+
+Run `ah migrate-claude-archives` to preview terminal and Code-tab sessions
+in the old `~/.claude/projects-archive/` folder. Close the affected sessions
+and quit Claude desktop if the preview includes Code-tab sessions. Then run
+`ah migrate-claude-archives --apply` to back up the originals and return
+the transcripts to their projects with the native archive state set.
+Migrated sessions drop out of the next preview.
+
+If a project already has a transcript with the same ID, migration stops.
+To join a verified continuation or a file containing only session metadata
+to the archive, add `--join-continuations` to both the preview and apply
+commands. Other conflicts still block migration.
 
 ### Edit an earlier prompt
 

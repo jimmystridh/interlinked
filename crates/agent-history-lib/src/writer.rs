@@ -17,8 +17,7 @@ pub fn generate_uuid() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-/// Archive a session file by moving it to the archive directory.
-/// The archive maintains the same relative directory structure as the projects directory.
+/// Legacy file move. Use [`crate::AgentHistory::archive`] for native Claude archives.
 pub fn archive_session(file: &Path, projects_dir: &Path) -> Result<SessionAction> {
     if !file.exists() {
         return Err(HistoryError::SessionNotFound(file.to_path_buf()));
@@ -44,7 +43,7 @@ pub fn archive_session(file: &Path, projects_dir: &Path) -> Result<SessionAction
     })
 }
 
-/// Restore an archived session back to the projects directory.
+/// Legacy file move. Use [`crate::AgentHistory::unarchive`] to clear native archive state.
 pub fn unarchive_session(
     archived_file: &Path,
     archive_dir: &Path,

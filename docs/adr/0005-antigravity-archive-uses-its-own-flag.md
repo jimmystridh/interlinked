@@ -5,7 +5,7 @@ Archiving an Antigravity conversation writes `archived` and `archival_status_tim
 ## Considered options
 
 - **An agent-history-only archive list** (like Stars) — rejected: Antigravity would keep showing archived conversations as active, and an archive done in Antigravity would not show here.
-- **Moving the conversation file aside** (as Claude Code archiving does) — rejected: Antigravity would lose the conversation.
+- **Moving the conversation file aside** (as Interlinked previously did for Claude Code) — rejected: Antigravity would lose the conversation.
 
 ## Consequences
 

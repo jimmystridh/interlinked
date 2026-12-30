@@ -152,6 +152,7 @@ pub fn short_path(p: &str) -> String {
 pub struct ChatReader {
     projects_root: PathBuf,
     pub(crate) heads: HeadCache<ConversationMeta>,
+    archived_heads: HeadCache<ConversationMeta>,
 }
 
 impl ChatReader {
@@ -165,6 +166,7 @@ impl ChatReader {
         Self {
             projects_root: dir,
             heads: HeadCache::new(),
+            archived_heads: HeadCache::new(),
         }
     }
 
@@ -173,25 +175,34 @@ impl ChatReader {
     }
 
     pub fn list_conversations(&self) -> Result<Vec<ConversationMeta>> {
-        let projects = self.projects_root.clone();
-        if !projects.exists() {
-            return Ok(vec![]);
-        }
-        let files = WalkDir::new(&projects)
+        Ok(self.list_matching(false, |_, _| true))
+    }
+
+    /// Check membership on each scan before opening a transcript. Listing
+    /// Archive must not evict the live catalog's cached heads.
+    pub(crate) fn list_matching(
+        &self,
+        archived: bool,
+        include: impl Fn(&Path, &str) -> bool,
+    ) -> Vec<ConversationMeta> {
+        let files = WalkDir::new(&self.projects_root)
             .max_depth(2)
             .into_iter()
-            .filter_map(|e| e.ok())
+            .filter_map(|entry| entry.ok())
             .map(walkdir::DirEntry::into_path)
             .filter(|path| {
-                path.is_file()
-                    && path.extension().and_then(|e| e.to_str()) == Some("jsonl")
-                    && path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .is_some_and(|id| !id.is_empty() && !id.starts_with("agent-"))
+                path.extension().is_some_and(|ext| ext == "jsonl")
+                    && path.is_file()
+                    && path.file_stem().and_then(|s| s.to_str()).is_some_and(|id| {
+                        !id.is_empty() && !id.starts_with("agent-") && include(path, id)
+                    })
             });
-        let list = self.heads.read_all(files, read_conversation_head);
-        Ok(list)
+        let heads = if archived {
+            &self.archived_heads
+        } else {
+            &self.heads
+        };
+        heads.read_all(files, read_conversation_head)
     }
 
     pub fn get_transcript_by_id(&self, id: &str) -> Result<(ConversationMeta, Transcript)> {
@@ -281,7 +292,7 @@ fn scan_message_time<P: AsRef<Path>>(file: P, choose: impl Fn(i64, i64) -> i64) 
 /// Reads a Claude Code session file's metadata from its first lines; full
 /// previews are loaded lazily by the first-message worker. Empty or corrupt
 /// stub files give nothing.
-pub(crate) fn read_conversation_head(path: &Path) -> Option<ConversationMeta> {
+fn read_conversation_head(path: &Path) -> Option<ConversationMeta> {
     let id = path.file_stem()?.to_str()?.to_string();
     let (summary, custom_title, cwd, created_at, has_conversation_data) =
         if let Ok(file) = File::open(path) {
