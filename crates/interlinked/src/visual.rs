@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
 use rune::{col, el, row, text, El, Pixels};
-use rune_kit::{Kit, Markdown};
+use rune_kit::{InputEdit, InputTransform, Kit, Markdown};
 use serde::Deserialize;
 
 use crate::state::{App, OpenSession};
@@ -292,6 +292,12 @@ fn diagram(source: &str, k: &Kit) -> Option<El> {
 fn markdown(open: &OpenSession, source: &str, k: &'static Kit) -> El {
     let key = open.key.clone();
     Markdown::new(source.to_owned())
+        .input_transform(InputTransform::new(|source| {
+            agent_history_lib::file_citation_links(source)
+                .into_iter()
+                .map(|(range, link)| InputEdit::new(range, link))
+                .collect()
+        }))
         .wrap_anywhere(true)
         .selectable(true)
         .link_help(|link| {
@@ -511,6 +517,67 @@ fn reply_body(s: &App, open: &OpenSession, source: &str, k: &'static Kit) -> El 
 mod tests {
     use super::*;
     use crate::{demo_app, spec};
+
+    #[test]
+    fn recorded_and_live_file_citations_open_their_links_and_copy_as_written() {
+        use agent_history_lib::{transcript::TranscriptBuilder, Part, Role};
+
+        const SAVED: &str = "https://docs.google.com/document/d/fixture_A123/edit?usp=drivesdk";
+        const LIVE: &str = "https://docs.google.com/document/d/fixture_B456/edit?usp=drivesdk";
+        let citation =
+            |url: &str| format!(r#":codex-file-citation{{path="{url}" purpose="output"}}"#);
+        let saved = format!("Styrelsen\n\n{}", citation(SAVED));
+        let live = citation(LIVE);
+        let board = rune::clipboard::memory();
+        let mut rt = rune::App::new(spec(|| demo_app(false)))
+            .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        rt.use_clipboard(&board);
+        rt.update(|s, _| {
+            crate::scenes::open(s, "Fix flaky webhook");
+            let open = s.open.as_mut().unwrap();
+            open.generation = 0;
+            let mut transcript = TranscriptBuilder::new();
+            transcript.push(
+                "reply",
+                Role::Assistant,
+                Default::default(),
+                Part::Text {
+                    key: "saved".into(),
+                    text: saved.clone(),
+                },
+            );
+            let transcript = transcript.finish();
+            let mut preview = crate::conversation::Preview::new(&transcript, String::new());
+            preview.message_id = "live".into();
+            preview.reply = live.clone();
+            s.composers.get_mut(&open.key).unwrap().preview = Some(preview);
+            open.set_transcript(transcript.into());
+        });
+        rt.frame(0.);
+        rt.settle_all();
+        rt.frame(0.);
+        let elements = rt.elements();
+        let mut text = elements.iter().filter_map(|e| e.text.as_deref());
+        assert!(text.clone().any(|t| t == "Styrelsen"));
+        assert!(!text.any(|t| t.contains(":codex-file-citation")));
+        for (url, copy, original) in [
+            (SAVED, "copy-message/part/saved", saved),
+            (LIVE, "copy-message/preview/live/reply", live),
+        ] {
+            assert!(elements.iter().any(|e| {
+                e.role == "link"
+                    && e.key.as_deref() == Some(url)
+                    && e.text
+                        .as_deref()
+                        .is_some_and(|t| t.starts_with("Google Docs"))
+            }));
+            rt.click(url);
+            assert_eq!(rt.take_url_requests(), [url]);
+            rt.click(copy);
+            assert_eq!(board.text().as_deref(), Some(&original));
+        }
+    }
+
     #[test]
     fn codex_visualizations_are_actionable_outside_code_only() {
         let marker =

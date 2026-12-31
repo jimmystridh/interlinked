@@ -4,10 +4,13 @@ use crate::conversation::Preview;
 use crate::models::{Choice, Model};
 use crate::runner::Prompt;
 use crate::workspace::Mode;
-use agent_history_lib::{Harness, Part, Role, ToolCall, ToolKind, ToolStatus, Transcript};
+use agent_history_lib::{
+    display_markdown, Harness, Part, Role, ToolCall, ToolKind, ToolStatus, Transcript,
+};
 use anyhow::{ensure, Result};
 use chrono::{DateTime, SecondsFormat};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 use uuid::Uuid;
@@ -600,7 +603,10 @@ pub fn thread(
         } else {
             "assistant_message"
         };
-        let fields = json!({"type":kind,"messageId":id,"text":text,"attachments":attachments,"streaming":streaming});
+        let mut fields = json!({"type":kind,"messageId":id,"text":text,"attachments":attachments,"streaming":streaming});
+        if let Cow::Owned(markdown) = display_markdown(m.role, text) {
+            fields["markdown"] = Value::String(markdown);
+        }
         let status = if streaming { "running" } else { "completed" };
         items.push(item(
             &info,

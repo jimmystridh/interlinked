@@ -1,4 +1,6 @@
-use agent_history_lib::{EditChange, Part, Role, ToolCall, ToolStatus, Transcript};
+use agent_history_lib::{
+    display_markdown, EditChange, Part, Role, ToolCall, ToolStatus, Transcript,
+};
 use once_cell::sync::Lazy;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -53,7 +55,9 @@ fn blocks(transcript: &Transcript) -> Vec<Block> {
                 Part::Answer {
                     question, answer, ..
                 } => out.push(block(kind, format!("{question}\n{answer}"))),
-                Part::Text { text, .. } => out.push(block(kind, text.clone())),
+                Part::Text { text, .. } => {
+                    out.push(block(kind, display_markdown(turn.role, text).into_owned()))
+                }
                 Part::Thinking { text, .. } => out.push(block(kind, format!("💭 {text}"))),
                 Part::Notice { text, .. } => out.push(block(kind, format!("· {text}"))),
                 Part::ToolCall(call) => {
@@ -134,7 +138,8 @@ pub(crate) fn render_message_lines(
 pub(crate) fn first_nonempty_text(transcript: &Transcript) -> Option<String> {
     transcript
         .last_assistant_text()
-        .or_else(|| transcript.first_user_text())
+        .map(|text| display_markdown(Role::Assistant, text))
+        .or_else(|| transcript.first_user_text().map(Into::into))
         .map(|text| single_line_preview(text.trim(), 240))
 }
 
@@ -609,6 +614,21 @@ mod tests {
         let preview = first_nonempty_text(&transcript).expect("preview");
 
         assert_eq!(preview, "Final assistant summary");
+    }
+
+    #[test]
+    fn reply_and_preview_show_the_cited_url() {
+        let url = "https://docs.google.com/document/d/fixture/edit?usp=drivesdk";
+        let raw = format!(r#":codex-file-citation{{path="{url}" purpose="output"}}"#);
+        let transcript = Transcript {
+            turns: vec![turn(Role::Assistant, vec![text(&raw)])],
+            ..Default::default()
+        };
+        let (_, lines) = render_message_lines(&transcript, false, false);
+        for rendered in [lines.join("\n"), first_nonempty_text(&transcript).unwrap()] {
+            assert!(rendered.contains(url));
+            assert!(!rendered.contains(":codex-file-citation"));
+        }
     }
 
     #[test]

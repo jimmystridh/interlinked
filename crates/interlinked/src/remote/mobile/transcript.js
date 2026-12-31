@@ -204,7 +204,7 @@ function message(first, actions) {
   );
   node.update = ({ item }) => {
     if (user) content.textContent = item.text;
-    else markdown(content, item.text);
+    else markdown(content, item.markdown ?? item.text);
     node.classList.toggle("streaming", !!item.streaming);
     files.replaceChildren(
       ...(item.attachments ?? []).map((file) =>

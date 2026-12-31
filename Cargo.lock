@@ -171,6 +171,7 @@ dependencies = [
  "thiserror 1.0.69",
  "tokenizers",
  "ureq 2.12.1",
+ "url",
  "uuid",
  "walkdir",
  "zstd",

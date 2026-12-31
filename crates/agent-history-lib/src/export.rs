@@ -35,7 +35,9 @@ pub fn render_html(title: &str, cwd: &str, transcript: &Transcript) -> String {
                     esc(question),
                     esc(answer)
                 )),
-                Part::Text { text, .. } => content.push_str(&md_to_html(text)),
+                Part::Text { text, .. } => {
+                    content.push_str(&md_to_html(&crate::display_markdown(turn.role, text)))
+                }
                 Part::Thinking { text, .. } => content.push_str(&format!(
                     "<details><summary>Thinking</summary>{}</details>",
                     md_to_html(text)
@@ -150,6 +152,26 @@ fn md_to_html(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_citations_become_links_only_in_replies() {
+        let url = "https://docs.google.com/document/d/fixture/edit?usp=drivesdk";
+        let mut transcript = crate::transcript::TranscriptBuilder::new();
+        for (key, role) in [("prompt", Role::User), ("reply", Role::Assistant)] {
+            let part = Part::Text {
+                key: key.into(),
+                text: format!(r#":codex-file-citation{{path="{url}" purpose="output"}}"#),
+            };
+            transcript.push(key, role, Default::default(), part);
+        }
+        let html = render_html("Test", "", &transcript.finish());
+        let (prompt, reply) = html
+            .split_once("<section class=\"msg role-assistant\">")
+            .unwrap();
+        assert!(prompt.contains(":codex-file-citation"));
+        assert!(!reply.contains(":codex-file-citation"));
+        assert!(reply.contains(&format!(r#"<a href="{url}""#)));
+    }
 
     #[test]
     fn export_filename_keeps_readable_safe_titles() {

@@ -294,6 +294,26 @@ fn each_phone_has_its_own_permissions_and_forgetting_one_leaves_the_other_connec
 }
 
 #[test]
+fn phone_renders_file_citations_and_keeps_the_original_reply_for_copy() {
+    let app = fixture();
+    let key = app.selected.as_ref().unwrap();
+    let row = bridge::row(&app, app.catalog.live().get(key).unwrap());
+    let url = "https://docs.google.com/document/d/fixture/edit?usp=drivesdk";
+    let raw = format!(r#":codex-file-citation{{path="{url}" purpose="output"}}"#);
+    let transcript = Default::default();
+    let mut preview = crate::conversation::Preview::new(&transcript, raw.clone());
+    preview.reply = raw.clone();
+    let snapshot = wire::thread(row, &transcript, Some(&preview), None).unwrap();
+    let items = &snapshot["projection"]["turnItems"];
+    assert_eq!(items[0]["text"], raw);
+    assert!(items[0].get("markdown").is_none());
+    assert_eq!(items[1]["text"], raw);
+    let markdown = items[1]["markdown"].as_str().unwrap();
+    assert!(markdown.contains(url));
+    assert!(!markdown.contains(":codex-file-citation"));
+}
+
+#[test]
 fn phone_mcp_confirmation_has_no_text_input_or_session_grant() {
     let mut app = fixture();
     let key = app.selected.clone().unwrap();

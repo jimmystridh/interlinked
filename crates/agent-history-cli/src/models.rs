@@ -1,4 +1,6 @@
-use agent_history_lib::{short_path, Harness, Part, Role, TokenUsage, ToolStatus, Turn};
+use agent_history_lib::{
+    display_markdown, short_path, Harness, Part, Role, TokenUsage, ToolStatus, Turn,
+};
 use anyhow::Result;
 use serde::Serialize;
 
@@ -148,7 +150,7 @@ impl Formattable for ConversationOutput {
             };
             out.push_str(&format!("## {heading}\n\n"));
             for part in &turn.parts {
-                out.push_str(&part_markdown(part));
+                out.push_str(&part_markdown(turn.role, part));
                 out.push_str("\n\n");
             }
         }
@@ -157,12 +159,12 @@ impl Formattable for ConversationOutput {
     }
 }
 
-fn part_markdown(part: &Part) -> String {
+fn part_markdown(role: Role, part: &Part) -> String {
     match part {
         Part::Answer {
             question, answer, ..
         } => format!("> {}\n\n{answer}", question.replace('\n', "\n> ")),
-        Part::Text { text, .. } => text.clone(),
+        Part::Text { text, .. } => display_markdown(role, text).into_owned(),
         Part::Thinking { text, .. } => format!("> _Thinking:_ {}", text.replace('\n', "\n> ")),
         Part::Notice { text, .. } => format!("_{text}_"),
         Part::ToolCall(call) => {

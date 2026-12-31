@@ -19,6 +19,7 @@
 
 mod antigravity_annotations;
 mod antigravity_pb;
+mod citations;
 mod claude_parse;
 mod codex_parse;
 mod formatting;
@@ -64,6 +65,7 @@ pub mod writer;
 
 pub use antigravity::AntigravityReader;
 pub use antigravity_write::AntigravityWriter;
+pub use citations::{display_markdown, file_citation_links};
 pub use claude_desktop::{open_in_claude_desktop, resume_link, ClaudeDesktop};
 pub use claude_parse::claude_background_agent_id;
 pub use codex::CodexReader;
