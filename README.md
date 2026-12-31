@@ -771,8 +771,10 @@ minutes. In the transcript, click a summary such as **Edited 7 files, ran
 Nonzero exit codes remain visible inside the group.
 
 In **Settings → Sidebar**, turn on compact rows or hide the Labels section.
-Right-click a prompt or reply for **Copy message** or **Quote in reply**.
-Quoting inserts text into the draft without sending.
+Right-click a link in a reply and choose **Copy Link** to copy its full
+destination. This also works for Codex file citations. Right-click elsewhere
+in a prompt or reply for **Copy message** or **Quote in reply**. Both keep
+the original Markdown. Quoting inserts text into the draft without sending.
 
 | Control | Result |
 | --- | --- |

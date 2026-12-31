@@ -291,6 +291,7 @@ fn diagram(source: &str, k: &Kit) -> Option<El> {
 
 fn markdown(open: &OpenSession, source: &str, k: &'static Kit) -> El {
     let key = open.key.clone();
+    let menu_key = key.clone();
     Markdown::new(source.to_owned())
         .input_transform(InputTransform::new(|source| {
             agent_history_lib::file_citation_links(source)
@@ -305,6 +306,9 @@ fn markdown(open: &OpenSession, source: &str, k: &'static Kit) -> El {
                 .then(|| format!("{link}\n⌘-click to open in your default browser"))
         })
         .link_help_key(())
+        .on_link_secondary(move |_: &mut App, link, press, tx| {
+            crate::links::open_link_menu(&menu_key, link, press, tx)
+        })
         .on_link_tx(move |s: &mut App, link: &str, tx: &mut rune::Tx| {
             s.select(key.clone());
             s.follow_link(link, tx)

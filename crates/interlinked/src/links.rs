@@ -4,8 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use rune::Tx;
+use rune::{PointerPress, PopupItem, PopupMenu, Tx};
 
+use crate::catalog::SessionKey;
 use crate::state::App;
 
 /// Extensions macOS runs or installs rather than shows: these are revealed in
@@ -159,6 +160,23 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The message menu takes precedence over Rune's default link menu.
+pub fn open_link_menu(key: &SessionKey, link: &str, press: PointerPress, tx: &mut Tx) {
+    let menu = PopupMenu::new()
+        .item(PopupItem::new("open-link", "Open Link"))
+        .item(PopupItem::new("copy-link", "Copy Link"));
+    let key = key.clone();
+    let link = link.to_owned();
+    tx.popup_menu(menu, press, move |s: &mut App, picked, tx| match picked {
+        Some("open-link") => {
+            s.select(key);
+            s.follow_link(&link, tx);
+        }
+        Some("copy-link") => tx.copy(link),
+        _ => {}
+    });
+}
+
 impl App {
     /// Follows a link clicked in the open Transcript.
     pub fn follow_link(&mut self, link: &str, tx: &mut Tx) {
@@ -287,30 +305,74 @@ mod tests {
         }
     }
 
+    fn transcript_with_reply(text: String) -> rune::Runtime<App> {
+        let mut rt = rune::App::new(crate::spec(|| crate::demo_app(false)))
+            .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        rt.update(move |s, _| {
+            crate::scenes::open(s, "Fix flaky webhook");
+            let open = s.open.as_mut().unwrap();
+            open.generation = 0;
+            let mut t = agent_history_lib::Transcript::default();
+            t.turns.push(agent_history_lib::Turn {
+                key: "web".into(),
+                role: agent_history_lib::Role::Assistant,
+                model: None,
+                timestamp_ms: None,
+                parts: vec![agent_history_lib::Part::Text {
+                    key: "link".into(),
+                    text,
+                }],
+            });
+            open.set_transcript(t.into());
+        });
+        rt.frame(0.);
+        rt
+    }
+
+    #[test]
+    fn right_click_copies_the_link_destination_or_the_message_outside_links() {
+        const WEB: &str = "https://example.org/details?q=one%20two&n=2#status";
+        const DOC: &str = "https://docs.google.com/document/d/fixture_A123/edit?usp=drivesdk";
+        let reply = format!(
+            "Read [the notes]({WEB})\n\n:codex-file-citation{{path=\"{DOC}\" purpose=\"output\"}}"
+        );
+        let board = rune::clipboard::memory();
+        let mut rt = transcript_with_reply(reply.clone());
+        rt.use_clipboard(&board);
+        rt.settle_all();
+        rt.frame(0.);
+        let pick = |rt: &mut rune::Runtime<App>, x, y, item| {
+            rt.secondary_down(x, y);
+            rt.secondary_up(x, y);
+            rt.frame(0.);
+            rt.resolve_popup(Some(item)).unwrap();
+            rt.frame(0.);
+        };
+        for url in [WEB, DOC] {
+            let (x, y) = rt.find(url).unwrap();
+            pick(&mut rt, x, y, "copy-link");
+            assert_eq!(board.text().as_deref().map(String::as_str), Some(url));
+        }
+        let link = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(WEB))
+            .unwrap();
+        pick(
+            &mut rt,
+            link.rect[0] - 12.,
+            link.rect[1] + link.rect[3] / 2.,
+            "copy",
+        );
+        assert_eq!(board.text().as_deref(), Some(&reply));
+        assert!(rt.take_url_requests().is_empty());
+    }
+
     #[test]
     fn command_click_on_a_transcript_link_bypasses_the_session_browser() {
         const URL: &str = "http://localhost:5173/details?q=one%20two#status";
         for cmd in [true, false] {
-            let mut rt = rune::App::new(crate::spec(|| crate::demo_app(false)))
-                .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
-            rt.update(|s, _| {
-                crate::scenes::open(s, "Fix flaky webhook");
-                let open = s.open.as_mut().unwrap();
-                open.generation = 0;
-                let mut t = agent_history_lib::Transcript::default();
-                t.turns.push(agent_history_lib::Turn {
-                    key: "web".into(),
-                    role: agent_history_lib::Role::Assistant,
-                    model: None,
-                    timestamp_ms: None,
-                    parts: vec![agent_history_lib::Part::Text {
-                        key: "link".into(),
-                        text: format!("[View details]({URL})"),
-                    }],
-                });
-                open.set_transcript(t.into());
-            });
-            rt.frame(0.);
+            let mut rt = transcript_with_reply(format!("[View details]({URL})"));
             rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods {
                 cmd,
                 logo: cmd,

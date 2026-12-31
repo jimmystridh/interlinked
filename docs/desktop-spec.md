@@ -627,6 +627,9 @@ links. Google Docs, Sheets and Slides links include a short document ID
 so several files can be distinguished without fetching their titles.
 Copying the whole reply preserves its original citation syntax.
 
+Right-click a link for **Open Link** or **Copy Link**. Copy Link preserves
+the full destination, including query parameters and fragments.
+
 The transcript and live preview render local Markdown images, simple
 Mermaid paths and bar charts in fenced visual JSON. Self-contained HTML
 and MCP Apps open on request in a separate sandboxed WebKit window.
