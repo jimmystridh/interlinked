@@ -1407,6 +1407,9 @@ mod tests {
 
     use super::*;
 
+    /// Only ends a run that would never finish. Starting a fake agent can take
+    /// seconds when every test does it at once, so speed checks use their own.
+    const HANG_LIMIT: Duration = Duration::from_secs(60);
     const PROMPT: &str = "continue here\n'quoted' \"text\" 🦀";
 
     fn fixture(harness: Harness) -> (tempfile::TempDir, Request) {
@@ -1455,7 +1458,7 @@ mod tests {
 
     #[tokio::test]
     async fn shared_codex_scopes_early_approvals_stop_and_unload_by_thread() {
-        timeout(Duration::from_secs(12), async {
+        timeout(HANG_LIMIT, async {
             for (legacy, full) in [(false, false), (true, false), (false, true)] {
                 let (dir, mut a) = fixture(Harness::Codex);
                 fs::write(dir.path().join("multiplex"), "").unwrap();
@@ -1561,7 +1564,7 @@ mod tests {
             _ => {}
         });
         let job = tokio::spawn(async move { codex(req, &ui).await });
-        timeout(Duration::from_secs(5), foreground.recv())
+        timeout(HANG_LIMIT, foreground.recv())
             .await
             .unwrap()
             .unwrap();
@@ -1608,10 +1611,7 @@ mod tests {
             }
             send.send(u).unwrap();
         });
-        timeout(Duration::from_secs(8), codex(req, &ui))
-            .await
-            .unwrap()
-            .unwrap();
+        timeout(HANG_LIMIT, codex(req, &ui)).await.unwrap().unwrap();
         let reviews = events
             .try_iter()
             .filter_map(|u| {
@@ -1648,7 +1648,7 @@ mod tests {
                 let _ = tx.send(u);
             });
             let worker = tokio::spawn(async move { codex(req, &ui).await });
-            timeout(Duration::from_secs(8), async {
+            timeout(HANG_LIMIT, async {
                 let mut answer = None;
                 let mut reviewed = false;
                 while !reviewed || answer.is_none() {
@@ -1694,7 +1694,7 @@ mod tests {
             }
             .with_async_approval_handler(|_| async { Ok(codex_sdk_rs::ApprovalResponse::Decline) }),
         );
-        timeout(Duration::from_secs(8), async {
+        timeout(HANG_LIMIT, async {
             let thread = client.thread_resume(req.id).await.unwrap();
             let turn = thread.turn("review").await.unwrap();
             let mut events = turn.stream().unwrap();
@@ -1728,7 +1728,7 @@ mod tests {
                     _ => claude(req, &ui).await,
                 }
             });
-            timeout(Duration::from_secs(8), async {
+            timeout(HANG_LIMIT, async {
                 let mut replies = Vec::new();
                 while let Some(event) = rx.recv().await {
                     if let Update::Text(text) | Update::Review(Review { text, .. }) = event {
@@ -1763,7 +1763,7 @@ mod tests {
         fs::write(dir.path().join("late-child"), "").unwrap();
         fs::write(dir.path().join("missing-notification"), "").unwrap();
         let (ui, _stop) = Channel::new(|_| {});
-        let error = timeout(Duration::from_secs(8), claude(req, &ui))
+        let error = timeout(HANG_LIMIT, claude(req, &ui))
             .await
             .unwrap()
             .unwrap_err();
@@ -1915,7 +1915,7 @@ mod tests {
                     _ => unreachable!(),
                 }
             };
-            timeout(Duration::from_secs(8), run).await.unwrap().unwrap();
+            timeout(HANG_LIMIT, run).await.unwrap().unwrap();
             let events = rx.try_iter().collect::<Vec<_>>();
             assert!(
                 events.contains(&PlanUpdate::Steps(vec![PlanStep::new(
@@ -1991,10 +1991,7 @@ mod tests {
                     _ => unreachable!(),
                 }
             };
-            timeout(Duration::from_secs(10), run)
-                .await
-                .unwrap()
-                .unwrap();
+            timeout(HANG_LIMIT, run).await.unwrap().unwrap();
             assert!(rx.try_recv().is_err(), "{harness:?} asked for approval");
             let messages = calls(&dir);
             match harness {
@@ -2067,9 +2064,7 @@ mod tests {
                 .push(("check".into(), dir.path().join("SKILL.md")));
             req.mode = Mode::Edits;
             let (channel, _stop) = Channel::new(decline);
-            let result = timeout(Duration::from_secs(8), codex(req, &channel))
-                .await
-                .unwrap();
+            let result = timeout(HANG_LIMIT, codex(req, &channel)).await.unwrap();
             let requests = calls(&dir);
             let inject = requests
                 .iter()
@@ -2120,7 +2115,7 @@ mod tests {
                 Update::Delta(text) => tx.send(text).unwrap(),
                 other => decline(other),
             });
-            let result = timeout(Duration::from_secs(8), antigravity::run(req, &ui))
+            let result = timeout(HANG_LIMIT, antigravity::run(req, &ui))
                 .await
                 .unwrap();
             let messages = calls(&dir);
@@ -2164,7 +2159,7 @@ mod tests {
                 },
             });
             let (channel, _stop) = Channel::new(decline);
-            timeout(Duration::from_secs(8), async {
+            timeout(HANG_LIMIT, async {
                 if h == Harness::Codex {
                     codex(req, &channel).await
                 } else {
@@ -2217,7 +2212,7 @@ mod tests {
                 Update::Permissions(p) => tx.send(p).unwrap(),
                 other => decline(other),
             });
-            timeout(Duration::from_secs(8), claude(req, &channel))
+            timeout(HANG_LIMIT, claude(req, &channel))
                 .await
                 .unwrap()
                 .unwrap();
@@ -2269,7 +2264,7 @@ mod tests {
                 }
                 _ => {}
             });
-            timeout(Duration::from_secs(8), claude(req, &channel))
+            timeout(HANG_LIMIT, claude(req, &channel))
                 .await
                 .unwrap()
                 .unwrap();
@@ -2286,7 +2281,7 @@ mod tests {
         let (dir, req) = fixture(Harness::Claude);
         fs::write(dir.path().join("startup-error"), "").unwrap();
         let (channel, _stop) = Channel::new(|update| assert!(!matches!(update, Update::Bound(_))));
-        let error = timeout(Duration::from_secs(8), claude(req, &channel))
+        let error = timeout(HANG_LIMIT, claude(req, &channel))
             .await
             .unwrap()
             .unwrap_err();
@@ -2303,7 +2298,7 @@ mod tests {
         let (_dir, mut req) = fixture(Harness::Claude);
         req.id = "expected".into();
         let (channel, _stop) = Channel::new(|update| assert!(!matches!(update, Update::Bound(_))));
-        let error = timeout(Duration::from_secs(8), claude(req, &channel))
+        let error = timeout(HANG_LIMIT, claude(req, &channel))
             .await
             .unwrap()
             .unwrap_err();
@@ -2325,7 +2320,7 @@ mod tests {
                 a.answer.send(Reply::Answer(text)).unwrap();
             }
         });
-        timeout(Duration::from_secs(8), codex(req, &channel))
+        timeout(HANG_LIMIT, codex(req, &channel))
             .await
             .unwrap()
             .unwrap();
@@ -2355,7 +2350,7 @@ mod tests {
             Update::Delta(text) => tx.send(text).unwrap(),
             other => decline(other),
         });
-        timeout(Duration::from_secs(8), antigravity::run(req, &ui))
+        timeout(HANG_LIMIT, antigravity::run(req, &ui))
             .await
             .unwrap()
             .unwrap();
@@ -2378,7 +2373,7 @@ mod tests {
             Update::Delta(text) => tx.send(text).unwrap(),
             other => decline(other),
         });
-        timeout(Duration::from_secs(8), async {
+        timeout(HANG_LIMIT, async {
             let mut acp = antigravity::Acp::open(&req, &ui).await.unwrap();
             acp.execute(Some(&req.prompt), &ui, &mut req.commands)
                 .await
@@ -2415,7 +2410,7 @@ mod tests {
             req.commands = rx;
             let (events, mut updates) = tokio::sync::mpsc::unbounded_channel();
             let (ui, stop) = Channel::new(move |u| events.send(u).unwrap());
-            timeout(Duration::from_secs(8), async {
+            timeout(HANG_LIMIT, async {
                 let work = tokio::spawn(async move { antigravity::run(req, &ui).await });
                 while !matches!(updates.recv().await.unwrap(),Update::Agents(a) if a.waiting) {}
                 if cancel {
@@ -2467,7 +2462,7 @@ mod tests {
             Update::Agents(a) => tx.send(a).unwrap(),
             other => decline(other),
         });
-        timeout(Duration::from_secs(8), antigravity::run(req, &ui))
+        timeout(HANG_LIMIT, antigravity::run(req, &ui))
             .await
             .unwrap()
             .unwrap();
@@ -2498,7 +2493,7 @@ mod tests {
                     codex(req, &ui).await
                 }
             });
-            timeout(Duration::from_secs(8), async {
+            timeout(HANG_LIMIT, async {
                 let mut sent = None;
                 let mut stopped = false;
                 loop {
@@ -2594,7 +2589,7 @@ mod tests {
         let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
         let (channel, stop) = Channel::new(move |u| tx.send(u).unwrap());
         let worker = tokio::spawn(async move { claude(req, &channel).await });
-        timeout(Duration::from_secs(16), async {
+        timeout(HANG_LIMIT, async {
             let mut ask = None;
             let mut ready = None;
             let mut sent = false;
@@ -2657,7 +2652,7 @@ mod tests {
         let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
         let (channel, _stop) = Channel::new(move |u| tx.send(u).unwrap());
         let worker = tokio::spawn(async move { claude(req, &channel).await });
-        timeout(Duration::from_secs(8), async {
+        timeout(HANG_LIMIT, async {
             let mut replies = Vec::new();
             let mut stale = None;
             let mut sent = false;
@@ -2724,7 +2719,7 @@ mod tests {
         let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
         let (channel, _stop) = Channel::new(move |u| tx.send(u).unwrap());
         let worker = tokio::spawn(async move { claude(req, &channel).await });
-        timeout(Duration::from_secs(8), async {
+        timeout(HANG_LIMIT, async {
             let mut replies = Vec::new();
             let mut followed = false;
             let mut progress = false;
@@ -2771,7 +2766,7 @@ mod tests {
             let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
             let (channel, stop) = Channel::new(move |u| tx.send(u).unwrap());
             let task = tokio::spawn(async move { claude(req, &channel).await });
-            timeout(Duration::from_secs(8), async {
+            timeout(HANG_LIMIT, async {
                 let mut waiting = false;
                 let mut drained = false;
                 while let Some(event) = events.recv().await {
@@ -2813,7 +2808,7 @@ mod tests {
                 events.send(u).unwrap();
             });
             tx.send(TurnCommand::Steer("redirect".into())).unwrap();
-            timeout(Duration::from_secs(6), async {
+            timeout(HANG_LIMIT, async {
                 if h == Harness::Codex {
                     codex(req, &channel).await
                 } else {
@@ -2858,7 +2853,7 @@ mod tests {
             req.fork = Some("parent".into());
             req.new_session = true;
             let (channel, _stop) = Channel::new(decline);
-            timeout(Duration::from_secs(8), async {
+            timeout(HANG_LIMIT, async {
                 if h == Harness::Codex {
                     codex(req, &channel).await
                 } else {
@@ -2894,7 +2889,7 @@ mod tests {
         req.compact = true;
         req.draft.text = "Keep the design decisions".into();
         let (ui, _stop) = Channel::new(decline);
-        timeout(Duration::from_secs(8), claude(req, &ui))
+        timeout(HANG_LIMIT, claude(req, &ui))
             .await
             .unwrap()
             .unwrap();
@@ -2925,7 +2920,7 @@ mod tests {
                 }
                 decline(u);
             });
-            timeout(Duration::from_secs(6), async {
+            timeout(HANG_LIMIT, async {
                 if h == Harness::Codex {
                     codex(req, &channel).await
                 } else {
@@ -2983,7 +2978,7 @@ mod tests {
         let mut edit = None;
         let mut change = None;
         let mut answer = None;
-        while let Ok(update) = rx.recv_timeout(Duration::from_secs(10)) {
+        while let Ok(update) = rx.recv_timeout(HANG_LIMIT) {
             match update {
                 Update::Bound(id) => bound = Some(id),
                 Update::Delta(text) => streamed = text == "Hi",
@@ -3019,11 +3014,7 @@ mod tests {
                 _ => {}
             }
         }
-        timeout(Duration::from_secs(10), task)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
+        timeout(HANG_LIMIT, task).await.unwrap().unwrap().unwrap();
         assert!(asked);
         assert_eq!(bound.as_deref(), Some("session-1"));
         if !stop_at_approval {
@@ -3137,7 +3128,7 @@ mod tests {
                 question.answer.send(Reply::Decline).unwrap();
             }
         });
-        timeout(Duration::from_secs(10), claude(req, &channel))
+        timeout(HANG_LIMIT, claude(req, &channel))
             .await
             .unwrap()
             .unwrap();
@@ -3170,7 +3161,7 @@ mod tests {
                     a.answer.send(reply).unwrap();
                 }
             });
-            timeout(Duration::from_secs(8), claude(req, &ui))
+            timeout(HANG_LIMIT, claude(req, &ui))
                 .await
                 .unwrap()
                 .unwrap();

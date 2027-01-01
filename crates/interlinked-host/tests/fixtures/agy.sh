@@ -2,9 +2,19 @@
 set -eu
 [ "$1" = acp ] && [ "$2" = --stdio ]
 printf 'start %s\n' "$$" >> lifecycle
+# Sets id to the last numeric "id" in a message, without starting a process.
+read_id() {
+    id=
+    rest=$1
+    while :; do
+        case "$rest" in *'"id":'*) rest=${rest#*'"id":'} ;; *) break ;; esac
+        number=${rest%%,*}
+        case "$number" in ''|*[!0-9]*) ;; *) id=$number ;; esac
+    done
+}
 while IFS= read -r message; do
     printf '%s\n' "$message" >> requests
-    id=$(printf '%s\n' "$message" | sed -n 's/.*"id":\([0-9][0-9]*\),.*/\1/p')
+    read_id "$message"
     result='{}'
     case "$message" in
         *'"method":"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}' ;;
@@ -29,7 +39,7 @@ while IFS= read -r message; do
                     printf '%s\n' "$follow" >> requests
                     case "$follow" in
                         *'"method":"session/cancel"'*) exit 0 ;;
-                        *'"method":"session/prompt"'*) id=$(printf '%s\n' "$follow" | sed -n 's/.*"id":\([0-9][0-9]*\),.*/\1/p') ;;
+                        *'"method":"session/prompt"'*) read_id "$follow" ;;
                         *) exit 92 ;;
                     esac
                     printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"

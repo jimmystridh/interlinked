@@ -15,9 +15,11 @@ printf '%s' "$CODEX_HOME" > home
 turns=0
 while IFS= read -r line; do
     printf '%s\n' "$line" >> requests
-    id=$(printf '%s\n' "$line" | sed -n 's/^{"id":"\([^"]*\)".*/\1/p')
-    thread=$(printf '%s\n' "$line" | sed -n 's/.*"threadId":"\([^"]*\)".*/\1/p')
-    if [ -z "$thread" ]; then thread=session-1; fi
+    # Starting a process per message can take longer than the tests wait.
+    id=
+    case "$line" in '{"id":"'*) id=${line#'{"id":"'}; id=${id%%\"*} ;; esac
+    thread=session-1
+    case "$line" in *'"threadId":"'*) thread=${line##*'"threadId":"'}; thread=${thread%%\"*} ;; esac
     case "$line" in
       *'"method":"initialize"'*)
         printf '{"id":"%s","result":{"userAgent":"codex-cli/0.180.0","serverInfo":{"name":"codex-cli","version":"0.180.0"}}}\n' "$id" ;;
