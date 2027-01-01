@@ -369,7 +369,11 @@ pauses delivery. Files, skills and fresh context need a separate turn.
 ⌃S saves the current draft with attachments and selection in a visible buffer.
 The next successful intervening prompt restores it if the field is empty.
 Returning to the composer reveals the caret. Approval cards sit above the
-composer and fold during typing. File changes open on request. Queue delivery pauses on
+composer and fold during typing, keeping their header single-line, their body
+bounded and scrollable within the viewport, and their answer field and action
+buttons pinned below it. When an approval card is unfolded and visible, ⌘Y
+allows once (or submits a valid answer), ⇧⌘Y allows for the session when
+supported, ⇧⌘D declines, and Return submits from the answer input. File changes open on request. Queue delivery pauses on
 restart, failure or Stop. Interrupted sends are available for review.
 `workspace/drafts.json` stores these states using the same atomic update
 mechanism as settings. Pasted PNGs stay in `workspace/images/`.

@@ -11,6 +11,9 @@ use crate::state::{App, Dialog};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Command {
     Commands,
+    Approve,
+    ApproveSession,
+    DeclineApproval,
     Buffer,
     Steer,
     ToggleSidebar,
@@ -94,6 +97,21 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
     (
         "Session",
         &[
+            Binding {
+                command: Command::Approve,
+                description: "Allow pending approval",
+                keys: &[Keys::Cmd('y')],
+            },
+            Binding {
+                command: Command::ApproveSession,
+                description: "Allow pending approval for session",
+                keys: &[Keys::ShiftCmd('y')],
+            },
+            Binding {
+                command: Command::DeclineApproval,
+                description: "Decline pending approval",
+                keys: &[Keys::ShiftCmd('d')],
+            },
             Binding {
                 command: Command::Steer,
                 description: "Steer the running turn",
@@ -697,6 +715,20 @@ pub fn run(s: &mut App, command: Command, tx: &mut Tx) -> bool {
             return false
         }
         Command::ToggleSidebar => s.sidebar.toggle(),
+        Command::Approve | Command::ApproveSession | Command::DeclineApproval => {
+            let Some(key) = s.visible_approval().map(|(key, _, _)| key.clone()) else {
+                return false;
+            };
+            let Some(c) = s.composers.get_mut(&key) else {
+                return false;
+            };
+            return match command {
+                Command::Approve => c.approve_front(false),
+                Command::ApproveSession => c.approve_front(true),
+                Command::DeclineApproval => c.decline_front(),
+                _ => unreachable!(),
+            };
+        }
         Command::Projects => crate::view::sidebar::open_project_menu(s, tx),
         Command::QuickCapture => s.open_quick_capture(),
         Command::CardDrawer => return s.show_or_move_card_drawer(),
@@ -935,6 +967,13 @@ impl App {
                 let supports = |op| selection.is_some_and(|k| self.supports(k, op));
                 match b.command {
                     Commands => false,
+                    Approve => self.visible_approval().is_some_and(|(_, c, a)| {
+                        !a.prompt.needs_answer() || c.can_submit_answer(&a.prompt)
+                    }),
+                    ApproveSession => self.visible_approval().is_some_and(|(_, _, a)| {
+                        crate::conversation::Composer::supports_session_approval(&a.prompt)
+                    }),
+                    DeclineApproval => self.visible_approval().is_some(),
                     CardDrawer => self.drawer_card_id().is_some(),
                     PreviousTab | NextTab | CloseTab => self.tabs.len() > 1,
                     NextPane => self.split.other.is_some(),

@@ -25,7 +25,7 @@ fn centered(content: El) -> El {
         .child(col().w_full().max_w(COLUMN_WIDTH).child(content))
 }
 
-pub fn view(s: &App, k: &'static Kit) -> El {
+pub fn view(s: &App, k: &'static Kit, window_h: f32) -> El {
     let Some(open) = &s.open else { return el() };
     let key = &open.key;
     if s.scope == SessionScope::Archive {
@@ -776,7 +776,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                 let mut header = row().w_full().center_y().gap(8.);
                 header = header
                     .child(
-                        text(request.title.clone())
+                        text(single_line(&request.title))
                             .selectable(request.prompt.needs_answer())
                             .truncate()
                             .grow(1.)
@@ -802,13 +802,8 @@ pub fn view(s: &App, k: &'static Kit) -> El {
                     ));
                 area = area.child(header);
                 if !c.folded_approval {
-                    area = area.child(
-                        col()
-                            .w_full()
-                            .max_h(280.)
-                            .scroll(ScrollSpec::default())
-                            .child(approval(key, request, c, k)),
-                    );
+                    let max_body_h = approval_body_max_height(s, request, c, window_h);
+                    area = area.child(approval(s, key, request, c, max_body_h, k));
                 }
                 area
             }))
@@ -947,43 +942,83 @@ fn tool(k: &Kit, glyph: &'static rune::Icon, label: &str, value: Option<String>,
         .children(value.map(|value| text(value).font(k.ty.small_medium).color(ink)))
 }
 
+fn single_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn approval_body_max_height(
+    s: &App,
+    request: &Approval,
+    composer: &crate::conversation::Composer,
+    window_h: f32,
+) -> f32 {
+    #[cfg(target_os = "macos")]
+    let terminal_h = if s.terminals.current().is_some() {
+        let h = if s.terminals.height > 0. {
+            s.terminals.height
+        } else {
+            220.
+        };
+        if s.terminals.max_height > 0. {
+            h.min(s.terminals.max_height)
+        } else {
+            h.min((window_h * 0.55).max(100.))
+        }
+    } else {
+        0.
+    };
+    #[cfg(not(target_os = "macos"))]
+    let terminal_h = 0.;
+
+    let mut reserved = 330. + terminal_h;
+    if s.tabs.len() > 1 {
+        reserved += 34.;
+    }
+    if s.find.is_some() {
+        reserved += 40.;
+    }
+    if composer.show_steps {
+        reserved += 120.;
+    }
+    if request.prompt.needs_answer() {
+        reserved += 44.;
+    }
+    ((window_h - reserved).max(0.) * 0.75).clamp(48., 240.)
+}
+
 fn approval(
+    s: &App,
     key: &SessionKey,
     request: &Approval,
     composer: &crate::conversation::Composer,
+    max_body_h: f32,
     k: &'static Kit,
 ) -> El {
     let input = &composer.answer_input;
     let id = request.id;
-    let button = |label: &str, variant, disabled, reply: fn(&str) -> Reply| {
+    let button = |label: &str, variant, disabled, shortcut: Command, reply: fn(&str) -> Reply| {
         let target = key.clone();
-        Button::new(label)
+        let hint = s.shortcuts.hint(shortcut);
+        let mut btn = Button::new(label)
             .variant(variant)
             .disabled(disabled)
             .on_press(move |s: &mut App| {
                 if let Some(c) = s.composers.get_mut(&target) {
-                    if c.answer_picks.is_empty() {
-                        c.answer(id, reply(&c.answer_input.text));
-                    } else {
-                        let answer = c
-                            .answer_picks
-                            .iter()
-                            .map(String::as_str)
-                            .chain(Some(c.answer_input.text.trim()).filter(|s| !s.is_empty()))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        c.answer(id, reply(&answer));
-                    }
+                    let text = c.answer_text();
+                    c.answer(id, reply(&text));
                 }
-            })
-            .build(k)
-            .key(label.to_owned())
+            });
+        if !hint.is_empty() {
+            btn = btn.shortcut(hint).show_shortcut();
+        }
+        btn.build(k).key(label.to_owned())
     };
     let mut body = col().w_full().gap(8.0).key(format!("request/{id}"));
+    let mut scroll_items = Vec::new();
     if matches!(request.prompt, Prompt::FileChange(_)) {
         let target = key.clone();
         let show = composer.visible_diff == Some(id);
-        body = body.child(action(
+        scroll_items.push(action(
             k,
             if show { "Hide diff" } else { "Show diff" },
             move |s| {
@@ -999,35 +1034,27 @@ fn approval(
     }
     let detail = composer.detail(request);
     if !detail.is_empty() {
-        body = body.child(
-            col()
-                .w_full()
-                .max_h(125.0)
-                .scroll(ScrollSpec::default())
-                .child(
-                    text(detail)
-                        .font(k.ty.ui)
-                        .color(k.c.text_muted)
-                        .selectable(true)
-                        .wrap_anywhere(),
-                ),
+        scroll_items.push(
+            text(detail)
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .selectable(true)
+                .wrap_anywhere(),
         );
     }
-    let mut buttons =
-        row()
-            .gap(6.0)
-            .child(button("Decline", ButtonVariant::Outline, false, |_| {
-                Reply::Decline
-            }));
+    let mut buttons = row().w_full().gap(6.0).flex_wrap().child(button(
+        "Decline",
+        ButtonVariant::Outline,
+        false,
+        Command::DeclineApproval,
+        |_| Reply::Decline,
+    ));
     if request.prompt.needs_answer() {
         let target = key.clone();
+        let submit = key.clone();
         let options = request.prompt.options();
         if !options.is_empty() {
-            let mut choices = col()
-                .w_full()
-                .gap(6.)
-                .max_h(180.)
-                .scroll(ScrollSpec::default());
+            let mut choices = col().w_full().gap(6.);
             for (index, option) in options.iter().enumerate() {
                 let target = key.clone();
                 let label = option.label.clone();
@@ -1075,15 +1102,20 @@ fn approval(
                 }
                 choices = choices.child(choice);
             }
-            body = body.child(choices);
+            scroll_items.push(choices);
+        }
+        if !scroll_items.is_empty() {
+            body = body.child(
+                col()
+                    .w_full()
+                    .max_h(max_body_h)
+                    .scroll(ScrollSpec::default())
+                    .gap(8.0)
+                    .children(scroll_items),
+            );
         }
         let form = request.prompt == Prompt::Form;
-        let invalid = form
-            && !input.text.is_empty()
-            && !matches!(
-                serde_json::from_str::<serde_json::Value>(&input.text),
-                Ok(serde_json::Value::Object(_))
-            );
+        let invalid = composer.form_answer_invalid(&request.prompt);
         let field = TextInput::new(input)
             .width(None)
             .placeholder(if form {
@@ -1098,6 +1130,11 @@ fn approval(
                     .get_mut(&target)
                     .filter(|c| c.approvals.front().is_some_and(|p| p.id == id))
                     .map(|c| &mut c.answer_input)
+            })
+            .on_submit(move |s: &mut App, _| {
+                if let Some(c) = s.composers.get_mut(&submit) {
+                    c.submit_answer(id);
+                }
             });
         let field = if request.prompt.private() {
             field.secure()
@@ -1108,26 +1145,39 @@ fn approval(
         buttons = buttons.child(button(
             "Submit",
             ButtonVariant::Contrast,
-            invalid || (input.text.trim().is_empty() && composer.answer_picks.is_empty()),
+            !composer.can_submit_answer(&request.prompt),
+            Command::Approve,
             |text| Reply::Answer(text.into()),
         ));
     } else {
+        if !scroll_items.is_empty() {
+            body = body.child(
+                col()
+                    .w_full()
+                    .max_h(max_body_h)
+                    .scroll(ScrollSpec::default())
+                    .gap(8.0)
+                    .children(scroll_items),
+            );
+        }
         let label = match request.prompt {
             Prompt::McpConfirmation => "Confirm",
             Prompt::Permissions => "Allow for turn",
             _ => "Allow once",
         };
-        buttons = buttons.child(button(label, ButtonVariant::Contrast, false, |_| {
-            Reply::Allow
-        }));
-        if matches!(
-            request.prompt,
-            Prompt::Command | Prompt::FileChange(_) | Prompt::Permissions
-        ) {
+        buttons = buttons.child(button(
+            label,
+            ButtonVariant::Contrast,
+            false,
+            Command::Approve,
+            |_| Reply::Allow,
+        ));
+        if crate::conversation::Composer::supports_session_approval(&request.prompt) {
             buttons = buttons.child(button(
                 "Allow for session",
                 ButtonVariant::Outline,
                 false,
+                Command::ApproveSession,
                 |_| Reply::Session,
             ));
         }
@@ -1296,5 +1346,221 @@ mod tests {
         rt.frame(1. / 60.);
         assert_eq!(response.try_recv(), Ok(Reply::Allow));
         assert_eq!(rt.state.composers[&key].draft.text, "Keep this draft");
+    }
+
+    #[test]
+    fn multiline_approval_title_and_long_detail_keep_buttons_clickable_in_short_viewport() {
+        let title = (0..80)
+            .map(|i| format!("echo line-{i} && ditto \"target/release/bundle/Interlinked.app\""))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let detail = (0..200)
+            .map(|i| format!("detail row {i}: payload line for long approval body"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for (w, h) in [(1280., 820.), (720., 480.)] {
+            let mut rt = rune::App::new(crate::spec(|| {
+                let mut s = crate::demo_app(false);
+                crate::scenes::open(&mut s, "Fix flaky webhook");
+                s
+            }))
+            .headless_runtime((w, h), rune::Env::new(true, 1.));
+            let key = rt.state.selected.clone().unwrap();
+            let (answer, mut response) = tokio::sync::oneshot::channel();
+            let c = rt.state.composers.get_mut(&key).unwrap();
+            c.cancel = Some(tokio::sync::watch::channel(false).0);
+            c.approvals.push_back(Approval {
+                id: 9,
+                title: title.clone(),
+                detail: detail.clone(),
+                prompt: Prompt::Command,
+                answer,
+            });
+            for _ in 0..15 {
+                rt.frame(1. / 60.);
+            }
+            let [_, card_y, _, card_h] = rt.to_window(rt.presented("approval/9").unwrap().0);
+            assert!(
+                card_y >= 0. && card_y + card_h <= h,
+                "approval card [{card_y}, {}] overflowed {w}x{h} viewport",
+                card_y + card_h
+            );
+            for button in ["Decline", "Allow once", "Allow for session"] {
+                let [_, by, _, bh] = rt.to_window(rt.presented(button).unwrap().0);
+                assert!(
+                    by >= 0. && by + bh <= h,
+                    "{button} [{by}, {}] overflowed {w}x{h} viewport",
+                    by + bh
+                );
+            }
+            let [bx, by, bw, bh] = rt.to_window(rt.presented("Allow once").unwrap().0);
+            rt.pointer_down(bx + bw / 2., by + bh / 2.);
+            rt.pointer_up(bx + bw / 2., by + bh / 2.);
+            rt.frame(1. / 60.);
+            assert_eq!(response.try_recv(), Ok(Reply::Allow));
+        }
+    }
+
+    #[test]
+    fn long_question_keeps_answer_input_and_buttons_pinned_and_submits_on_return() {
+        let mut rt = rune::App::new(crate::spec(|| {
+            let mut s = crate::demo_app(false);
+            crate::scenes::open(&mut s, "Fix flaky webhook");
+            s
+        }))
+        .headless_runtime((720., 480.), rune::Env::new(true, 1.));
+        let key = rt.state.selected.clone().unwrap();
+        let (answer, mut response) = tokio::sync::oneshot::channel();
+        let c = rt.state.composers.get_mut(&key).unwrap();
+        c.cancel = Some(tokio::sync::watch::channel(false).0);
+        c.approvals.push_back(Approval {
+            id: 10,
+            title: "Choose deployment target\nwith extra line".into(),
+            detail: (0..25)
+                .map(|i| format!("Context paragraph {i} explaining the deployment trade-offs."))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            prompt: Prompt::Question {
+                multi: false,
+                secret: false,
+                id: "deploy".into(),
+                options: (0..12)
+                    .map(|i| crate::runner::QuestionOption {
+                        label: format!("Environment {i}"),
+                        description: format!("Deploy target option {i} description."),
+                    })
+                    .collect(),
+            },
+            answer,
+        });
+        for _ in 0..15 {
+            rt.frame(1. / 60.);
+        }
+        for id in ["answer", "Decline", "Submit"] {
+            let [_, y, _, bh] = rt.to_window(rt.presented(id).unwrap().0);
+            assert!(
+                y >= 0. && y + bh <= 480.,
+                "{id} [{y}, {}] overflowed 720x480 viewport",
+                y + bh
+            );
+        }
+        rt.update(|s, _| {
+            let c = s.composers.get_mut(&key).unwrap();
+            c.answer_input = rune::TextEdit::new("staging");
+            c.answer_input.focused = true;
+        });
+        rt.frame(1. / 60.);
+        rt.key(rune::KeyEvent {
+            key: Key::Enter,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(1. / 60.);
+        assert_eq!(response.try_recv(), Ok(Reply::Answer("staging".into())));
+    }
+
+    #[test]
+    fn approval_hotkeys_act_only_on_unfolded_visible_requests() {
+        let mut rt = rune::App::new(crate::spec(|| {
+            let mut s = crate::demo_app(false);
+            crate::scenes::open(&mut s, "Fix flaky webhook");
+            s
+        }))
+        .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        let key = rt.state.selected.clone().unwrap();
+        let cmd = |ch, shift| rune::KeyEvent {
+            key: Key::Command(ch),
+            mods: rune::Mods {
+                cmd: true,
+                shift,
+                ..Default::default()
+            },
+        };
+        let push = |rt: &mut rune::Runtime<App>, id, prompt, folded| {
+            let (answer, response) = tokio::sync::oneshot::channel();
+            rt.update(|s, _| {
+                let c = s.composers.get_mut(&key).unwrap();
+                c.cancel = Some(tokio::sync::watch::channel(false).0);
+                c.folded_approval = folded;
+                c.draft.focused = true;
+                c.approvals.push_back(Approval {
+                    id,
+                    title: "Run check".into(),
+                    detail: "cargo test".into(),
+                    prompt,
+                    answer,
+                });
+            });
+            for _ in 0..5 {
+                rt.frame(1. / 60.);
+            }
+            response
+        };
+
+        // Folded approvals are never answered blindly by hotkeys.
+        let mut rx = push(&mut rt, 1, Prompt::Command, true);
+        rt.key(cmd('y', false));
+        rt.key(cmd('y', true));
+        rt.key(cmd('d', true));
+        rt.frame(1. / 60.);
+        assert!(rx.try_recv().is_err());
+
+        // Unfolding allows Cmd+Y even while the draft box is focused.
+        rt.update(|s, _| s.composers.get_mut(&key).unwrap().folded_approval = false);
+        rt.frame(1. / 60.);
+        rt.key(cmd('y', false));
+        rt.frame(1. / 60.);
+        assert_eq!(rx.try_recv(), Ok(Reply::Allow));
+
+        // Shift+Cmd+Y grants for session on Command, but is ignored for Prompt::Once.
+        let mut rx = push(&mut rt, 2, Prompt::Command, false);
+        rt.key(cmd('y', true));
+        rt.frame(1. / 60.);
+        assert_eq!(rx.try_recv(), Ok(Reply::Session));
+
+        let mut rx = push(&mut rt, 3, Prompt::Once, false);
+        rt.key(cmd('y', true));
+        rt.frame(1. / 60.);
+        assert!(rx.try_recv().is_err());
+        rt.key(cmd('d', true));
+        rt.frame(1. / 60.);
+        assert_eq!(rx.try_recv(), Ok(Reply::Decline));
+
+        // An open modal dialog suppresses approval hotkeys.
+        let mut rx = push(&mut rt, 4, Prompt::Command, false);
+        rt.update(|s, _| s.dialog = Some(crate::state::Dialog::Shortcuts));
+        rt.frame(1. / 60.);
+        rt.key(cmd('y', false));
+        rt.key(cmd('d', true));
+        rt.frame(1. / 60.);
+        assert!(rx.try_recv().is_err());
+
+        // Closing the dialog lets Cmd+Y submit multi-select question picks.
+        rt.update(|s, _| {
+            s.dialog = None;
+            let c = s.composers.get_mut(&key).unwrap();
+            c.approvals.clear();
+        });
+        let mut rx = push(
+            &mut rt,
+            5,
+            Prompt::Question {
+                multi: true,
+                secret: false,
+                id: "q".into(),
+                options: vec![crate::runner::QuestionOption {
+                    label: "Option A".into(),
+                    description: String::new(),
+                }],
+            },
+            false,
+        );
+        rt.key(cmd('y', false));
+        rt.frame(1. / 60.);
+        assert!(rx.try_recv().is_err(), "empty question cannot submit");
+        rt.update(|s, _| s.composers.get_mut(&key).unwrap().pick(5, "Option A"));
+        rt.frame(1. / 60.);
+        rt.key(cmd('y', false));
+        rt.frame(1. / 60.);
+        assert_eq!(rx.try_recv(), Ok(Reply::Answer("Option A".into())));
     }
 }

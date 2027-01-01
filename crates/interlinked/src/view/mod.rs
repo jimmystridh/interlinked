@@ -46,7 +46,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             .child(overlays::find_bar(s, k))
             .children(boards::session_card_bar(s, k))
             .child(split::view(s, k))
-            .child(composer::view(s, k));
+            .child(composer::view(s, k, window.1));
         #[cfg(target_os = "macos")]
         let main = main
             .on_layout(|s: &mut App, [_, _, _, h]| s.terminals.max_height = (h * 0.55).max(100.))

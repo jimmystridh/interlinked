@@ -271,6 +271,85 @@ impl Composer {
         }
     }
 
+    pub fn answer_text(&self) -> String {
+        if self.answer_picks.is_empty() {
+            self.answer_input.text.clone()
+        } else {
+            self.answer_picks
+                .iter()
+                .map(String::as_str)
+                .chain(Some(self.answer_input.text.trim()).filter(|s| !s.is_empty()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    }
+
+    pub fn form_answer_invalid(&self, prompt: &runner::Prompt) -> bool {
+        *prompt == runner::Prompt::Form
+            && !self.answer_input.text.is_empty()
+            && !matches!(
+                serde_json::from_str::<serde_json::Value>(&self.answer_input.text),
+                Ok(serde_json::Value::Object(_))
+            )
+    }
+
+    pub fn can_submit_answer(&self, prompt: &runner::Prompt) -> bool {
+        !self.form_answer_invalid(prompt)
+            && (!self.answer_input.text.trim().is_empty() || !self.answer_picks.is_empty())
+    }
+
+    pub fn supports_session_approval(prompt: &runner::Prompt) -> bool {
+        matches!(
+            prompt,
+            runner::Prompt::Command | runner::Prompt::FileChange(_) | runner::Prompt::Permissions
+        )
+    }
+
+    pub fn submit_answer(&mut self, id: u64) -> bool {
+        let Some(request) = self.approvals.front().filter(|a| a.id == id) else {
+            return false;
+        };
+        if !request.prompt.needs_answer() || !self.can_submit_answer(&request.prompt) {
+            return false;
+        }
+        let text = self.answer_text();
+        self.answer(id, Reply::Answer(text));
+        true
+    }
+
+    pub fn approve_front(&mut self, session: bool) -> bool {
+        if self.folded_approval {
+            return false;
+        }
+        let Some(request) = self.approvals.front() else {
+            return false;
+        };
+        let id = request.id;
+        if session {
+            if !Self::supports_session_approval(&request.prompt) {
+                return false;
+            }
+            self.answer(id, Reply::Session);
+            return true;
+        }
+        if request.prompt.needs_answer() {
+            return self.submit_answer(id);
+        }
+        self.answer(id, Reply::Allow);
+        true
+    }
+
+    pub fn decline_front(&mut self) -> bool {
+        if self.folded_approval {
+            return false;
+        }
+        let Some(id) = self.approvals.front().map(|a| a.id) else {
+            return false;
+        };
+        self.answer(id, Reply::Decline);
+        true
+    }
+
     pub fn answer(&mut self, id: u64, reply: Reply) {
         if self
             .approvals
@@ -356,6 +435,23 @@ impl App {
         let request = c.approvals.front()?;
         (c.running() && self.computers.reachable(key) && self.catalog.live().get(key).is_some())
             .then_some(&request.prompt)
+    }
+
+    pub fn visible_approval(&self) -> Option<(&SessionKey, &Composer, &Approval)> {
+        if self.scope != agent_history_lib::SessionScope::Live || self.boards.active_board.is_some()
+        {
+            return None;
+        }
+        let key = &self.open.as_ref()?.key;
+        if self.snoozes.until(key).is_some() {
+            return None;
+        }
+        let c = self.composers.get(key)?;
+        if c.folded_approval {
+            return None;
+        }
+        let request = c.approvals.front()?;
+        Some((key, c, request))
     }
 
     pub fn send_prompt(&mut self, key: &SessionKey) {
