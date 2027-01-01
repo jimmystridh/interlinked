@@ -84,6 +84,12 @@ pub(super) async fn models(binary: PathBuf, path: OsString, dir: &Path) -> Resul
 
 type Commands = tokio::sync::mpsc::UnboundedReceiver<super::TurnCommand>;
 
+const IDLE_RECONCILE: Duration = if cfg!(test) {
+    Duration::from_millis(150)
+} else {
+    Duration::from_secs(2)
+};
+
 pub(super) struct Acp {
     child: Child,
     pending: Option<Value>,
@@ -91,6 +97,7 @@ pub(super) struct Acp {
     reader: tokio::sync::mpsc::Receiver<Result<Value>>,
     sequence: u64,
     session: Option<String>,
+    home: Option<PathBuf>,
     mode: Mode,
 }
 
@@ -103,7 +110,7 @@ fn tool_update(tasks: &mut AgentActivity, update: &Value) -> bool {
     let found = tasks.running.iter().position(|a| a.id == id);
     if matches!(
         update["status"].as_str(),
-        Some("completed" | "failed" | "cancelled" | "canceled")
+        Some("completed" | "failed" | "cancelled" | "canceled" | "error" | "aborted")
     ) {
         if let Some(index) = found {
             tasks.running.remove(index);
@@ -215,6 +222,14 @@ impl Acp {
         self.write(json!({"id":self.sequence,"method":"session/prompt","params":{"sessionId":self.session,"prompt":[{"type":"text","text":text}]}})).await
     }
 
+    fn native_idle(&self) -> bool {
+        let (Some(home), Some(id)) = (&self.home, &self.session) else {
+            return false;
+        };
+        let reader = agent_history_lib::AntigravityReader::with_home(home.clone());
+        reader.file_for(id).is_some() && !reader.not_fully_idle(id)
+    }
+
     async fn read(
         &mut self,
         ui: &Channel,
@@ -228,9 +243,10 @@ impl Acp {
         let mut response = None;
         let active = method.is_none() || method == Some("session/prompt");
         loop {
+            let settling = method.is_none() || response.is_some();
             let msg = if let Some(msg) = self.pending.take() {
                 msg
-            } else if (method.is_none() || response.is_some()) && tasks.running.is_empty() {
+            } else if settling && tasks.running.is_empty() {
                 // Unsolicited ACP updates have no terminating JSON-RPC response.
                 // Coalesce a burst, then park the same reader for later activity.
                 match timeout(Duration::from_millis(250), self.reader.recv()).await {
@@ -238,6 +254,7 @@ impl Acp {
                     _ => return Ok(response.unwrap_or(Value::Null)),
                 }
             } else {
+                let reconcile = settling && self.home.is_some();
                 tokio::select! {
                     biased;
                     message = self.reader.recv() => message.context("Antigravity closed the connection")??,
@@ -256,6 +273,15 @@ impl Acp {
                             tasks.waiting = false;
                             ui.send(Update::Steered(Ok(())));
                             ui.send(Update::Agents(tasks.clone()));
+                        }
+                        continue;
+                    }
+                    _ = tokio::time::sleep(IDLE_RECONCILE), if reconcile => {
+                        if self.native_idle() {
+                            tasks.running.clear();
+                            tasks.waiting = false;
+                            ui.send(Update::Agents(tasks));
+                            return Ok(response.unwrap_or(Value::Null));
                         }
                         continue;
                     }
@@ -442,7 +468,7 @@ impl Acp {
         }
         Ok(())
     }
-    pub(super) async fn open(req: &Request, ui: &Channel) -> Result<Self> {
+    pub(super) async fn open(req: &Request, ui: &Channel, home: Option<PathBuf>) -> Result<Self> {
         ensure!(
             !req.compact,
             "Use a summary in the Context panel for Antigravity"
@@ -488,6 +514,7 @@ impl Acp {
             pending: None,
             sequence: 0,
             session: None,
+            home,
             mode: req.mode,
         };
         tokio::select! {
@@ -539,8 +566,17 @@ impl Acp {
 }
 
 #[cfg(all(test, unix))]
-pub(super) async fn run(mut req: Request, ui: &Channel) -> Result<()> {
-    let mut acp = Acp::open(&req, ui).await?;
+pub(super) async fn run(req: Request, ui: &Channel) -> Result<()> {
+    run_with_home(req, ui, None).await
+}
+
+#[cfg(all(test, unix))]
+pub(super) async fn run_with_home(
+    mut req: Request,
+    ui: &Channel,
+    home: Option<PathBuf>,
+) -> Result<()> {
+    let mut acp = Acp::open(&req, ui, home).await?;
     let result = acp.execute(Some(&req.prompt), ui, &mut req.commands).await;
     acp.close().await;
     result

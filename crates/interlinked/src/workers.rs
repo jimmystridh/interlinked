@@ -822,6 +822,8 @@ impl Workers {
                                 return;
                             }
                         }
+                        Err(agent_history_lib::HistoryError::Sqlite(_))
+                            if tail.locator().file().exists() => {}
                         Err(error) => {
                             outbox.send(Message::TranscriptFailed {
                                 generation,
@@ -892,6 +894,8 @@ impl Workers {
                                 return;
                             }
                         }
+                        Err(agent_history_lib::HistoryError::Sqlite(_))
+                            if tail.locator().file().exists() => {}
                         Err(error) => {
                             outbox.send(Message::TranscriptFailed {
                                 generation,

@@ -46,6 +46,11 @@ enum Stamp {
         len: u64,
         modified: Option<SystemTime>,
     },
+    Antigravity {
+        len: u64,
+        modified: Option<SystemTime>,
+        wal_index: Option<(u32, u32, u32)>,
+    },
     Updated(i64),
 }
 
@@ -108,7 +113,11 @@ impl AgentHistory {
             }
             SessionLocator::Antigravity { file, .. } => {
                 let (len, modified) = crate::antigravity::content_stamp(file);
-                Some(Stamp::File { len, modified })
+                Some(Stamp::Antigravity {
+                    len,
+                    modified,
+                    wal_index: crate::antigravity::wal_index_stamp(file),
+                })
             }
             other => file_stamp(other.file()),
         }

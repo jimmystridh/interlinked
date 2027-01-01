@@ -2338,6 +2338,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn antigravity_orphaned_tool_call_settles_when_native_session_is_idle() {
+        let (dir, req) = fixture(Harness::Antigravity);
+        fs::write(dir.path().join("orphan-tool"), "").unwrap();
+        let home = dir.path().join(".gemini");
+        let conv_dir = home.join("antigravity-cli").join("conversations");
+        fs::create_dir_all(&conv_dir).unwrap();
+        fs::write(conv_dir.join("session-1.db"), b"").unwrap();
+        let (events, rx) = mpsc::channel();
+        let (ui, _stop) = Channel::new(move |u| match u {
+            Update::Agents(a) => events.send(a).unwrap(),
+            other => decline(other),
+        });
+        timeout(
+            Duration::from_secs(5),
+            antigravity::run_with_home(req, &ui, Some(home)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let states: Vec<_> = rx.try_iter().collect();
+        assert!(states.iter().any(|a| a.waiting && !a.running.is_empty()));
+        assert!(states
+            .last()
+            .is_some_and(|a| !a.waiting && a.running.is_empty()));
+    }
+
+    #[tokio::test]
     async fn antigravity_delivers_a_late_review_once_after_end_turn() {
         let (dir, req) = fixture(Harness::Antigravity);
         fs::write(dir.path().join("late-acp"), "").unwrap();
@@ -2374,7 +2401,7 @@ mod tests {
             other => decline(other),
         });
         timeout(HANG_LIMIT, async {
-            let mut acp = antigravity::Acp::open(&req, &ui).await.unwrap();
+            let mut acp = antigravity::Acp::open(&req, &ui, None).await.unwrap();
             acp.execute(Some(&req.prompt), &ui, &mut req.commands)
                 .await
                 .unwrap();

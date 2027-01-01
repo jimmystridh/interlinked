@@ -50,6 +50,11 @@ while IFS= read -r message; do
                 echo '{"method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"tool_call_update","toolCallId":"review","status":"completed"}}}'
                 continue
             fi
+            if [ -f orphan-tool ]; then
+                echo '{"method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"tool_call","toolCallId":"orphan","title":"Background check","status":"in_progress"}}}'
+                printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+                continue
+            fi
             if [ -f reuse ]; then
                 printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
                 continue

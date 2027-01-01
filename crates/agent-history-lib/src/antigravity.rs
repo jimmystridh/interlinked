@@ -164,10 +164,11 @@ impl AntigravityReader {
         Ok(family)
     }
 
-    /// Whether Antigravity may still be working on the conversation: it says
-    /// so while still holding the conversation open, or wrote to it moments ago.
+    /// Whether Antigravity may still be working on the conversation: a live
+    /// owner still holds the conversation open and either says it is not idle
+    /// or wrote to it moments ago.
     pub fn is_running(&self, id: &str, file: &Path) -> bool {
-        written_recently(file) || (self.summary_not_fully_idle(id) && wal_has_live_owner(file))
+        wal_has_live_owner(file) && (written_recently(file) || self.summary_not_fully_idle(id))
     }
 
     pub(crate) fn running_ids(&self) -> std::collections::HashSet<String> {
@@ -190,7 +191,7 @@ impl AntigravityReader {
             }
         }
         for file in self.conversation_files() {
-            if written_recently(&file) {
+            if written_recently(&file) && wal_has_live_owner(&file) {
                 if let Some(id) = file.file_stem().and_then(|s| s.to_str()) {
                     ids.insert(id.to_string());
                 }
@@ -515,6 +516,21 @@ pub fn content_stamp(file: &Path) -> (u64, Option<SystemTime>) {
         .fold((0, None), |(len, modified), metadata| {
             (len + metadata.len(), modified.max(metadata.modified().ok()))
         })
+}
+
+/// WAL-index header `(mxFrame, salt1, salt2)` from `<file>-shm`, which changes
+/// on every SQLite WAL commit even when WAL space is reused after a passive
+/// checkpoint without growing `-wal`.
+pub(crate) fn wal_index_stamp(file: &Path) -> Option<(u32, u32, u32)> {
+    let mut shm = file.as_os_str().to_owned();
+    shm.push("-shm");
+    let mut handle = fs::File::open(shm).ok()?;
+    let mut header = [0u8; 40];
+    std::io::Read::read_exact(&mut handle, &mut header).ok()?;
+    let mx_frame = u32::from_ne_bytes(header[16..20].try_into().ok()?);
+    let salt1 = u32::from_be_bytes(header[32..36].try_into().ok()?);
+    let salt2 = u32::from_be_bytes(header[36..40].try_into().ok()?);
+    Some((mx_frame, salt1, salt2))
 }
 
 fn modified_ms(file: &Path) -> Option<i64> {
@@ -1026,6 +1042,19 @@ mod tests {
 
     #[test]
     fn listing_an_idle_wal_database_does_not_promote_it_but_writing_does() {
+        if let Some(target) = std::env::var_os("INTERLINKED_WRITE_WAL_DB") {
+            let writer = Connection::open(target).unwrap();
+            writer
+                .execute("INSERT INTO steps (idx) VALUES (100)", [])
+                .unwrap();
+            use std::io::{Read, Write};
+            std::io::stdout().write_all(b"written\n").unwrap();
+            std::io::stdout().flush().unwrap();
+            let mut buf = [0u8; 1];
+            let _ = std::io::stdin().read(&mut buf);
+            return;
+        }
+
         let temp = tempfile::tempdir().unwrap();
         let id = conversation(temp.path(), Conversation::parent().unsummarized()).unwrap();
         let reader = reader(temp.path());
@@ -1052,15 +1081,58 @@ mod tests {
         assert!(!reader.is_running(&id, &file));
         assert!(!reader.running_ids().contains(&id));
 
-        let writer = Connection::open(&file).unwrap();
-        writer
-            .execute("INSERT INTO steps (idx) VALUES (100)", [])
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "antigravity::tests::listing_an_idle_wal_database_does_not_promote_it_but_writing_does",
+                "--nocapture",
+            ])
+            .env("INTERLINKED_WRITE_WAL_DB", &file)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
             .unwrap();
+        let mut reader_out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert!(
+                std::io::BufRead::read_line(&mut reader_out, &mut line).unwrap() > 0,
+                "WAL writer exited before becoming ready"
+            );
+            if line.trim() == "written" {
+                break;
+            }
+        }
+
         assert!(fs::metadata(&wal).unwrap().len() > 0);
         assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), last_write);
         assert_ne!(content_stamp(&file), idle_stamp);
         assert!(reader.is_running(&id, &file));
         assert!(reader.running_ids().contains(&id));
+
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checkpointed_wal_database_without_live_owner_is_not_running() {
+        let temp = tempfile::tempdir().unwrap();
+        let id = conversation(temp.path(), Conversation::parent()).unwrap();
+        let reader = reader(temp.path());
+        let file = reader.file_for(&id).unwrap();
+        {
+            let conn = Connection::open(&file).unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            conn.execute("INSERT INTO steps (idx) VALUES (100)", [])
+                .unwrap();
+        }
+        // Closing the last connection checkpoints into `.db`, leaving a fresh
+        // mtime on `.db` and no live WAL owner.
+        assert!(written_recently(&file));
+        assert!(!reader.is_running(&id, &file));
+        assert!(!reader.running_ids().contains(&id));
     }
 
     #[test]

@@ -582,7 +582,12 @@ impl Claim {
         if self.owner.is_none() {
             let (engine, runtime) = match harness {
                 Harness::Antigravity => {
-                    let acp = antigravity::Acp::open(&req, &ui).await?;
+                    let acp = antigravity::Acp::open(
+                        &req,
+                        &ui,
+                        Some(history.antigravity_reader().home().to_owned()),
+                    )
+                    .await?;
                     if req.new_session {
                         native.id = acp.id().to_owned();
                         self.path = history.worker_path(harness, &native.id);
