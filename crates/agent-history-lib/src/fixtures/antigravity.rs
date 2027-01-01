@@ -329,6 +329,7 @@ fn research(spec: &Conversation) -> Vec<Step> {
     steps.push(step_type::SYSTEM_MESSAGE, StepMetadata::default(), |step| {
         step.system_message = Some(crate::antigravity_pb::SystemMessage {
             message: "[Message] timestamp=2026-12-01T10:00:20Z sender=parent content=How do other crates test exponential backoff?".into(),
+            render_info: None,
         });
     });
     steps.generic(

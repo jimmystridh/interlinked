@@ -165,9 +165,9 @@ impl AntigravityReader {
     }
 
     /// Whether Antigravity may still be working on the conversation: it says
-    /// so, or wrote to it moments ago.
+    /// so while still holding the conversation open, or wrote to it moments ago.
     pub fn is_running(&self, id: &str, file: &Path) -> bool {
-        written_recently(file) || self.not_fully_idle(id)
+        written_recently(file) || (self.summary_not_fully_idle(id) && wal_has_live_owner(file))
     }
 
     pub(crate) fn running_ids(&self) -> std::collections::HashSet<String> {
@@ -178,7 +178,14 @@ impl AntigravityReader {
                  WHERE not_fully_idle IN (1, '1', 'true') OR CAST(not_fully_idle AS REAL) != 0",
             ) {
                 if let Ok(rows) = query.query_map([], |row| row.get::<_, String>(0)) {
-                    ids.extend(rows.flatten());
+                    for id in rows.flatten() {
+                        if self
+                            .file_for(&id)
+                            .is_some_and(|file| wal_has_live_owner(&file))
+                        {
+                            ids.insert(id);
+                        }
+                    }
                 }
             }
         }
@@ -192,8 +199,17 @@ impl AntigravityReader {
         ids
     }
 
-    /// The native activity flag, independent of recent writes to the transcript.
+    /// The native activity flag, independent of recent writes to the transcript,
+    /// verified against the conversation's WAL lock so a crashed process cannot
+    /// leave a session permanently busy.
     pub fn not_fully_idle(&self, id: &str) -> bool {
+        self.summary_not_fully_idle(id)
+            && self
+                .file_for(id)
+                .is_some_and(|file| wal_has_live_owner(&file))
+    }
+
+    fn summary_not_fully_idle(&self, id: &str) -> bool {
         let db = self.summaries_db();
         db.exists()
             && connect(&db)
@@ -438,6 +454,54 @@ fn written_recently(file: &Path) -> bool {
         .is_some_and(|age| age < RUNNING_WINDOW)
 }
 
+fn is_wal_database(file: &Path) -> bool {
+    let Ok(mut handle) = fs::File::open(file) else {
+        return false;
+    };
+    let mut header = [0u8; 20];
+    std::io::Read::read_exact(&mut handle, &mut header).is_ok()
+        && &header[..16] == b"SQLite format 3\0"
+        && header[18] == 2
+        && header[19] == 2
+}
+
+/// Every open SQLite WAL connection holds a shared POSIX byte-range lock on
+/// the `-shm` file (including the dead-man switch at byte 128). The kernel
+/// drops that lock immediately on exit or crash, distinguishing a live
+/// Antigravity owner from a stale `not_fully_idle` summary row.
+#[cfg(unix)]
+fn wal_has_live_owner(file: &Path) -> bool {
+    use std::os::unix::io::AsRawFd;
+
+    if !is_wal_database(file) {
+        return true;
+    }
+    let mut shm = file.as_os_str().to_owned();
+    shm.push("-shm");
+    let Ok(shm_file) = fs::File::open(shm) else {
+        return false;
+    };
+    // SAFETY: `libc::flock` is a plain C struct; zero-initialization is valid
+    // on every Unix target before setting the fields `F_GETLK` reads.
+    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+    lock.l_type = libc::F_WRLCK as libc::c_short;
+    lock.l_whence = libc::SEEK_SET as libc::c_short;
+    lock.l_start = 0;
+    lock.l_len = 0;
+    // SAFETY: `shm_file` is a valid open file descriptor and `lock` is a valid
+    // pointer for `F_GETLK`, which queries locks without modifying them.
+    let rc = unsafe { libc::fcntl(shm_file.as_raw_fd(), libc::F_GETLK, &mut lock) };
+    if rc == -1 {
+        return true;
+    }
+    lock.l_type != libc::F_UNLCK as libc::c_short
+}
+
+#[cfg(not(unix))]
+fn wal_has_live_owner(_file: &Path) -> bool {
+    true
+}
+
 /// Include writes before checkpoint. A read-only SQLite connection can create
 /// an empty WAL, whose timestamp says nothing about the conversation.
 pub fn content_stamp(file: &Path) -> (u64, Option<SystemTime>) {
@@ -566,6 +630,7 @@ fn push_step(builder: &mut TranscriptBuilder, index: i64, step: &Step, conversat
             if let Some(text) = step
                 .system_message
                 .as_ref()
+                .filter(|message| !message.render_info.as_ref().is_some_and(|info| info.hidden))
                 .map(|message| system_message_text(&message.message))
                 .filter(|text| !text.is_empty())
             {
@@ -1013,6 +1078,165 @@ mod tests {
 
         assert!(reader.is_running(&id, &file));
         assert!(reader.running_ids().contains(&id));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_busy_summary_on_wal_database_needs_a_live_owner() {
+        if let Some(target) = std::env::var_os("INTERLINKED_HOLD_WAL_DB") {
+            let conn = Connection::open(target).unwrap();
+            let _: i64 = conn
+                .query_row("SELECT count(*) FROM steps", [], |row| row.get(0))
+                .unwrap();
+            use std::io::{Read, Write};
+            std::io::stdout().write_all(b"ready\n").unwrap();
+            std::io::stdout().flush().unwrap();
+            let mut buf = [0u8; 1];
+            let _ = std::io::stdin().read(&mut buf);
+            return;
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let id = conversation(temp.path(), Conversation::parent()).unwrap();
+        let reader = reader(temp.path());
+        let file = reader.file_for(&id).unwrap();
+        let last_write = fs::metadata(&file).unwrap().modified().unwrap();
+        Connection::open(&file)
+            .unwrap()
+            .pragma_update(None, "journal_mode", "WAL")
+            .unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(last_write)
+            .unwrap();
+        Connection::open(reader.summaries_db())
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE conversation_summaries ADD COLUMN not_fully_idle INTEGER DEFAULT 1",
+            )
+            .unwrap();
+
+        // No process owns the WAL database (even if an empty -shm lingers).
+        assert!(!reader.not_fully_idle(&id));
+        assert!(!reader.is_running(&id, &file));
+        assert!(!reader.running_ids().contains(&id));
+
+        let mut shm = file.as_os_str().to_owned();
+        shm.push("-shm");
+        fs::write(&shm, vec![0u8; 32768]).unwrap();
+        assert!(!reader.not_fully_idle(&id));
+        assert!(!reader.is_running(&id, &file));
+        assert!(!reader.running_ids().contains(&id));
+
+        // While another process holds a WAL connection open, not_fully_idle counts.
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "antigravity::tests::stale_busy_summary_on_wal_database_needs_a_live_owner",
+                "--nocapture",
+            ])
+            .env("INTERLINKED_HOLD_WAL_DB", &file)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut reader_out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert!(
+                std::io::BufRead::read_line(&mut reader_out, &mut line).unwrap() > 0,
+                "WAL holder exited before becoming ready"
+            );
+            if line.trim() == "ready" {
+                break;
+            }
+        }
+
+        assert!(reader.not_fully_idle(&id));
+        assert!(reader.is_running(&id, &file));
+        assert!(reader.running_ids().contains(&id));
+
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+
+        assert!(!reader.not_fully_idle(&id));
+        assert!(!reader.is_running(&id, &file));
+        assert!(!reader.running_ids().contains(&id));
+    }
+
+    #[test]
+    fn hidden_system_messages_are_omitted_from_the_transcript() {
+        use crate::antigravity_pb::{StepRenderInfo, SystemMessage};
+
+        let mut builder = TranscriptBuilder::new();
+        let conversations = Path::new("");
+        let step_with = |message: &str, render_info: Option<StepRenderInfo>| Step {
+            r#type: step_type::SYSTEM_MESSAGE,
+            status: step_status::DONE,
+            system_message: Some(SystemMessage {
+                message: message.into(),
+                render_info,
+            }),
+            ..Default::default()
+        };
+
+        push_step(
+            &mut builder,
+            1,
+            &step_with(
+                "[Message] timestamp=123 sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart. If resuming work, please check on status.",
+                Some(StepRenderInfo { hidden: true }),
+            ),
+            conversations,
+        );
+        push_step(
+            &mut builder,
+            2,
+            &step_with(
+                "Reminder: work efficiently.",
+                Some(StepRenderInfo { hidden: true }),
+            ),
+            conversations,
+        );
+        push_step(
+            &mut builder,
+            3,
+            &step_with(
+                "[Message] timestamp=124 content=Review finished",
+                Some(StepRenderInfo { hidden: false }),
+            ),
+            conversations,
+        );
+        push_step(
+            &mut builder,
+            4,
+            &step_with(
+                "[Message] timestamp=125 content=[Notice] All your subagents and background tasks have been stopped due to server restart.",
+                None,
+            ),
+            conversations,
+        );
+
+        let transcript = builder.finish();
+        let notices: Vec<&str> = transcript
+            .turns
+            .iter()
+            .flat_map(|turn| &turn.parts)
+            .filter_map(|part| match part {
+                Part::Notice { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            notices,
+            [
+                "Message from another agent: Review finished",
+                "Antigravity restarted and stopped background work. Check unfinished tasks before restarting them.",
+            ]
+        );
     }
 
     #[test]

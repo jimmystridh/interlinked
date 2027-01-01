@@ -205,6 +205,14 @@ pub(crate) struct CodeAction {
 pub(crate) struct SystemMessage {
     #[prost(string, tag = "1")]
     pub message: String,
+    #[prost(message, optional, tag = "2")]
+    pub render_info: Option<StepRenderInfo>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct StepRenderInfo {
+    #[prost(bool, tag = "4")]
+    pub hidden: bool,
 }
 
 #[derive(Clone, PartialEq, Message)]
