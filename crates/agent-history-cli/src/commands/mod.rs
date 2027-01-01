@@ -4,6 +4,7 @@ use anyhow::Result;
 use crate::models::ActionOutput;
 
 pub mod archive;
+pub mod card;
 pub mod duplicate;
 pub mod export;
 pub mod label;

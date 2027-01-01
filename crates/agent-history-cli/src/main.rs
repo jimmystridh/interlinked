@@ -10,7 +10,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 use commands::{
-    archive, duplicate, export, label, list, migrate_claude_archives, rename, repath, resume,
+    archive, card, duplicate, export, label, list, migrate_claude_archives, rename, repath, resume,
     search, semantic, show, star, transfer, unarchive,
 };
 use output::{Formattable, OutputFormat};
@@ -116,6 +116,12 @@ enum Commands {
     /// List every label and how many sessions have it; rename, recolour or
     /// delete one
     Labels(label::LabelsArgs),
+
+    /// List Interlinked's boards, with their columns and folders
+    Boards,
+
+    /// Read and change the cards on Interlinked's boards
+    Card(card::CardArgs),
 }
 
 #[derive(clap::Args)]
@@ -179,6 +185,15 @@ fn main() -> Result<()> {
         Commands::Label(args) => label::execute(&history, args, true)?.format(cli.format)?,
         Commands::Unlabel(args) => label::execute(&history, args, false)?.format(cli.format)?,
         Commands::Labels(args) => label::labels(&history, args)?.format(cli.format)?,
+        Commands::Boards => card::boards(&history, &Settings::discover())?.format(cli.format)?,
+        Commands::Card(args) => {
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let caller = card::Caller::discover();
+            match card::execute(&history, &Settings::discover(), args, &caller, now_ms)? {
+                card::Output::List(cards) => cards.format(cli.format)?,
+                card::Output::Card(card) => card.format(cli.format)?,
+            }
+        }
     };
 
     print!("{}", output);

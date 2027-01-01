@@ -30,6 +30,7 @@ pub use session_lock::{Activity, LiveChild, LiveSession};
 
 pub mod antigravity;
 pub mod antigravity_write;
+pub mod boards;
 pub mod claude_desktop;
 pub mod codex;
 pub mod codex_store;
@@ -65,6 +66,11 @@ pub mod writer;
 
 pub use antigravity::AntigravityReader;
 pub use antigravity_write::AntigravityWriter;
+pub use boards::{
+    profile_boards, Board, BoardCard, BoardChanges, BoardColumn, BoardConfig, BoardStore, CardEdit,
+    CardImage, CardSession, ColumnKind, NotesEdit, ProfileBoards, BOARDS_FILE,
+    MAX_CARD_IMAGE_BYTES,
+};
 pub use citations::{display_markdown, file_citation_links};
 pub use claude_desktop::{open_in_claude_desktop, resume_link, ClaudeDesktop};
 pub use claude_parse::claude_background_agent_id;

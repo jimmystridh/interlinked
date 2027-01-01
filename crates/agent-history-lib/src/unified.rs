@@ -152,6 +152,11 @@ impl AgentHistory {
         crate::stars::Stars::at(self.data_dir.join(crate::stars::STARS_FILE))
     }
 
+    /// The user's Boards (Kanban workspaces), stored in profile SQLite.
+    pub fn boards(&self) -> crate::boards::BoardStore {
+        crate::boards::BoardStore::at(self.data_dir.join(crate::boards::BOARDS_FILE))
+    }
+
     /// Access the Claude Code reader (used for archive/rename/repath operations).
     pub fn claude_reader(&self) -> &ChatReader {
         &self.claude

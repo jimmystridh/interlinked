@@ -1,5 +1,6 @@
 use agent_history_lib::{
-    display_markdown, short_path, Harness, Part, Role, TokenUsage, ToolStatus, Turn,
+    display_markdown, short_path, CardImage, CardSession, Harness, Part, Role, TokenUsage,
+    ToolStatus, Turn,
 };
 use anyhow::Result;
 use serde::Serialize;
@@ -517,6 +518,183 @@ impl Formattable for LabelsOutput {
                 label.sessions,
                 if label.sessions == 1 { "" } else { "s" }
             ));
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ColumnItem {
+    pub name: String,
+    pub cards: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BoardItem {
+    pub id: String,
+    pub name: String,
+    /// The desktop Profile it belongs to; empty for the default one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub profile: String,
+    pub folders: Vec<String>,
+    pub columns: Vec<ColumnItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BoardsOutput {
+    pub boards: Vec<BoardItem>,
+}
+
+impl Formattable for BoardsOutput {
+    fn format_markdown(&self) -> Result<String> {
+        let mut out = format!("# Boards ({})\n\n", self.boards.len());
+        for board in &self.boards {
+            let columns: Vec<String> = board
+                .columns
+                .iter()
+                .map(|column| format!("{} ({})", column.name, column.cards))
+                .collect();
+            out.push_str(&format!("- **{}**", board.name));
+            if !board.profile.is_empty() {
+                out.push_str(&format!(" [profile {}]", board.profile));
+            }
+            out.push_str(&format!(": {}\n", columns.join(", ")));
+            for folder in &board.folders {
+                out.push_str(&format!("  - `{folder}`\n"));
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CardItem {
+    pub id: String,
+    pub title: String,
+    pub board: String,
+    pub column: String,
+    pub has_notes: bool,
+    #[serde(rename = "image_count")]
+    pub images: usize,
+    #[serde(rename = "session_count")]
+    pub sessions: usize,
+    /// Last change, in milliseconds since the epoch.
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CardListOutput {
+    pub cards: Vec<CardItem>,
+    /// Cards in Done that were left out.
+    #[serde(rename = "finished_hidden")]
+    pub finished: usize,
+}
+
+impl Formattable for CardListOutput {
+    fn format_markdown(&self) -> Result<String> {
+        let mut out = format!("# Cards ({})\n", self.cards.len());
+        let mut place = None;
+        for card in &self.cards {
+            if place != Some((&card.board, &card.column)) {
+                place = Some((&card.board, &card.column));
+                out.push_str(&format!("\n## {} · {}\n\n", card.board, card.column));
+            }
+            let mut extras = Vec::new();
+            if card.has_notes {
+                extras.push("notes".to_string());
+            }
+            for (count, one) in [(card.images, "image"), (card.sessions, "session")] {
+                match count {
+                    0 => {}
+                    1 => extras.push(format!("1 {one}")),
+                    n => extras.push(format!("{n} {one}s")),
+                }
+            }
+            let extras = if extras.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", extras.join(", "))
+            };
+            out.push_str(&format!("- `{}` {}{extras}\n", &card.id[..8], card.title));
+        }
+        if self.finished > 0 {
+            out.push_str(&format!("\n{} in Done; --all lists them\n", self.finished));
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CardOutput {
+    /// What was just changed, if anything.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    #[serde(flatten)]
+    pub card: CardItem,
+    /// The columns of its board, in order.
+    pub columns: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    pub notes: String,
+    pub images: Vec<CardImage>,
+    pub sessions: Vec<CardSession>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_branch: Option<String>,
+}
+
+impl Formattable for CardOutput {
+    fn format_markdown(&self) -> Result<String> {
+        let card = &self.card;
+        if let Some(action) = &self.action {
+            return Ok(format!(
+                "{action} `{}` {} ({} · {})\n",
+                &card.id[..8],
+                card.title,
+                card.board,
+                card.column
+            ));
+        }
+        let mut out = format!("# {}\n\n", card.title);
+        out.push_str(&format!("- **Card:** `{}`\n", card.id));
+        out.push_str(&format!("- **Board:** {}\n", card.board));
+        out.push_str(&format!(
+            "- **Column:** {} (of {})\n",
+            card.column,
+            self.columns.join(", ")
+        ));
+        if let Some(folder) = &self.folder {
+            out.push_str(&format!("- **Folder:** `{folder}`\n"));
+        }
+        if let Some(path) = &self.worktree_path {
+            let branch = self.worktree_branch.as_deref().unwrap_or("no branch");
+            out.push_str(&format!("- **Worktree:** `{path}` ({branch})\n"));
+        }
+        if !self.notes.trim().is_empty() {
+            out.push_str(&format!("\n## Notes\n\n{}\n", self.notes.trim_end()));
+        }
+        if !self.images.is_empty() {
+            out.push_str("\n## Images\n\n");
+            for image in &self.images {
+                out.push_str(&format!(
+                    "- `{}` {}: {}\n",
+                    &image.id[..8],
+                    image.name,
+                    image.path.display()
+                ));
+            }
+        }
+        if !self.sessions.is_empty() {
+            out.push_str("\n## Sessions\n\n");
+            for session in &self.sessions {
+                let primary = if session.is_primary { ", primary" } else { "" };
+                out.push_str(&format!(
+                    "- `{}` ({}{primary})\n",
+                    session.session_id,
+                    session.harness.label()
+                ));
+            }
         }
         Ok(out)
     }
