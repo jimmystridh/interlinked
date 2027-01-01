@@ -1128,6 +1128,81 @@ impl App {
         self.select(next);
     }
 
+    fn bound_start(&self, key: &SessionKey) -> Option<(SessionKey, String)> {
+        let start = self
+            .composers
+            .get(key)
+            .and_then(|c| c.record.start.as_ref())
+            .or_else(|| {
+                self.work
+                    .records
+                    .get(&key.row_key())
+                    .and_then(|r| r.start.as_ref())
+            })?;
+        Some((start.bound.clone()?, start.cwd.clone()))
+    }
+
+    fn bound_route(&self, key: &SessionKey, bound: &SessionKey) -> Option<crate::computers::Route> {
+        let mut route = self.session_route(key).ok()??;
+        route.native = Some(route.native_key(bound).ok()?);
+        Some(route)
+    }
+
+    fn open_bound_tail(
+        &self,
+        companion: bool,
+        key: &SessionKey,
+        bound: &SessionKey,
+        cwd: &str,
+    ) -> u64 {
+        if self.is_ssh(key) {
+            let Some(route) = self.bound_route(key, bound) else {
+                return 0;
+            };
+            self.workers.open_ssh(companion, route)
+        } else {
+            self.workers.open_bound(
+                companion,
+                bound.harness,
+                bound.id.clone(),
+                Some(cwd.to_owned()),
+            )
+        }
+    }
+
+    pub(crate) fn follow_bound(&mut self, key: &SessionKey) {
+        let Some((bound, cwd)) = self.bound_start(key) else {
+            return;
+        };
+        for companion in [false, true] {
+            let needs_tail = if companion {
+                self.split
+                    .other
+                    .as_ref()
+                    .is_some_and(|o| o.key == *key && o.generation == 0)
+            } else {
+                self.open
+                    .as_ref()
+                    .is_some_and(|o| o.key == *key && o.generation == 0)
+            };
+            if !needs_tail {
+                continue;
+            }
+            let generation = self.open_bound_tail(companion, key, &bound, &cwd);
+            if generation == 0 {
+                continue;
+            }
+            let slot = if companion {
+                &mut self.split.other
+            } else {
+                &mut self.open
+            };
+            if let Some(open) = slot {
+                open.generation = generation;
+            }
+        }
+    }
+
     pub fn follow_pair(&mut self) {
         for companion in [false, true] {
             let Some(open) = self.pane(self.split.second ^ companion) else {
@@ -1631,8 +1706,12 @@ impl App {
         let peer = self.paired_locator(&key);
         let local = self.work.local(&key);
         let generation = if local {
-            self.workers.close(false);
-            0
+            if let Some((bound, cwd)) = self.bound_start(&key) {
+                self.open_bound_tail(false, &key, &bound, &cwd)
+            } else {
+                self.workers.close(false);
+                0
+            }
         } else if self.is_ssh(&key) {
             let Ok(Some(route)) = self.session_route(&key) else {
                 return;
@@ -1719,7 +1798,11 @@ impl App {
         }
         let generation = open.generation;
         let session = open.key.clone();
-        let route = self.session_route(&session);
+        let route = if let Some((bound, _)) = self.bound_start(&session) {
+            Ok(self.bound_route(&session, &bound))
+        } else {
+            self.session_route(&session)
+        };
         let outbox = self.workers.outbox();
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<_> {
@@ -1740,6 +1823,11 @@ impl App {
     pub fn toggle_child(&mut self, block_key: &str, turn: usize, part: usize) {
         self.toggle_block(block_key);
         let history = self.workers.history.clone();
+        let bound_harness = self
+            .open
+            .as_ref()
+            .and_then(|o| self.bound_start(&o.key))
+            .map(|(bound, _)| bound.harness);
         let Some(open) = &mut self.open else { return };
         let Some(call) = open
             .transcript
@@ -1763,7 +1851,11 @@ impl App {
             let call = call.key.clone();
             let generation = open.generation;
             open.children.insert(call.clone(), ChildState::Loading);
-            let route = self.session_route(&key);
+            let route = if let Some((bound, _)) = self.bound_start(&key) {
+                Ok(self.bound_route(&key, &bound))
+            } else {
+                self.session_route(&key)
+            };
             let outbox = self.workers.outbox();
             std::thread::spawn(move || {
                 let transcript = route
@@ -1780,6 +1872,11 @@ impl App {
             });
             return;
         }
+        let bound_parent = bound_harness.map(|harness| {
+            let mut meta = open.meta.clone();
+            meta.harness = harness;
+            meta
+        });
         let parent = self
             .pairs
             .pair(&open.key)
@@ -1788,7 +1885,9 @@ impl App {
                     .find(|k| call.key.starts_with(&format!("{}/", k.harness.badge())))
             })
             .and_then(|k| self.catalog.get(k))
-            .map_or(&open.meta, |e| &e.meta);
+            .map(|e| &e.meta)
+            .or(bound_parent.as_ref())
+            .unwrap_or(&open.meta);
         match history.child_locator(parent, child) {
             Some(locator) => {
                 open.children.insert(call.key.clone(), ChildState::Loading);

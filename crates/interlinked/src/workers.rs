@@ -825,6 +825,76 @@ impl Workers {
         generation
     }
 
+    /// Follows a newly bound local Session before catalog promotion rekeys it,
+    /// polling until the Harness creates the native transcript on disk.
+    pub fn open_bound(
+        &self,
+        companion: bool,
+        harness: agent_history_lib::Harness,
+        id: String,
+        cwd: Option<String>,
+    ) -> u64 {
+        let current = self.tail_generation[usize::from(companion)].clone();
+        let generation = current.fetch_add(2, Ordering::SeqCst) + 2;
+        let history = self.history.clone();
+        let outbox = self.outbox();
+        let follow = self.follow;
+        thread::Builder::new()
+            .name("tail".into())
+            .spawn(move || {
+                let mut tail = loop {
+                    if current.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    if let Some(locator) = history.locate_session(harness, &id, cwd.as_deref()) {
+                        if let Ok(tail) = history.tail(&locator) {
+                            break tail;
+                        }
+                    }
+                    if !follow {
+                        return;
+                    }
+                    thread::sleep(TAIL_INTERVAL);
+                };
+                if !outbox.send(Message::Transcript {
+                    generation,
+                    remote_blocker: None,
+                    transcript: Arc::new(tail.transcript().clone()),
+                    change: TailChange::Reloaded,
+                }) {
+                    return;
+                }
+                while follow && current.load(Ordering::SeqCst) == generation {
+                    thread::sleep(TAIL_INTERVAL);
+                    if current.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    match tail.poll(&history) {
+                        Ok(TailChange::Unchanged) => {}
+                        Ok(change) => {
+                            if !outbox.send(Message::Transcript {
+                                generation,
+                                transcript: Arc::new(tail.transcript().clone()),
+                                change,
+                                remote_blocker: None,
+                            }) {
+                                return;
+                            }
+                        }
+                        Err(error) => {
+                            outbox.send(Message::TranscriptFailed {
+                                generation,
+                                error: error.into(),
+                            });
+                            return;
+                        }
+                    }
+                }
+            })
+            .expect("spawn tail worker");
+        generation
+    }
+
     pub fn swap_tails(&mut self) {
         self.tail_generation.swap(0, 1);
     }

@@ -331,6 +331,71 @@ impl AgentHistory {
         }
     }
 
+    /// Look up a live session's locator by harness and ID without scanning
+    /// every transcript's contents. Used to start live-tailing a newly bound
+    /// session before catalog refresh finishes.
+    pub fn locate_session(
+        &self,
+        harness: Harness,
+        id: &str,
+        cwd: Option<&str>,
+    ) -> Option<SessionLocator> {
+        match harness {
+            Harness::Claude => {
+                self.find_claude_file(id, cwd)
+                    .map(|file| SessionLocator::ClaudeFile {
+                        id: id.to_owned(),
+                        file,
+                    })
+            }
+            Harness::Codex => {
+                self.codex
+                    .find_file_by_id(id)
+                    .map(|file| SessionLocator::CodexFile {
+                        id: id.to_owned(),
+                        file,
+                    })
+            }
+            Harness::Antigravity => {
+                self.antigravity
+                    .file_for(id)
+                    .map(|file| SessionLocator::Antigravity {
+                        id: id.to_owned(),
+                        file,
+                    })
+            }
+            _ => None,
+        }
+    }
+
+    fn find_claude_file(&self, id: &str, cwd: Option<&str>) -> Option<PathBuf> {
+        let filename = format!("{id}.jsonl");
+        let projects = self.claude_projects_dir();
+        if let Some(cwd) = cwd {
+            let direct = projects
+                .join(crate::paths::encode_path_to_dir_name(cwd))
+                .join(&filename);
+            if direct.is_file() {
+                return Some(direct);
+            }
+            if let Ok(canon) = std::fs::canonicalize(cwd) {
+                if let Some(canon) = canon.to_str().filter(|s| *s != cwd) {
+                    let resolved = projects
+                        .join(crate::paths::encode_path_to_dir_name(canon))
+                        .join(&filename);
+                    if resolved.is_file() {
+                        return Some(resolved);
+                    }
+                }
+            }
+        }
+        std::fs::read_dir(projects)
+            .ok()?
+            .flatten()
+            .map(|entry| entry.path().join(&filename))
+            .find(|path| path.is_file())
+    }
+
     /// Look up a session across all harnesses by id (first match wins).
     pub fn find_by_id(&self, id: &str) -> Option<ConversationMeta> {
         for h in Harness::all() {
@@ -378,4 +443,35 @@ impl Default for AgentHistory {
 /// Error-tolerant variant used when a harness lookup should not propagate.
 pub fn lookup_or_not_found(meta: Option<ConversationMeta>, id: &str) -> Result<ConversationMeta> {
     meta.ok_or_else(|| HistoryError::SessionNotFound(PathBuf::from(id)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locate_session_resolves_claude_codex_and_antigravity() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = crate::fixtures::build_fixture_home(temp.path(), 1_800_000_000_000).unwrap();
+        let history = AgentHistory::with_roots(roots);
+
+        for harness in [Harness::Claude, Harness::Codex, Harness::Antigravity] {
+            let meta = history
+                .list_sessions(Some(harness))
+                .into_iter()
+                .next()
+                .unwrap();
+            let located = history
+                .locate_session(harness, &meta.id, meta.path.as_deref())
+                .expect("located by cwd");
+            assert_eq!(located.file(), meta.file.as_path());
+            let fallback = history
+                .locate_session(harness, &meta.id, None)
+                .expect("located without cwd");
+            assert_eq!(fallback.file(), meta.file.as_path());
+        }
+        assert!(history
+            .locate_session(Harness::Claude, "missing-session", None)
+            .is_none());
+    }
 }

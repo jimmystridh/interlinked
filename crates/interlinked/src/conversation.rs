@@ -1103,6 +1103,7 @@ impl App {
                         id,
                     });
                     self.save_draft(&key);
+                    self.follow_bound(&key);
                     return true;
                 }
                 let native = SessionKey {

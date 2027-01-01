@@ -880,10 +880,13 @@ impl App {
             self.work.set(&native, Some(r));
             self.work.set(&key, None);
             if let Some(other) = self.split.other.as_mut().filter(|o| o.key == key) {
+                self.workers.close(true);
                 other.key = native.clone();
+                other.generation = 0;
                 other.transcript = None;
             }
             if self.selected.as_ref() == Some(&key) {
+                self.workers.close(false);
                 self.selected = None;
                 self.open = None;
                 self.pending_select = Some(Selection::Session(native));
@@ -1211,6 +1214,97 @@ mod tests {
         assert!(s.pairs.pair(&local).is_none());
         assert!(!s.work.local(&local));
         assert!(s.settings.section("paired_sessions").is_empty());
+    }
+
+    #[test]
+    fn bound_new_session_tails_live_history_before_promotion() {
+        let mut s = app();
+        let original = s.selected.clone().unwrap();
+        let cwd = s.catalog.get(&original).unwrap().meta.path.clone().unwrap();
+        let local = s.create_local(
+            cwd.clone(),
+            Choice::default_for(Harness::Claude),
+            None,
+            None,
+            None,
+            String::new(),
+        );
+        let native_id = "new-live-claude-session";
+        let project_dir = s
+            .history()
+            .claude_projects_dir()
+            .join(agent_history_lib::encode_path_to_dir_name(&cwd));
+        std::fs::create_dir_all(&project_dir).unwrap();
+        let file = project_dir.join(format!("{native_id}.jsonl"));
+        std::fs::write(
+            &file,
+            concat!(
+                "{\"type\":\"user\",\"uuid\":\"u1\",\"message\":{\"role\":\"user\",\"content\":\"first question\"}}\n",
+                "{\"type\":\"assistant\",\"uuid\":\"a1\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"first answer\"}]}}\n",
+                "{\"type\":\"assistant\",\"uuid\":\"a2\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Read\",\"input\":{\"file_path\":\"src/lib.rs\"}}]}}\n",
+            ),
+        )
+        .unwrap();
+
+        s.insert_text(&local, "first question");
+        s.send_prompt(&local);
+        // Ignore the demo worker's immediate completion so the turn stays live.
+        let gen = {
+            let c = s.composers.get_mut(&local).unwrap();
+            c.generation += 1;
+            c.generation
+        };
+        s.turn_update(local.clone(), gen, Update::Bound(native_id.into()));
+        s.turn_update(local.clone(), gen, Update::Text("first answer".into()));
+        s.turn_update(local.clone(), gen, Update::Delta("second message".into()));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while s.open.as_ref().unwrap().blocks.is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "bound new session never received transcript history"
+            );
+            s.drain();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        assert!(s.work.local(&local));
+        assert!(s.running(&local));
+        let open = s.open.as_ref().unwrap();
+        let transcript = open.transcript.as_ref().unwrap();
+        assert_eq!(transcript.turns.len(), 2);
+        assert!(open.blocks.len() >= 3);
+        // The first answer is preserved in transcript history while the second message streams.
+        let pending = s.composers[&local]
+            .preview
+            .as_ref()
+            .unwrap()
+            .pending(transcript);
+        assert_eq!(pending, ("", "second message"));
+
+        // Switching away and back while still bound resumes tailing the same native history.
+        s.select(original);
+        s.select(local.clone());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while s.open.as_ref().unwrap().blocks.is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "reselected bound new session did not reload history"
+            );
+            s.drain();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            s.open
+                .as_ref()
+                .unwrap()
+                .transcript
+                .as_ref()
+                .unwrap()
+                .turns
+                .len(),
+            2
+        );
     }
     #[test]
     fn queue_stays_with_its_session_preserves_edits_and_pauses_on_error() {
