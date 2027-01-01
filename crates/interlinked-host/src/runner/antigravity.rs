@@ -301,11 +301,16 @@ impl Acp {
                 Some("session/request_permission") if !id.is_null()=>{
                     let allow=params["options"].as_array().and_then(|opts|opts.iter().find(|o|o["kind"]=="allow_once")).and_then(|o|o["optionId"].as_str());
                     let tool=&params["toolCall"];
+                    let title = tool["title"]
+                        .as_str()
+                        .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or_else(|| "Allow Antigravity tool?".into());
                     let permitted = ours && active && allow.is_some()
                         && !*ui.stop.borrow() && self.mode != Mode::ReadOnly
                         && (self.mode == Mode::Full || ui.ask(
                             Prompt::Once,
-                            tool["title"].as_str().unwrap_or("Allow Antigravity tool?").into(),
+                            title,
                             super::approvals::pretty(tool),
                         ).await == Reply::Allow);
                     let decision=if permitted{json!({"outcome":"selected","optionId":allow})}else{json!({"outcome":"cancelled"})};
