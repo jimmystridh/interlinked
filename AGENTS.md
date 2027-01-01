@@ -13,6 +13,7 @@ Read these first:
 | [`docs/developing-session-workers.md`](docs/developing-session-workers.md) | Trace a send, reproduce worker failures with fake CLIs and verify host upgrades. |
 | [`docs/adr/`](docs/adr/) | Decisions that are hard to reverse, with the alternatives that were rejected. |
 | [`skills/agent-history/SKILL.md`](skills/agent-history/SKILL.md) | How an agent should use the `ah` CLI on the user's behalf. |
+| [`skills/interlinked-boards/SKILL.md`](skills/interlinked-boards/SKILL.md) | How an agent reads and updates Cards with `ah card`. |
 
 ## What it is
 
@@ -44,6 +45,7 @@ crates/agent-history-lib/src/
   search.rs                FTS5 trigram index (ADR 0004)
   semantic/                Opt-in local embeddings (ADR 0006)
   stars.rs labels.rs json_store.rs   Stars and Labels, shared by every frontend
+  boards.rs                Boards and Cards in boards.sqlite
   settings.rs resume.rs terminal.rs export.rs project.rs tail.rs head_cache.rs
   fixtures.rs fixtures/    A fake $HOME with every Harness, for --demo and tests
 crates/agent-history-cli/src/commands/   one file per `ah` command
@@ -51,6 +53,7 @@ crates/interlinked/src/
   main.rs       AppSpec, key handling, live-tail and scroll tests
   state.rs      App state, Dialog, toasts, selection
   workers.rs    Background threads and the Message channel back to the UI
+  boards.rs view/boards.rs   Kanban Boards, Cards and the docked card drawer
   catalog.rs    Sidebar ordering and grouping (Projects / Recent / Starred)
   visual.rs        Reply charts, diagrams and local image previews
   goal.rs          Session objectives and turn budgets
@@ -84,7 +87,7 @@ crates/interlinked-host/src/
   catalog.rs models.rs workspace.rs  Session keys and portable turn settings
   mcp.rs providers.rs handoff.rs     Shared provider and context handling
 crates/agent-history-tui/src/   the TUI: app.rs, list_keys.rs, view_keys.rs, session_actions.rs, …
-skills/agent-history/   the agent skill, symlinked into ~/.claude/skills and ~/.agents/skills
+skills/agent-history/ skills/interlinked-boards/   agent skills, symlinked into ~/.claude/skills and ~/.agents/skills
 ```
 
 ## Commands
