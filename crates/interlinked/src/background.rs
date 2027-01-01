@@ -193,6 +193,31 @@ pub fn command() -> Option<Result<()>> {
     let mut args = std::env::args().skip(1);
     match args.next()?.as_str() {
         #[cfg(target_os = "macos")]
+        "--install-bundle" => Some((|| {
+            ensure!(!crate::is_demo(), "Bundle install is disabled in demo mode");
+            let source = args.next().context("Missing source .app bundle")?;
+            let target = args.next().context("Missing target .app bundle")?;
+            match crate::update::stage_or_install(
+                &agent_history_lib::paths::data_dir(),
+                Path::new(&source),
+                Path::new(&target),
+            )? {
+                crate::update::Outcome::Installed => {
+                    println!("Installed {target}");
+                }
+                crate::update::Outcome::Staged(staged) => {
+                    println!(
+                        "Staged update at {} (will install automatically when Interlinked quits)",
+                        staged.display()
+                    );
+                }
+                crate::update::Outcome::UpToDate => {
+                    println!("{target} is already up to date");
+                }
+            }
+            Ok(())
+        })()),
+        #[cfg(target_os = "macos")]
         "--check-project-folder" => Some((|| {
             ensure!(!crate::is_demo(), "Folder checks are disabled in demo mode");
             let folder = args.next().context("Missing project folder")?;

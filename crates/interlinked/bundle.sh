@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: crates/interlinked/bundle.sh [--debug | --preview] [--target <triple>] [--ad-hoc]
+# Usage: crates/interlinked/bundle.sh [--debug | --preview] [--target <triple>] [--ad-hoc] [--install]
 set -euo pipefail
 
 crate_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -10,6 +10,7 @@ name=Interlinked
 identifier=dev.interlinked.desktop
 target=
 adhoc=false
+install=false
 while (( $# )); do
   case "$1" in
     --debug|--preview)
@@ -24,6 +25,7 @@ while (( $# )); do
       fi ;;
     --target) target=${2:?Missing target triple}; shift ;;
     --ad-hoc) adhoc=true ;;
+    --install) install=true ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
   shift
@@ -85,3 +87,6 @@ codesign --force --sign "$identity" --identifier "$identifier.suggest" "$app/Con
 codesign --force --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
 echo "$app"
+if $install; then
+  "$app/Contents/MacOS/interlinked" --install-bundle "$app" "/Applications/$name.app"
+fi

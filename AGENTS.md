@@ -123,12 +123,11 @@ target/debug/interlinked --snap /tmp/x.png --scene settings --settle \
 
 ```bash
 crates/interlinked/local-signing.sh --setup  # once per Mac, see docs/local-signing.md
-crates/interlinked/bundle.sh                 # signed release
-ditto "target/release/bundle/Interlinked.app" "/Applications/Interlinked.app"
+crates/interlinked/bundle.sh --install       # signed release; installs now or stages for quit
 install -m 755 target/release/ah target/release/agent-history ~/.local/bin/
 ```
 
-Finish active turns and quit the app before replacing it. Use `bundle.sh --preview` for a separate Mobile Preview identity. Never install an ad-hoc build over the signed release. The bundled binary won't match `target/release/interlinked` byte for byte, because signing changes it. That's expected.
+If Interlinked is running, `bundle.sh --install` stages the verified bundle under `<data_dir>/updates/` and Interlinked swaps it into `/Applications/` automatically when you quit. Use `bundle.sh --preview --install` for a separate Mobile Preview identity. Never install an ad-hoc build over the signed release. The bundled binary won't match `target/release/interlinked` byte for byte, because signing changes it. That's expected.
 
 ## Rules that matter here
 

@@ -61,6 +61,8 @@ mod status_menu;
 mod team;
 #[cfg(target_os = "macos")]
 mod terminal;
+#[cfg(target_os = "macos")]
+mod update;
 mod view;
 mod visual;
 mod workers;
@@ -327,6 +329,8 @@ fn main() {
         .run();
     if _desktop.is_some() {
         runner::shutdown_local();
+        #[cfg(target_os = "macos")]
+        update::apply_staged_on_quit();
     }
 }
 
