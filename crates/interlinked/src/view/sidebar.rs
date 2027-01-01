@@ -647,6 +647,9 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         sidebar = sidebar.footer(labels_section);
     }
     if !archive {
+        if let Some(boards_sec) = super::boards::sidebar_section(s, k) {
+            sidebar = sidebar.header(boards_sec);
+        }
         if let Some(key) = crate::remote::reader::from_phone(s) {
             if let Some(entry) = s.catalog.get(&key) {
                 sidebar = sidebar.header(
@@ -1042,7 +1045,7 @@ fn item_row(s: &App, i: usize, k: &'static Kit) -> El {
                     k,
                     input.as_ref().filter(|_| s.compact),
                 ))
-                .selected(s.selected.as_ref() == Some(key))
+                .selected(s.boards.active_board.is_none() && s.selected.as_ref() == Some(key))
                 .on_select(move |s: &mut App, tx| {
                     s.touch_sidebar(tx.t());
                     s.select_and_reveal_request(&select_key);

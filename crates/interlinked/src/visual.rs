@@ -33,7 +33,7 @@ pub struct Bitmap {
     height: u32,
     rgba: Vec<u8>,
 }
-type Picture = (Pixels, f32);
+pub(crate) type Picture = (Pixels, f32);
 #[derive(Default)]
 pub struct Pictures {
     pub revision: u64,
@@ -41,8 +41,27 @@ pub struct Pictures {
     cache: RefCell<HashMap<PathBuf, Option<Picture>>>,
 }
 
+impl Bitmap {
+    pub(crate) fn picture(self) -> Picture {
+        (
+            Pixels::from_rgba(self.width, self.height, self.rgba),
+            self.width as f32 / self.height as f32,
+        )
+    }
+}
+
 fn read(root: &Path, path: &Path) -> Option<Bitmap> {
     const MAX: u64 = 12 * 1024 * 1024;
+    read_scaled(root, path, MAX, (1200, 720))
+}
+
+/// Decodes an image inside `root`, scaled down to fit `bounds`.
+pub(crate) fn read_scaled(
+    root: &Path,
+    path: &Path,
+    max_bytes: u64,
+    bounds: (u32, u32),
+) -> Option<Bitmap> {
     let root = root.canonicalize().ok()?;
     let path = path.canonicalize().ok()?;
     if !path.starts_with(&root) || !path.is_file() {
@@ -51,10 +70,10 @@ fn read(root: &Path, path: &Path) -> Option<Bitmap> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .ok()?
-        .take(MAX + 1)
+        .take(max_bytes + 1)
         .read_to_end(&mut bytes)
         .ok()?;
-    if bytes.len() as u64 > MAX {
+    if bytes.len() as u64 > max_bytes {
         return None;
     }
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
@@ -63,11 +82,11 @@ fn read(root: &Path, path: &Path) -> Option<Bitmap> {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(64 * 1024 * 1024);
+    limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
     let loaded = reader.decode().ok()?;
-    let pixels = if loaded.width() > 1200 || loaded.height() > 720 {
-        loaded.thumbnail(1200, 720)
+    let pixels = if loaded.width() > bounds.0 || loaded.height() > bounds.1 {
+        loaded.thumbnail(bounds.0, bounds.1)
     } else {
         loaded
     }
@@ -87,12 +106,7 @@ impl Pictures {
     }
     pub fn finish(&mut self, path: PathBuf, image: Option<Bitmap>) {
         if let Some(slot) = self.cache.get_mut().get_mut(&path) {
-            *slot = image.map(|p| {
-                (
-                    Pixels::from_rgba(p.width, p.height, p.rgba),
-                    p.width as f32 / p.height as f32,
-                )
-            });
+            *slot = image.map(Bitmap::picture);
             self.revision += 1;
         }
     }

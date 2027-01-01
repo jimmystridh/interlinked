@@ -96,6 +96,43 @@ bar, footer and toolbar. Selecting the other pane's row focuses it. Selecting
 a third Session replaces only the focused pane. Changing lists clears the
 split. Removing a Session from the list keeps its surviving neighbor open.
 
+### Boards (prototype)
+
+Boards sit above the Sessions in the sidebar and open as a Kanban board in the
+main pane. A board has a name, any number of linked folders with one default,
+and its own columns. Cards, columns and their Session links live in
+`boards.sqlite` in the Profile's data directory.
+
+Starting a card's first Session moves the card from Backlog to In Progress.
+After that, cards move only when the user moves them. A Session linked to a
+card shows a card bar above its Transcript. ⌥⌘B returns to the board with that
+card selected.
+
+Card details open in a drawer docked below or beside the board or the
+Session, never over it. ⌥⌘C opens the drawer, and moves it to the other edge
+when it is open. So does the button in its header. The edge and the size for
+each edge are remembered. The drawer leaves at least 40% of the window height,
+or 55% of its width, to the rest. Selecting another card, or a Session linked to
+another card, updates the open drawer. Selecting a Session without a card closes
+it. Edits save when typing pauses. Esc closes the drawer after any dialog in
+front of it, and goes to the shell when the terminal has focus.
+
+A card can hold PNG, JPEG, GIF and WebP images of up to 20 MB each, stored as
+copies in `card-images/` beside `boards.sqlite`. Paste one in the drawer's title
+or notes, or on the board for the selected card. Drop files on a card or the
+drawer, or choose them with the button above the notes. Text copied with a
+picture of itself pastes as text. Thumbnails sit under the notes: clicking one
+opens it, and × asks once before deleting the copy. Starting a card attaches its
+images to the first prompt and adds the card's id.
+
+Agents read and change cards with `ah card`, and the open app follows their
+changes. Text an agent appends joins what the user is typing. For any other
+conflict the user's text wins. `ah` has no command to delete a card.
+
+[The interactive mockup](mockups/boards-card-ux-options.html) compares the
+bottom drawer with a centered sheet, a full card page and a pane beside the
+Session. Keep it for later changes to card details.
+
 ## Live tail (no flicker)
 
 1. Turns and Parts are keyed by the Harness's own ids (byte offset as fallback), never list position.

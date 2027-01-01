@@ -85,6 +85,14 @@ _Avoid_: Chunk, snippet (a Snippet is what a search result shows)
 The git repository a Session's Working directory belongs to (worktrees count as their main repository), or the Working directory itself when it is not in a repository.
 _Avoid_: Group, workspace, folder, repo
 
+**Board**:
+A named Kanban setup the user creates, with its own columns, cards and linked folders. Projects are inferred from Sessions; Boards are not.
+_Avoid_: Project, workspace
+
+**Card**:
+An idea or piece of work on a Board. It links to any number of Sessions, one of them primary, and optionally to a Git worktree. It can hold images.
+_Avoid_: Ticket, issue, task
+
 ### Transcript
 
 **Transcript**:

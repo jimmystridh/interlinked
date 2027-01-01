@@ -36,7 +36,9 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
             .get(&key.row_key())
             .and_then(|r| r.start.as_ref()?.bound.as_ref())
             .is_some();
-        let mut menu = PopupMenu::new().item(PopupItem::new("source", "Source control…"));
+        let mut menu = PopupMenu::new()
+            .item(PopupItem::new("source", "Source control…"))
+            .item(PopupItem::new("link-card", "Link to board card…"));
         if s.supports(key, SessionOperation::Rename) {
             menu = menu.item(hinted(
                 s,
@@ -64,6 +66,9 @@ fn session_menu(s: &App, key: &SessionKey) -> Option<PopupMenu> {
     let change = |id: &str, label: &str| PopupItem::new(id, label).enabled(blocker.is_none());
     let preferred = s.terminal();
     let mut menu = PopupMenu::new().item(PopupItem::new("tab", "Open in tab"));
+    if !meta.archived {
+        menu = menu.item(PopupItem::new("link-card", "Link to board card…"));
+    }
     if !meta.archived && meta.path.is_some() {
         menu = menu.item(PopupItem::new("source", "Source control…"));
     }
@@ -250,6 +255,10 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
             s.select(key.clone());
         }
         s.show_source(crate::source::Tab::Changes);
+        return;
+    }
+    if action == "link-card" {
+        s.open_link_session_picker(key.clone());
         return;
     }
     if action == "tab" {

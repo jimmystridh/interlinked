@@ -1,0 +1,1391 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Interlinked Boards — Card Detail UX Options</title>
+<style>
+  :root {
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+    --font-mono: "SF Mono", ui-monospace, Menlo, monospace;
+    --radius-sm: 6px;
+    --radius-md: 8px;
+    --radius-lg: 11px;
+    --radius-xl: 14px;
+  }
+  [data-theme="dark"] {
+    --bg-app: #111113;
+    --bg-sidebar: #141416;
+    --bg-panel: #17171a;
+    --bg-column: #141417;
+    --bg-card: #1c1c20;
+    --bg-card-hover: #222227;
+    --bg-inset: #121215;
+    --bg-hover: #242429;
+    --bg-active: #27272e;
+    --bg-backdrop: rgba(0, 0, 0, 0.54);
+    --border-weak: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --text-base: #ededef;
+    --text-muted: #9898a2;
+    --text-faint: #676771;
+    --accent: #6c8cff;
+    --accent-soft: rgba(108, 140, 255, 0.16);
+    --amber: #e2a44c;
+    --amber-soft: rgba(226, 164, 76, 0.16);
+    --violet: #b688ff;
+    --violet-soft: rgba(182, 136, 255, 0.18);
+    --green: #4cc38a;
+    --green-soft: rgba(76, 195, 138, 0.15);
+    --danger: #f06a6a;
+    --btn-primary-bg: #ececef;
+    --btn-primary-fg: #111113;
+    --shadow-lg: 0 24px 64px rgba(0,0,0,0.6), 0 0 0 1px rgba(255,255,255,0.09);
+  }
+  [data-theme="light"] {
+    --bg-app: #f5f5f6;
+    --bg-sidebar: #f0f0f2;
+    --bg-panel: #ffffff;
+    --bg-column: #f6f6f8;
+    --bg-card: #ffffff;
+    --bg-card-hover: #fafafa;
+    --bg-inset: #f2f2f5;
+    --bg-hover: #eaeaee;
+    --bg-active: #e4e4ea;
+    --bg-backdrop: rgba(17, 17, 20, 0.28);
+    --border-weak: rgba(0, 0, 0, 0.08);
+    --border-strong: rgba(0, 0, 0, 0.15);
+    --text-base: #18181b;
+    --text-muted: #62626c;
+    --text-faint: #92929d;
+    --accent: #4263eb;
+    --accent-soft: rgba(66, 99, 235, 0.12);
+    --amber: #b86e00;
+    --amber-soft: rgba(184, 110, 0, 0.12);
+    --violet: #7048e8;
+    --violet-soft: rgba(112, 72, 232, 0.12);
+    --green: #1e8e5a;
+    --green-soft: rgba(30, 142, 90, 0.12);
+    --danger: #d63939;
+    --btn-primary-bg: #18181b;
+    --btn-primary-fg: #ffffff;
+    --shadow-lg: 0 20px 54px rgba(0,0,0,0.16), 0 0 0 1px rgba(0,0,0,0.08);
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; overflow: hidden;
+    font-family: var(--font-sans); font-size: 13px; color: var(--text-base);
+    background: var(--bg-app); -webkit-font-smoothing: antialiased;
+  }
+
+  /* Prototype switcher header */
+  .proto-bar {
+    height: 46px; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 14px; gap: 12px;
+    background: var(--bg-sidebar); border-bottom: 1px solid var(--border-strong);
+  }
+  .proto-tabs { display: flex; align-items: center; gap: 6px; overflow-x: auto; }
+  .proto-tab {
+    border: 1px solid var(--border-weak); background: transparent; color: var(--text-muted);
+    padding: 6px 11px; border-radius: 8px; cursor: pointer; font-size: 12px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; transition: all .12s;
+  }
+  .proto-tab:hover { background: var(--bg-hover); color: var(--text-base); }
+  .proto-tab.active {
+    background: var(--accent-soft); border-color: var(--accent); color: var(--text-base);
+  }
+  .proto-tab .num {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 17px; height: 17px; border-radius: 5px; font-size: 11px; font-weight: 600;
+    background: var(--bg-active); color: var(--text-base);
+  }
+  .proto-tab.active .num { background: var(--accent); color: #fff; }
+  .proto-meta { display: flex; align-items: center; gap: 10px; }
+  .proto-note {
+    font-size: 12px; color: var(--text-muted); max-width: 440px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .btn {
+    border: 1px solid var(--border-weak); background: var(--bg-card); color: var(--text-base);
+    padding: 5px 10px; border-radius: var(--radius-sm); cursor: pointer;
+    font-size: 12px; font-weight: 500; display: inline-flex; align-items: center; gap: 5px;
+    white-space: nowrap;
+  }
+  .btn:hover { background: var(--bg-hover); }
+  .btn-primary {
+    background: var(--btn-primary-bg); color: var(--btn-primary-fg); border-color: transparent;
+  }
+  .btn-primary:hover { opacity: 0.9; background: var(--btn-primary-bg); }
+  .btn-ghost { border-color: transparent; background: transparent; color: var(--text-muted); }
+  .btn-ghost:hover { background: var(--bg-hover); color: var(--text-base); }
+  .btn-danger { color: var(--danger); }
+
+  /* App Frame */
+  .app-shell {
+    height: calc(100vh - 46px); display: flex; padding: 8px; gap: 8px; background: var(--bg-app);
+  }
+
+  /* Sidebar */
+  .sidebar {
+    width: 248px; flex-shrink: 0; display: flex; flex-direction: column;
+    padding: 6px 4px; gap: 10px; overflow: hidden;
+  }
+  .sidebar-search {
+    height: 30px; border-radius: var(--radius-md); background: var(--bg-panel);
+    border: 1px solid var(--border-weak); display: flex; align-items: center;
+    padding: 0 9px; color: var(--text-faint); font-size: 12px; justify-content: space-between;
+  }
+  .section-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 4px 8px; font-size: 11px; font-weight: 600; color: var(--text-muted);
+    letter-spacing: 0.01em;
+  }
+  .sidebar-group { display: flex; flex-direction: column; gap: 2px; }
+  .sidebar-divider { height: 1px; background: var(--border-weak); margin: 4px 6px; }
+  .sidebar-row {
+    height: 30px; border-radius: var(--radius-md); padding: 0 8px;
+    display: flex; align-items: center; gap: 8px; cursor: pointer;
+    color: var(--text-muted); user-select: none;
+  }
+  .sidebar-row:hover { background: var(--bg-hover); color: var(--text-base); }
+  .sidebar-row.active { background: var(--bg-active); color: var(--text-base); font-weight: 500; }
+  .sidebar-row .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sidebar-session {
+    border-radius: var(--radius-md); padding: 6px 8px; cursor: pointer;
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .sidebar-session:hover { background: var(--bg-hover); }
+  .sidebar-session.active { background: var(--bg-active); }
+  .sidebar-session.running { background: var(--amber-soft); }
+  .sidebar-session.waiting { background: var(--violet-soft); }
+  .sidebar-session .s-title { font-size: 12.5px; color: var(--text-base); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sidebar-session .s-sub { font-size: 11px; color: var(--text-muted); display: flex; justify-content: space-between; }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px;
+    border-radius: 999px; font-size: 11px; font-weight: 500; white-space: nowrap;
+  }
+  .pill-amber { background: var(--amber-soft); color: var(--amber); }
+  .pill-violet { background: var(--violet-soft); color: var(--violet); }
+  .pill-green { background: var(--green-soft); color: var(--green); }
+  .pill-muted { background: var(--bg-inset); color: var(--text-muted); border: 1px solid var(--border-weak); }
+  .pill-accent { background: var(--accent-soft); color: var(--accent); }
+  .dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+  .dot-backlog { background: var(--text-faint); }
+  .dot-progress { background: var(--amber); }
+  .dot-review { background: var(--violet); }
+  .dot-done { background: var(--green); }
+
+  /* Main Panel */
+  .main-panel {
+    flex: 1; min-width: 0; background: var(--bg-panel); border: 1px solid var(--border-weak);
+    border-radius: var(--radius-lg); display: flex; flex-direction: column; overflow: hidden;
+    position: relative;
+  }
+  .toolbar {
+    height: 44px; flex-shrink: 0; padding: 0 14px; display: flex; align-items: center;
+    justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--border-weak);
+  }
+  .toolbar-left, .toolbar-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .back-pill {
+    height: 25px; padding: 0 9px; border-radius: 7px; background: var(--bg-inset);
+    border: 1px solid var(--border-weak); color: var(--text-base); font-size: 12px; font-weight: 500;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+  }
+  .back-pill:hover { background: var(--bg-hover); }
+
+  /* Board */
+  .board-wrap {
+    flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+  }
+  .board-columns {
+    flex: 1; min-height: 0; display: flex; gap: 10px; padding: 14px;
+    overflow-x: auto; overflow-y: hidden;
+  }
+  .column {
+    flex: 1 1 220px; min-width: 215px; max-width: 320px;
+    background: var(--bg-column); border: 1px solid var(--border-weak);
+    border-radius: var(--radius-lg); display: flex; flex-direction: column; overflow: hidden;
+  }
+  .col-head {
+    padding: 10px 10px 8px; display: flex; align-items: center; justify-content: space-between;
+  }
+  .col-title { display: flex; align-items: center; gap: 7px; font-weight: 600; font-size: 12.5px; }
+  .col-count { color: var(--text-faint); font-weight: 500; font-size: 12px; }
+  .quick-add-wrap { padding: 0 8px 8px; }
+  .input, .textarea {
+    width: 100%; background: var(--bg-inset); border: 1px solid var(--border-weak);
+    border-radius: var(--radius-md); color: var(--text-base); font-family: inherit;
+    font-size: 12.5px; padding: 7px 9px; outline: none;
+  }
+  .input:focus, .textarea:focus { border-color: var(--accent); }
+  .textarea { resize: vertical; line-height: 1.5; min-height: 92px; }
+  .col-cards {
+    flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 10px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .card {
+    background: var(--bg-card); border: 1px solid var(--border-weak);
+    border-radius: var(--radius-md); padding: 10px; cursor: pointer;
+    display: flex; flex-direction: column; gap: 8px; transition: border-color .1s, background .1s;
+  }
+  .card:hover { background: var(--bg-card-hover); border-color: var(--border-strong); }
+  .card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent-soft); }
+  .card-title { font-weight: 500; line-height: 1.35; color: var(--text-base); }
+  .card-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .card-meta-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .card-act {
+    height: 22px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--border-weak);
+    background: var(--bg-inset); color: var(--text-muted); font-size: 11px; font-weight: 500;
+    cursor: pointer;
+  }
+  .card-act:hover { background: var(--bg-hover); color: var(--text-base); }
+  .hint-bar {
+    height: 28px; flex-shrink: 0; padding: 0 14px; border-top: 1px solid var(--border-weak);
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; color: var(--text-faint);
+  }
+
+  /* =========================================================
+     OPTION 1: CENTERED LINEAR-STYLE CARD SHEET (MODAL)
+     ========================================================= */
+  .modal-backdrop {
+    position: absolute; inset: 0; background: var(--bg-backdrop);
+    display: flex; align-items: center; justify-content: center;
+    padding: 24px; z-index: 30; backdrop-filter: blur(2px);
+  }
+  .centered-sheet {
+    width: min(820px, 94%); max-height: min(640px, 90%);
+    background: var(--bg-panel); border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-lg); display: flex; flex-direction: column; overflow: hidden;
+  }
+  .sheet-head {
+    height: 46px; padding: 0 16px; border-bottom: 1px solid var(--border-weak);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .sheet-grid {
+    flex: 1; min-height: 0; display: grid; grid-template-columns: 1.55fr 1fr; overflow: hidden;
+  }
+  .sheet-main {
+    padding: 18px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px;
+    border-right: 1px solid var(--border-weak);
+  }
+  .sheet-rail {
+    padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px;
+    background: var(--bg-column);
+  }
+  .title-big {
+    width: 100%; background: transparent; border: 1px solid transparent; border-radius: 7px;
+    color: var(--text-base); font-size: 17px; font-weight: 600; padding: 4px 6px; margin: -4px -6px;
+    outline: none; font-family: inherit;
+  }
+  .title-big:hover { border-color: var(--border-weak); }
+  .title-big:focus { background: var(--bg-inset); border-color: var(--accent); }
+  .field-label { font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 5px; display: block; }
+  .col-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+  .col-pill {
+    height: 24px; padding: 0 9px; border-radius: 999px; font-size: 11.5px; font-weight: 500;
+    border: 1px solid var(--border-weak); background: var(--bg-inset); color: var(--text-muted);
+    cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+  }
+  .col-pill:hover { background: var(--bg-hover); color: var(--text-base); }
+  .col-pill.active { background: var(--accent-soft); border-color: var(--accent); color: var(--text-base); }
+
+  .session-item {
+    background: var(--bg-card); border: 1px solid var(--border-weak); border-radius: var(--radius-md);
+    padding: 8px 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .start-box {
+    background: var(--bg-inset); border: 1px solid var(--border-weak); border-radius: var(--radius-md);
+    padding: 12px; display: flex; flex-direction: column; gap: 9px;
+  }
+
+  /* =========================================================
+     OPTION 2: FULL CARD WORKSPACE PAGE (NO MODAL)
+     ========================================================= */
+  .card-page {
+    flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+  }
+  .card-page-tabs {
+    display: flex; align-items: center; gap: 4px; padding: 8px 18px 0;
+    border-bottom: 1px solid var(--border-weak); background: var(--bg-column);
+  }
+  .page-tab {
+    padding: 8px 12px; font-size: 12.5px; font-weight: 500; color: var(--text-muted);
+    border: none; background: transparent; cursor: pointer;
+    border-bottom: 2px solid transparent; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .page-tab:hover { color: var(--text-base); }
+  .page-tab.active { color: var(--text-base); border-bottom-color: var(--accent); }
+  .card-page-body {
+    flex: 1; min-height: 0; display: grid; grid-template-columns: 1.6fr 1fr; overflow: hidden;
+  }
+  .card-page-spec {
+    padding: 24px 28px; overflow-y: auto; max-width: 780px;
+    display: flex; flex-direction: column; gap: 16px;
+  }
+  .card-page-aside {
+    padding: 20px; border-left: 1px solid var(--border-weak); background: var(--bg-column);
+    overflow-y: auto; display: flex; flex-direction: column; gap: 16px;
+  }
+
+  /* =========================================================
+     OPTION 3: BOTTOM DOCKED DRAWER (LIKE CMD+J TERMINAL)
+     ========================================================= */
+  .bottom-drawer {
+    height: 292px; flex-shrink: 0; border-top: 1px solid var(--border-strong);
+    background: var(--bg-panel); display: flex; flex-direction: column; overflow: hidden;
+  }
+  .drawer-head {
+    height: 36px; padding: 0 14px; border-bottom: 1px solid var(--border-weak);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    background: var(--bg-column);
+  }
+  .drawer-grid {
+    flex: 1; min-height: 0; display: grid; grid-template-columns: 1.35fr 1.05fr 0.85fr;
+    overflow: hidden;
+  }
+  .drawer-col {
+    padding: 12px 14px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px;
+    border-right: 1px solid var(--border-weak);
+  }
+  .drawer-col:last-child { border-right: none; background: var(--bg-column); }
+
+  /* =========================================================
+     SESSION VIEW + INLINE BRIEF (OPT 3) + SPLIT SPEC (OPT 4)
+     ========================================================= */
+  .session-shell {
+    flex: 1; min-height: 0; display: flex; overflow: hidden;
+  }
+  .session-split-card {
+    width: 340px; flex-shrink: 0; border-right: 1px solid var(--border-weak);
+    background: var(--bg-column); display: flex; flex-direction: column; overflow: hidden;
+  }
+  .session-main {
+    flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden;
+  }
+  .card-strip {
+    flex-shrink: 0; border-bottom: 1px solid var(--border-weak); background: var(--bg-column);
+  }
+  .card-strip-row {
+    height: 36px; padding: 0 14px; display: flex; align-items: center; gap: 8px;
+  }
+  .card-strip-title {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; cursor: pointer;
+    padding: 4px 6px; border-radius: 6px;
+  }
+  .card-strip-title:hover { background: var(--bg-hover); }
+  .card-strip-expanded {
+    padding: 12px 16px 14px; border-top: 1px solid var(--border-weak);
+    display: grid; grid-template-columns: 1.4fr 1fr; gap: 16px; background: var(--bg-panel);
+  }
+  .transcript {
+    flex: 1; min-height: 0; overflow-y: auto; padding: 22px 24px;
+    display: flex; flex-direction: column; align-items: center;
+  }
+  .transcript-inner { width: 100%; max-width: 720px; display: flex; flex-direction: column; gap: 16px; }
+  .msg-user {
+    align-self: flex-end; background: var(--bg-card); border: 1px solid var(--border-weak);
+    padding: 10px 14px; border-radius: 10px; max-width: 78%; line-height: 1.45;
+  }
+  .msg-assistant { display: flex; flex-direction: column; gap: 8px; line-height: 1.55; }
+  .msg-step { font-size: 12px; color: var(--text-muted); display: flex; align-items: center; gap: 6px; }
+  .composer-wrap {
+    padding: 10px 24px 14px; display: flex; justify-content: center; flex-shrink: 0;
+  }
+  .composer {
+    width: 100%; max-width: 720px; background: var(--bg-card); border: 1px solid var(--border-weak);
+    border-radius: var(--radius-lg); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .composer input {
+    background: transparent; border: none; color: var(--text-base); font-size: 13px; outline: none;
+  }
+  .composer-foot { display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; color: var(--text-muted); }
+  .session-footer {
+    height: 26px; padding: 0 14px; border-top: 1px solid var(--border-weak);
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; color: var(--text-faint);
+  }
+  .kbd {
+    font-family: var(--font-mono); font-size: 10.5px; padding: 1px 5px;
+    border-radius: 4px; border: 1px solid var(--border-weak); background: var(--bg-inset);
+    color: var(--text-muted);
+  }
+  .toast {
+    position: absolute; bottom: 16px; right: 16px; z-index: 50;
+    background: var(--bg-card); border: 1px solid var(--border-strong);
+    padding: 9px 13px; border-radius: var(--radius-md); box-shadow: var(--shadow-lg);
+    font-size: 12px; display: none;
+  }
+  .toast.show { display: block; }
+  .muted { color: var(--text-muted); font-size: 12px; }
+  .mono { font-family: var(--font-mono); font-size: 11.5px; }
+  .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .row-gap { display: flex; align-items: center; gap: 6px; }
+</style>
+</head>
+<body>
+  <div class="proto-bar">
+    <div class="proto-tabs" id="optionTabs"></div>
+    <div class="proto-meta">
+      <span class="proto-note" id="optionNote"></span>
+      <button class="btn" id="toggleViewBtn" title="Switch between Board and Session to feel both contexts"></button>
+      <button class="btn" id="themeBtn">☀ Light</button>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar"></aside>
+    <main class="main-panel" id="mainPanel"></main>
+  </div>
+  <div class="toast" id="toast"></div>
+
+<script>
+const OPTIONS = [
+  {
+    id: 1,
+    name: "Centered Card Sheet",
+    note: "Linear-style 2-column centered modal — zero eye travel to the edge, works over both Board & Session."
+  },
+  {
+    id: 2,
+    name: "Full Card Workspace",
+    note: "Clicking a card opens a dedicated Card page with Overview + live Session tabs — no overlays at all."
+  },
+  {
+    id: 3,
+    name: "Bottom Drawer + Inline Brief",
+    note: "Board keeps a bottom docked drawer (like ⌘J) so you can triage cards live; Session expands inline at top."
+  },
+  {
+    id: 4,
+    name: "Centered Sheet + Split Session",
+    note: "Centered modal on the Board, plus a resizable left-hand Card Brief pinned right beside your Session chat."
+  }
+];
+
+const state = {
+  option: 1,
+  theme: "dark",
+  view: "board", // "board" | "session" | "card-page" (for opt 2)
+  activeBoardId: "interlinked",
+  selectedCardId: "c-webhook",
+  modalOpen: true,        // for opt 1 & 4 on board / session
+  drawerOpen: true,       // for opt 3 on board
+  inlineExpanded: true,   // for opt 3 on session
+  splitCardOpen: true,    // for opt 4 on session
+  cardPageTab: "overview",// "overview" | "session" (opt 2)
+  startFormOpen: false,
+  activeSessionId: "s-webhook",
+  boards: [
+    {
+      id: "interlinked",
+      name: "Interlinked",
+      folder: "~/code/rust/meta-harness",
+      columns: [
+        { id: "backlog", name: "Backlog", kind: "backlog" },
+        { id: "progress", name: "In Progress", kind: "progress" },
+        { id: "review", name: "Review", kind: "review" },
+        { id: "done", name: "Done", kind: "done" }
+      ],
+      cards: [
+        {
+          id: "c-autopick",
+          col: "backlog",
+          title: "Auto-pick ready backlog cards with agent workers",
+          notes: "Allow opting a column into automatic agent pickup once the manual workflow feels right.\n\n- Respect max concurrency per board\n- Keep approvals routed to Activity\n- Pause pickup when any card fails",
+          branch: "",
+          sessions: []
+        },
+        {
+          id: "c-chord",
+          col: "backlog",
+          title: "Keyboard chord to jump straight to active board",
+          notes: "Quick bounce between the open transcript and its Kanban board with that exact card highlighted.",
+          branch: "",
+          sessions: []
+        },
+        {
+          id: "c-voice",
+          col: "backlog",
+          title: "Voice capture directly into a board's backlog",
+          notes: "",
+          branch: "",
+          sessions: []
+        },
+        {
+          id: "c-webhook",
+          col: "progress",
+          title: "Fix flaky webhook retries",
+          notes: "Investigate intermittent timeout when webhook deliveries overlap with reconnects.\n\nAcceptance criteria:\n- Reproduce under 200 concurrent runs\n- Verify idempotency header stays stable\n- Keep retry backoff deterministic in tests",
+          branch: "board/fix-flaky-webhook",
+          sessions: [
+            { id: "s-webhook", title: "Fix flaky webhook signature test", harness: "Codex", status: "running", primary: true },
+            { id: "s-retry-test", title: "Fix flaky retry test", harness: "Antigravity", status: "idle", primary: false }
+          ]
+        },
+        {
+          id: "c-billing",
+          col: "review",
+          title: "Retry billing client backoff policy",
+          notes: "Verify exponential jitter and idempotency keys before merging.",
+          branch: "board/retry-billing-client",
+          sessions: [
+            { id: "s-billing", title: "Retry billing client on 503", harness: "Claude Code", status: "waiting", primary: true }
+          ]
+        },
+        {
+          id: "c-icons",
+          col: "done",
+          title: "Audit every icon across light & dark themes",
+          notes: "All sidebar and toolbar glyphs verified.",
+          branch: "",
+          sessions: [
+            { id: "s-icons", title: "Audit every icon component", harness: "Claude Code", status: "idle", primary: true }
+          ]
+        }
+      ]
+    },
+    {
+      id: "visma",
+      name: "Visma administration",
+      folder: null,
+      columns: [
+        { id: "v-backlog", name: "Backlog", kind: "backlog" },
+        { id: "v-progress", name: "In Progress", kind: "progress" },
+        { id: "v-review", name: "Review", kind: "review" },
+        { id: "v-done", name: "Done", kind: "done" }
+      ],
+      cards: [
+        {
+          id: "c-vat",
+          col: "v-backlog",
+          title: "Q1 VAT reconciliation checklist",
+          notes: "Cross-check outgoing invoices against bank ledger exports and flag missing receipts.",
+          branch: "",
+          sessions: []
+        },
+        {
+          id: "c-board-deck",
+          col: "v-progress",
+          title: "Prepare quarterly board summary",
+          notes: "Pull revenue & burn figures and draft talking points.",
+          branch: "",
+          sessions: []
+        }
+      ]
+    },
+    {
+      id: "first-term",
+      name: "First Term",
+      folder: "~/code/first-term (+1)",
+      columns: [
+        { id: "f-backlog", name: "Backlog", kind: "backlog" },
+        { id: "f-progress", name: "In Progress", kind: "progress" },
+        { id: "f-review", name: "Review", kind: "review" },
+        { id: "f-done", name: "Done", kind: "done" }
+      ],
+      cards: [
+        {
+          id: "c-onboard",
+          col: "f-backlog",
+          title: "Prototype onboarding flow for new semester",
+          notes: "Compare single-page checklist vs guided wizard.",
+          branch: "",
+          sessions: []
+        }
+      ]
+    }
+  ]
+};
+
+function activeBoard() {
+  return state.boards.find(b => b.id === state.activeBoardId) || state.boards[0];
+}
+function findCard(id) {
+  for (const b of state.boards) {
+    const c = b.cards.find(x => x.id === id);
+    if (c) return { board: b, card: c };
+  }
+  return null;
+}
+function cardForSession(sessionId) {
+  for (const b of state.boards) {
+    for (const c of b.cards) {
+      const s = c.sessions.find(x => x.id === sessionId);
+      if (s) return { board: b, card: c, session: s };
+    }
+  }
+  return null;
+}
+function colDotClass(kind) {
+  if (kind === "progress") return "dot-progress";
+  if (kind === "review") return "dot-review";
+  if (kind === "done") return "dot-done";
+  return "dot-backlog";
+}
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.remove("show"), 2200);
+}
+function esc(s) {
+  return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+}
+
+function openCard(cardId) {
+  state.selectedCardId = cardId;
+  state.startFormOpen = false;
+  if (state.option === 1 || state.option === 4) {
+    state.modalOpen = true;
+  } else if (state.option === 2) {
+    state.view = "card-page";
+    state.cardPageTab = "overview";
+  } else if (state.option === 3) {
+    state.drawerOpen = true;
+  }
+  render();
+}
+
+function openSession(sessionId, cardId) {
+  state.activeSessionId = sessionId;
+  if (cardId) state.selectedCardId = cardId;
+  state.modalOpen = false;
+  if (state.option === 2) {
+    state.view = "card-page";
+    state.cardPageTab = "session";
+  } else {
+    state.view = "session";
+  }
+  render();
+}
+
+function backToBoardWithCard(boardId, cardId) {
+  state.activeBoardId = boardId;
+  if (cardId) state.selectedCardId = cardId;
+  state.view = "board";
+  state.modalOpen = false;
+  toast("Returned to board with card highlighted");
+  render();
+}
+
+function moveCard(cardId, targetColId) {
+  const found = findCard(cardId);
+  if (!found) return;
+  found.card.col = targetColId;
+  const col = found.board.columns.find(c => c.id === targetColId);
+  toast(`Moved "${found.card.title}" → ${col ? col.name : ""}`);
+  render();
+}
+
+function startSessionOnCard(cardId, immediate) {
+  const found = findCard(cardId);
+  if (!found) return;
+  const { board, card } = found;
+  const id = "s-" + Math.random().toString(36).slice(2, 7);
+  card.sessions.push({
+    id,
+    title: card.title,
+    harness: "Codex",
+    status: immediate ? "running" : "idle",
+    primary: card.sessions.length === 0
+  });
+  if (!card.branch && board.folder) {
+    card.branch = "board/" + card.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 26);
+  }
+  const backlog = board.columns.find(c => c.kind === "backlog");
+  const progress = board.columns.find(c => c.kind === "progress");
+  if (backlog && progress && card.col === backlog.id) {
+    card.col = progress.id;
+  }
+  state.startFormOpen = false;
+  toast(immediate ? "Started session in new worktree" : "Created draft in new worktree");
+  openSession(id, card.id);
+}
+
+function renderProtoBar() {
+  const tabs = document.getElementById("optionTabs");
+  tabs.innerHTML = OPTIONS.map(o => `
+    <button class="proto-tab ${state.option === o.id ? "active" : ""}" data-opt="${o.id}">
+      <span class="num">${o.id}</span>
+      <span>${esc(o.name)}</span>
+    </button>
+  `).join("");
+  tabs.querySelectorAll("[data-opt]").forEach(btn => {
+    btn.onclick = () => {
+      state.option = Number(btn.dataset.opt);
+      if (state.option === 2 && state.view === "session") {
+        state.view = "card-page"; state.cardPageTab = "session";
+      } else if (state.option !== 2 && state.view === "card-page") {
+        state.view = state.cardPageTab === "session" ? "session" : "board";
+      }
+      if ((state.option === 1 || state.option === 4) && state.view === "board") {
+        state.modalOpen = true;
+      }
+      if (state.option === 3 && state.view === "board") state.drawerOpen = true;
+      render();
+    };
+  });
+  const current = OPTIONS.find(o => o.id === state.option);
+  document.getElementById("optionNote").textContent = current.note;
+
+  const toggleBtn = document.getElementById("toggleViewBtn");
+  const inSession = state.view === "session" || (state.view === "card-page" && state.cardPageTab === "session");
+  toggleBtn.textContent = inSession ? "← Switch to Board view" : "→ Preview inside Session";
+  toggleBtn.onclick = () => {
+    if (inSession) {
+      backToBoardWithCard(state.activeBoardId, state.selectedCardId);
+    } else {
+      const found = findCard(state.selectedCardId);
+      const sess = found?.card.sessions[0]?.id || "s-webhook";
+      openSession(sess, found?.card.id || "c-webhook");
+    }
+  };
+
+  const themeBtn = document.getElementById("themeBtn");
+  themeBtn.textContent = state.theme === "dark" ? "☀ Light" : "☾ Dark";
+  themeBtn.onclick = () => {
+    state.theme = state.theme === "dark" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", state.theme);
+    render();
+  };
+}
+
+function renderSidebar() {
+  const el = document.getElementById("sidebar");
+  const boardsHtml = state.boards.map(b => {
+    const running = b.cards.filter(c => c.sessions.some(s => s.status === "running")).length;
+    const waiting = b.cards.filter(c => c.sessions.some(s => s.status === "waiting")).length;
+    const open = b.cards.filter(c => b.columns.find(col => col.id === c.col)?.kind !== "done").length;
+    const isAct = (state.view === "board" || state.view === "card-page") && state.activeBoardId === b.id;
+    return `
+      <div class="sidebar-row ${isAct ? "active" : ""}" data-board="${b.id}">
+        <span>▤</span>
+        <span class="title">${esc(b.name)}</span>
+        ${waiting ? `<span class="pill pill-violet">${waiting}</span>` : ""}
+        ${running ? `<span class="pill pill-amber">${running}</span>` : ""}
+        ${!waiting && !running ? `<span class="muted">${open}</span>` : ""}
+      </div>
+    `;
+  }).join("");
+
+  const sessions = [
+    { id: "s-webhook", title: "Fix flaky webhook signature test", sub: "Codex · Working", cls: "running", time: "40m", card: "c-webhook" },
+    { id: "s-billing", title: "Retry billing client on 503", sub: "Claude Code · Needs input", cls: "waiting", time: "1h", card: "c-billing" },
+    { id: "s-retry-test", title: "Fix flaky retry test", sub: "Antigravity · fix/retry", cls: "", time: "1h", card: "c-webhook" },
+    { id: "s-icons", title: "Audit every icon component", sub: "Claude Code", cls: "", time: "20h", card: "c-icons" }
+  ];
+  const sessionsHtml = sessions.map(s => {
+    const isAct = (state.view === "session" || (state.view === "card-page" && state.cardPageTab === "session")) && state.activeSessionId === s.id;
+    return `
+      <div class="sidebar-session ${s.cls} ${isAct ? "active" : ""}" data-sess="${s.id}" data-card="${s.card}">
+        <div class="s-title">${esc(s.title)}</div>
+        <div class="s-sub"><span>${esc(s.sub)}</span><span>${s.time}</span></div>
+      </div>
+    `;
+  }).join("");
+
+  el.innerHTML = `
+    <div class="sidebar-search"><span>Search sessions</span><span class="kbd">⌘K</span></div>
+    <div class="sidebar-group">
+      <div class="section-head"><span>Boards · ${state.boards.length}</span><span style="cursor:pointer" title="New board">+</span></div>
+      ${boardsHtml}
+    </div>
+    <div class="sidebar-divider"></div>
+    <div class="sidebar-group" style="flex:1;overflow-y:auto;">
+      <div class="section-head"><span>acme-api</span><span>4</span></div>
+      ${sessionsHtml}
+    </div>
+  `;
+
+  el.querySelectorAll("[data-board]").forEach(row => {
+    row.onclick = () => {
+      state.activeBoardId = row.dataset.board;
+      const b = activeBoard();
+      state.selectedCardId = b.cards[0]?.id || null;
+      state.view = "board";
+      state.modalOpen = false;
+      render();
+    };
+  });
+  el.querySelectorAll("[data-sess]").forEach(row => {
+    row.onclick = () => openSession(row.dataset.sess, row.dataset.card);
+  });
+}
+
+function renderCardStatusPill(card) {
+  const waiting = card.sessions.find(s => s.status === "waiting");
+  if (waiting) return `<span class="pill pill-violet"><span class="dot dot-review"></span>Input needed</span>`;
+  const running = card.sessions.find(s => s.status === "running");
+  if (running) return `<span class="pill pill-amber"><span class="dot dot-progress"></span>Running</span>`;
+  if (card.sessions.length) {
+    const label = card.branch ? card.branch.replace(/^board\//, "") : "Idle";
+    return `<span class="pill pill-muted">${esc(label)}</span>`;
+  }
+  return "";
+}
+
+function renderBoardColumns(board) {
+  return `
+    <div class="board-columns">
+      ${board.columns.map(col => {
+        const cards = board.cards.filter(c => c.col === col.id);
+        return `
+          <div class="column">
+            <div class="col-head">
+              <div class="col-title">
+                <span class="dot ${colDotClass(col.kind)}"></span>
+                <span>${esc(col.name)}</span>
+                <span class="col-count">${cards.length}</span>
+              </div>
+              <span class="muted" style="cursor:pointer">⋯</span>
+            </div>
+            ${col.kind === "backlog" ? `
+              <div class="quick-add-wrap">
+                <input class="input" id="quickAddInput" placeholder="+ Add idea… (Return)" />
+              </div>
+            ` : ""}
+            <div class="col-cards">
+              ${cards.length === 0 ? `<div class="muted" style="text-align:center;padding:18px 0">Drop a card here</div>` :
+                cards.map(c => {
+                  const sel = state.selectedCardId === c.id;
+                  const actLabel = c.sessions.length ? "Open" : "Start";
+                  return `
+                    <div class="card ${sel ? "selected" : ""}" data-card="${c.id}">
+                      <div class="card-title">${esc(c.title)}</div>
+                      <div class="card-meta">
+                        <div class="card-meta-left">
+                          ${renderCardStatusPill(c)}
+                          ${c.sessions.length > 1 ? `<span class="muted">+${c.sessions.length - 1}</span>` : ""}
+                          ${c.notes.trim() ? `<span class="muted" title="Has notes">≡</span>` : ""}
+                        </div>
+                        <button class="card-act" data-card-act="${c.id}">${actLabel}</button>
+                      </div>
+                    </div>
+                  `;
+                }).join("")}
+            </div>
+          </div>
+        `;
+      }).join("")}
+    </div>
+  `;
+}
+
+function renderSessionsList(board, card) {
+  if (!card.sessions.length) {
+    return `<div class="muted">No sessions attached yet. Start one below or attach an existing session.</div>`;
+  }
+  return card.sessions.map(s => `
+    <div class="session-item">
+      <div style="min-width:0;">
+        <div style="font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(s.title)}</div>
+        <div class="row-gap" style="margin-top:2px;">
+          <span class="muted">${esc(s.harness)}</span>
+          ${s.primary ? `<span class="pill pill-accent" style="height:17px;font-size:10px;">Primary</span>` : ""}
+          ${s.status === "running" ? `<span class="pill pill-amber" style="height:17px;font-size:10px;">Running</span>` : ""}
+          ${s.status === "waiting" ? `<span class="pill pill-violet" style="height:17px;font-size:10px;">Input needed</span>` : ""}
+        </div>
+      </div>
+      <button class="btn" data-open-sess="${s.id}" data-open-card="${card.id}">Open</button>
+    </div>
+  `).join("");
+}
+
+function renderStartLaunchBox(board, card) {
+  return `
+    <div class="start-box">
+      <div class="row-between">
+        <span style="font-weight:600;font-size:12px;">${card.sessions.length ? "Start another session" : "Start session"}</span>
+        <span class="muted">${board.folder ? esc(board.folder) : "Scratch workspace"}</span>
+      </div>
+      ${board.folder ? `
+        <div class="row-between">
+          <span class="muted">Git worktree</span>
+          <span class="mono">${esc(card.branch || ("board/" + card.title.toLowerCase().replace(/[^a-z0-9]+/g,"-").slice(0,24)))}</span>
+        </div>
+      ` : ""}
+      <div class="row-between">
+        <div class="row-gap">
+          <button class="btn btn-primary" style="padding:3px 8px;">Codex</button>
+          <button class="btn" style="padding:3px 8px;">Claude Code</button>
+          <button class="btn" style="padding:3px 8px;">Antigravity</button>
+        </div>
+      </div>
+      <div class="row-gap" style="justify-content:flex-end;margin-top:2px;">
+        <button class="btn" data-start-imm="${card.id}">Start immediately</button>
+        <button class="btn btn-primary" data-start-draft="${card.id}">Create Draft & Open</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderCenteredModal(board, card) {
+  return `
+    <div class="modal-backdrop" id="modalBackdrop">
+      <div class="centered-sheet" onclick="event.stopPropagation()">
+        <div class="sheet-head">
+          <div class="row-gap">
+            <span class="muted">▤ ${esc(board.name)}</span>
+            ${state.view === "session" ? `<button class="btn" data-show-board="${board.id}" data-show-card="${card.id}">Show on board</button>` : ""}
+          </div>
+          <div class="row-gap">
+            <span class="kbd">Esc</span>
+            <button class="btn btn-ghost" id="closeModalBtn">✕</button>
+          </div>
+        </div>
+        <div class="sheet-grid">
+          <div class="sheet-main">
+            <input class="title-big" id="cardTitleInput" value="${esc(card.title)}" />
+            <div>
+              <span class="field-label">Notes (Markdown)</span>
+              <textarea class="textarea" id="cardNotesInput" rows="7" placeholder="Capture ideas, context, acceptance criteria…">${esc(card.notes)}</textarea>
+            </div>
+            ${state.startFormOpen || !card.sessions.length ? renderStartLaunchBox(board, card) : `
+              <div><button class="btn" id="toggleStartBtn">+ Start another session</button></div>
+            `}
+          </div>
+          <div class="sheet-rail">
+            <div>
+              <span class="field-label">Column</span>
+              <div class="col-pills">
+                ${board.columns.map(c => `
+                  <button class="col-pill ${c.id === card.col ? "active" : ""}" data-move-card="${card.id}" data-move-col="${c.id}">
+                    <span class="dot ${colDotClass(c.kind)}"></span>${esc(c.name)}
+                  </button>
+                `).join("")}
+              </div>
+            </div>
+            <div>
+              <div class="row-between" style="margin-bottom:6px;">
+                <span class="field-label" style="margin:0;">Sessions (${card.sessions.length})</span>
+                <button class="btn" style="padding:2px 7px;font-size:11px;" id="toggleStartRailBtn">+ Start</button>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:6px;">
+                ${renderSessionsList(board, card)}
+              </div>
+            </div>
+            ${card.branch ? `
+              <div>
+                <span class="field-label">Worktree</span>
+                <div class="pill pill-muted mono">${esc(card.branch)}</div>
+              </div>
+            ` : ""}
+            <div style="margin-top:auto;padding-top:10px;border-top:1px solid var(--border-weak);display:flex;justify-content:space-between;gap:6px;">
+              <button class="btn btn-danger" onclick="toast('Delete card (demo)')">Delete</button>
+              ${card.sessions.length ? `<button class="btn" onclick="toast('Archived sessions & cleaned worktree')">Archive & clean</button>` : ""}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderBottomDrawer(board, card) {
+  return `
+    <div class="bottom-drawer">
+      <div class="drawer-head">
+        <div class="row-gap">
+          <span class="dot ${colDotClass(board.columns.find(c => c.id === card.col)?.kind)}"></span>
+          <strong style="font-size:12.5px;">${esc(card.title)}</strong>
+          <span class="muted">· Click any card above to switch live</span>
+        </div>
+        <div class="row-gap">
+          ${board.columns.map(c => `
+            <button class="col-pill ${c.id === card.col ? "active" : ""}" style="height:21px;font-size:11px;" data-move-card="${card.id}" data-move-col="${c.id}">
+              ${esc(c.name)}
+            </button>
+          `).join("")}
+          <button class="btn btn-ghost" id="closeDrawerBtn">✕</button>
+        </div>
+      </div>
+      <div class="drawer-grid">
+        <div class="drawer-col">
+          <span class="field-label" style="margin:0;">Title & Markdown notes</span>
+          <input class="input" id="cardTitleInput" value="${esc(card.title)}" />
+          <textarea class="textarea" id="cardNotesInput" style="flex:1;min-height:110px;">${esc(card.notes)}</textarea>
+        </div>
+        <div class="drawer-col">
+          <div class="row-between">
+            <span class="field-label" style="margin:0;">Sessions (${card.sessions.length})</span>
+            <button class="btn btn-primary" style="padding:3px 8px;font-size:11px;" data-start-draft="${card.id}">+ New Draft</button>
+          </div>
+          ${renderSessionsList(board, card)}
+          ${!card.sessions.length ? renderStartLaunchBox(board, card) : ""}
+        </div>
+        <div class="drawer-col">
+          <span class="field-label" style="margin:0;">Workspace & Cleanup</span>
+          <div class="muted">Folder: <span style="color:var(--text-base)">${esc(board.folder || "Scratch workspace")}</span></div>
+          ${card.branch ? `<div class="muted">Branch: <span class="mono" style="color:var(--text-base)">${esc(card.branch)}</span></div>` : ""}
+          <div style="margin-top:auto;display:flex;flex-direction:column;gap:6px;">
+            ${card.sessions.length ? `<button class="btn" onclick="toast('Archived sessions & cleaned worktree')">Archive & clean worktree</button>` : ""}
+            <button class="btn btn-danger" onclick="toast('Delete card (demo)')">Delete card</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderTranscriptBlock(session) {
+  return `
+    <div class="transcript">
+      <div class="transcript-inner">
+        <div class="msg-user">The webhook signature test fails about one run in ten when deliveries overlap with reconnects.</div>
+        <div class="msg-assistant">
+          <div class="muted">${esc(session.harness)} · 15:10</div>
+          <div class="msg-step">▸ Read 1 file, searched 1 time</div>
+          <div class="msg-step">▸ Edited 1 file, ran 2 commands</div>
+          <div>The test read the wall clock twice. <span class="mono">verify_signature</span> now takes a <span class="mono">Clock</span>, the test passes a fixed one, and the suite is green across 200 runs.</div>
+        </div>
+      </div>
+    </div>
+    <div class="composer-wrap">
+      <div class="composer">
+        <input placeholder="Message ${esc(session.harness)}…" />
+        <div class="composer-foot">
+          <span>${esc(session.harness)} · Supervised</span>
+          <button class="btn btn-primary" style="padding:3px 10px;">Send ↑</button>
+        </div>
+      </div>
+    </div>
+    <div class="session-footer">
+      <span>~/code/rust/meta-harness · board/fix-flaky-webhook</span>
+      <span>34.0k in · 9.4k out</span>
+    </div>
+  `;
+}
+
+function renderMainPanel() {
+  const panel = document.getElementById("mainPanel");
+  const board = activeBoard();
+
+  // OPTION 2: Full Card Workspace Page
+  if (state.option === 2 && state.view === "card-page") {
+    const found = findCard(state.selectedCardId) || { board, card: board.cards[0] };
+    const { board: cb, card } = found;
+    const activeSess = card.sessions.find(s => s.id === state.activeSessionId) || card.sessions[0];
+    panel.innerHTML = `
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <button class="back-pill" data-show-board="${cb.id}" data-show-card="${card.id}">‹ ${esc(cb.name)}</button>
+          <span class="muted">/</span>
+          <strong style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(card.title)}</strong>
+        </div>
+        <div class="toolbar-right">
+          ${cb.columns.map(c => `
+            <button class="col-pill ${c.id === card.col ? "active" : ""}" data-move-card="${card.id}" data-move-col="${c.id}">
+              <span class="dot ${colDotClass(c.kind)}"></span>${esc(c.name)}
+            </button>
+          `).join("")}
+        </div>
+      </div>
+      <div class="card-page">
+        <div class="card-page-tabs">
+          <button class="page-tab ${state.cardPageTab === "overview" ? "active" : ""}" id="tabOverview">Card Spec & Notes</button>
+          ${card.sessions.map(s => `
+            <button class="page-tab ${state.cardPageTab === "session" && activeSess?.id === s.id ? "active" : ""}" data-page-sess="${s.id}">
+              <span class="dot ${s.status === "running" ? "dot-progress" : s.status === "waiting" ? "dot-review" : "dot-backlog"}"></span>
+              ${esc(s.title)}
+            </button>
+          `).join("")}
+          <button class="page-tab" id="tabNewSess">+ Start session</button>
+        </div>
+        ${state.cardPageTab === "session" && activeSess ? renderTranscriptBlock(activeSess) : `
+          <div class="card-page-body">
+            <div class="card-page-spec">
+              <input class="title-big" id="cardTitleInput" value="${esc(card.title)}" />
+              <div>
+                <span class="field-label">Notes (Markdown)</span>
+                <textarea class="textarea" id="cardNotesInput" rows="10">${esc(card.notes)}</textarea>
+              </div>
+              ${renderStartLaunchBox(cb, card)}
+            </div>
+            <div class="card-page-aside">
+              <div>
+                <span class="field-label">Sessions (${card.sessions.length})</span>
+                <div style="display:flex;flex-direction:column;gap:6px;">${renderSessionsList(cb, card)}</div>
+              </div>
+              ${card.branch ? `<div><span class="field-label">Managed worktree</span><div class="pill pill-muted mono">${esc(card.branch)}</div></div>` : ""}
+              <div style="margin-top:auto;padding-top:12px;border-top:1px solid var(--border-weak);display:flex;justify-content:space-between;">
+                <button class="btn btn-danger" onclick="toast('Delete card')">Delete card</button>
+                ${card.sessions.length ? `<button class="btn" onclick="toast('Archived sessions & cleaned worktree')">Archive & clean</button>` : ""}
+              </div>
+            </div>
+          </div>
+        `}
+      </div>
+    `;
+    bindDynamicHandlers(panel);
+    return;
+  }
+
+  // SESSION VIEW (Options 1, 3, 4)
+  if (state.view === "session") {
+    const linked = cardForSession(state.activeSessionId) || {
+      board: state.boards[0],
+      card: state.boards[0].cards.find(c => c.id === "c-webhook"),
+      session: { id: "s-webhook", title: "Fix flaky webhook signature test", harness: "Codex", status: "running" }
+    };
+    const { board: lb, card, session } = linked;
+    const col = lb.columns.find(c => c.id === card.col);
+
+    const cardBarHtml = state.option === 3 ? `
+      <div class="card-strip">
+        <div class="card-strip-row">
+          <span class="pill pill-amber"><span class="dot ${colDotClass(col?.kind)}"></span>${esc(col?.name)}</span>
+          <div class="card-strip-title" id="toggleInlineBrief">
+            <strong>${esc(card.title)}</strong>
+            <span class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${state.inlineExpanded ? "▾ Hide card brief" : "▸ Expand card brief inline"}</span>
+          </div>
+          <button class="btn btn-ghost" data-show-board="${lb.id}" data-show-card="${card.id}">▤ Show on board</button>
+        </div>
+        ${state.inlineExpanded ? `
+          <div class="card-strip-expanded">
+            <div>
+              <span class="field-label">Card notes (editable inline above chat)</span>
+              <textarea class="textarea" id="cardNotesInput" rows="4">${esc(card.notes)}</textarea>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <div>
+                <span class="field-label">Move column</span>
+                <div class="col-pills">
+                  ${lb.columns.map(c => `<button class="col-pill ${c.id === card.col ? "active" : ""}" data-move-card="${card.id}" data-move-col="${c.id}">${esc(c.name)}</button>`).join("")}
+                </div>
+              </div>
+              <div>
+                <span class="field-label">Attached sessions (${card.sessions.length})</span>
+                <div style="display:flex;flex-direction:column;gap:5px;">${renderSessionsList(lb, card)}</div>
+              </div>
+            </div>
+          </div>
+        ` : ""}
+      </div>
+    ` : `
+      <div class="card-strip">
+        <div class="card-strip-row">
+          <span class="pill pill-amber"><span class="dot ${colDotClass(col?.kind)}"></span>${esc(col?.name)}</span>
+          <div class="card-strip-title" id="openSessionCard">
+            <strong>${esc(card.title)}</strong>
+            <span class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">· ${esc(card.notes.split("\n")[0] || "Click to inspect card")}</span>
+          </div>
+          ${state.option === 4 ? `<button class="btn" id="toggleSplitBtn">${state.splitCardOpen ? "Hide card pane" : "Pin card beside chat"}</button>` : `<button class="btn" id="openCardModalBtn">View card</button>`}
+          <button class="btn btn-ghost" data-show-board="${lb.id}" data-show-card="${card.id}">▤ Show on board</button>
+        </div>
+      </div>
+    `;
+
+    const splitLeftHtml = (state.option === 4 && state.splitCardOpen) ? `
+      <div class="session-split-card">
+        <div class="drawer-head">
+          <span style="font-weight:600;font-size:12px;">Card Brief</span>
+          <button class="btn btn-ghost" id="closeSplitBtn">✕</button>
+        </div>
+        <div style="padding:14px;overflow-y:auto;display:flex;flex-direction:column;gap:12px;flex:1;">
+          <input class="title-big" style="font-size:15px;" id="cardTitleInput" value="${esc(card.title)}" />
+          <div>
+            <span class="field-label">Column</span>
+            <div class="col-pills">
+              ${lb.columns.map(c => `<button class="col-pill ${c.id === card.col ? "active" : ""}" data-move-card="${card.id}" data-move-col="${c.id}">${esc(c.name)}</button>`).join("")}
+            </div>
+          </div>
+          <div>
+            <span class="field-label">Notes (pinned while you work)</span>
+            <textarea class="textarea" id="cardNotesInput" rows="8">${esc(card.notes)}</textarea>
+          </div>
+          <div>
+            <span class="field-label">Sessions (${card.sessions.length})</span>
+            <div style="display:flex;flex-direction:column;gap:6px;">${renderSessionsList(lb, card)}</div>
+          </div>
+          <div style="margin-top:auto;">
+            <button class="btn" style="width:100%;justify-content:center;" data-show-board="${lb.id}" data-show-card="${card.id}">← Back to ${esc(lb.name)} with card active</button>
+          </div>
+        </div>
+      </div>
+    ` : "";
+
+    panel.innerHTML = `
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <button class="back-pill" data-show-board="${lb.id}" data-show-card="${card.id}">‹ ${esc(lb.name)}</button>
+          <span class="muted">acme-api /</span>
+          <strong>${esc(session.title)}</strong>
+        </div>
+        <div class="toolbar-right">
+          <span class="pill pill-muted">${esc(session.harness)}</span>
+        </div>
+      </div>
+      <div class="session-shell">
+        ${splitLeftHtml}
+        <div class="session-main">
+          ${cardBarHtml}
+          ${renderTranscriptBlock(session)}
+        </div>
+      </div>
+      ${state.option === 1 && state.modalOpen ? renderCenteredModal(lb, card) : ""}
+    `;
+    bindDynamicHandlers(panel);
+    return;
+  }
+
+  // BOARD VIEW (Options 1, 2, 3, 4)
+  const selected = findCard(state.selectedCardId);
+  const drawerCard = selected && selected.board.id === board.id ? selected.card : board.cards[0];
+
+  panel.innerHTML = `
+    <div class="toolbar">
+      <div class="toolbar-left">
+        <span>▤</span>
+        <strong>${esc(board.name)}</strong>
+        <span class="pill pill-muted">${esc(board.folder || "Scratch workspace")}</span>
+      </div>
+      <div class="toolbar-right">
+        <button class="btn" id="focusQuickAddBtn">+ Idea</button>
+        <button class="btn" onclick="toast('Add custom column')">+ Column</button>
+        <button class="btn btn-ghost" onclick="toast('Board settings')">⚙</button>
+      </div>
+    </div>
+    <div class="board-wrap">
+      ${renderBoardColumns(board)}
+      ${state.option === 3 && state.drawerOpen && drawerCard ? renderBottomDrawer(board, drawerCard) : ""}
+      <div class="hint-bar">
+        <span>Click any card to test Option ${state.option} · Press Return in "+ Add idea…" to brain-dump · Click "Open" to test Session ↔ Board</span>
+        <span>${board.cards.length} cards</span>
+      </div>
+    </div>
+    ${(state.option === 1 || state.option === 4) && state.modalOpen && drawerCard ? renderCenteredModal(board, drawerCard) : ""}
+  `;
+  bindDynamicHandlers(panel);
+}
+
+function bindDynamicHandlers(panel) {
+  const qa = panel.querySelector("#quickAddInput");
+  if (qa) {
+    qa.onkeydown = e => {
+      if (e.key === "Enter" && qa.value.trim()) {
+        const b = activeBoard();
+        const backlog = b.columns.find(c => c.kind === "backlog") || b.columns[0];
+        const card = {
+          id: "c-" + Math.random().toString(36).slice(2, 7),
+          col: backlog.id,
+          title: qa.value.trim(),
+          notes: "",
+          branch: "",
+          sessions: []
+        };
+        b.cards.unshift(card);
+        state.selectedCardId = card.id;
+        render();
+        const nextQa = document.getElementById("quickAddInput");
+        if (nextQa) nextQa.focus();
+      }
+    };
+  }
+  const focusBtn = panel.querySelector("#focusQuickAddBtn");
+  if (focusBtn && qa) focusBtn.onclick = () => qa.focus();
+
+  panel.querySelectorAll("[data-card]").forEach(el => {
+    el.onclick = () => openCard(el.dataset.card);
+  });
+  panel.querySelectorAll("[data-card-act]").forEach(btn => {
+    btn.onclick = e => {
+      e.stopPropagation();
+      const found = findCard(btn.dataset.cardAct);
+      if (!found) return;
+      if (found.card.sessions.length) {
+        openSession(found.card.sessions[0].id, found.card.id);
+      } else {
+        state.selectedCardId = found.card.id;
+        state.startFormOpen = true;
+        if (state.option === 1 || state.option === 4) state.modalOpen = true;
+        else if (state.option === 2) { state.view = "card-page"; state.cardPageTab = "overview"; }
+        else if (state.option === 3) state.drawerOpen = true;
+        render();
+      }
+    };
+  });
+  panel.querySelectorAll("[data-move-card]").forEach(btn => {
+    btn.onclick = () => moveCard(btn.dataset.moveCard, btn.dataset.moveCol);
+  });
+  panel.querySelectorAll("[data-open-sess]").forEach(btn => {
+    btn.onclick = () => openSession(btn.dataset.openSess, btn.dataset.openCard);
+  });
+  panel.querySelectorAll("[data-show-board]").forEach(btn => {
+    btn.onclick = () => backToBoardWithCard(btn.dataset.showBoard, btn.dataset.showCard);
+  });
+  panel.querySelectorAll("[data-start-draft]").forEach(btn => {
+    btn.onclick = () => startSessionOnCard(btn.dataset.startDraft, false);
+  });
+  panel.querySelectorAll("[data-start-imm]").forEach(btn => {
+    btn.onclick = () => startSessionOnCard(btn.dataset.startImm, true);
+  });
+
+  const backdrop = panel.querySelector("#modalBackdrop");
+  if (backdrop) backdrop.onclick = () => { state.modalOpen = false; render(); };
+  const closeModal = panel.querySelector("#closeModalBtn");
+  if (closeModal) closeModal.onclick = () => { state.modalOpen = false; render(); };
+  const closeDrawer = panel.querySelector("#closeDrawerBtn");
+  if (closeDrawer) closeDrawer.onclick = () => { state.drawerOpen = false; render(); };
+  const toggleStart = panel.querySelector("#toggleStartBtn");
+  if (toggleStart) toggleStart.onclick = () => { state.startFormOpen = !state.startFormOpen; render(); };
+  const toggleStartRail = panel.querySelector("#toggleStartRailBtn");
+  if (toggleStartRail) toggleStartRail.onclick = () => { state.startFormOpen = !state.startFormOpen; render(); };
+
+  const toggleInline = panel.querySelector("#toggleInlineBrief");
+  if (toggleInline) toggleInline.onclick = () => { state.inlineExpanded = !state.inlineExpanded; render(); };
+  const openSessCard = panel.querySelector("#openSessionCard");
+  if (openSessCard) openSessCard.onclick = () => {
+    if (state.option === 1) { state.modalOpen = true; render(); }
+    if (state.option === 4) { state.splitCardOpen = !state.splitCardOpen; render(); }
+  };
+  const openCardModal = panel.querySelector("#openCardModalBtn");
+  if (openCardModal) openCardModal.onclick = () => { state.modalOpen = true; render(); };
+  const toggleSplit = panel.querySelector("#toggleSplitBtn");
+  if (toggleSplit) toggleSplit.onclick = () => { state.splitCardOpen = !state.splitCardOpen; render(); };
+  const closeSplit = panel.querySelector("#closeSplitBtn");
+  if (closeSplit) closeSplit.onclick = () => { state.splitCardOpen = false; render(); };
+
+  const tabOverview = panel.querySelector("#tabOverview");
+  if (tabOverview) tabOverview.onclick = () => { state.cardPageTab = "overview"; render(); };
+  const tabNewSess = panel.querySelector("#tabNewSess");
+  if (tabNewSess) tabNewSess.onclick = () => { state.cardPageTab = "overview"; state.startFormOpen = true; render(); };
+  panel.querySelectorAll("[data-page-sess]").forEach(t => {
+    t.onclick = () => { state.activeSessionId = t.dataset.pageSess; state.cardPageTab = "session"; render(); };
+  });
+
+  const titleInput = panel.querySelector("#cardTitleInput");
+  if (titleInput) {
+    titleInput.oninput = () => {
+      const f = findCard(state.selectedCardId);
+      if (f) f.card.title = titleInput.value;
+    };
+  }
+  const notesInput = panel.querySelector("#cardNotesInput");
+  if (notesInput) {
+    notesInput.oninput = () => {
+      const f = findCard(state.selectedCardId);
+      if (f) f.card.notes = notesInput.value;
+    };
+  }
+}
+
+window.addEventListener("keydown", e => {
+  if (e.key === "Escape") {
+    if (state.modalOpen) { state.modalOpen = false; render(); }
+    else if (state.drawerOpen && state.option === 3) { state.drawerOpen = false; render(); }
+  }
+});
+
+function render() {
+  renderProtoBar();
+  renderSidebar();
+  renderMainPanel();
+}
+render();
+</script>
+</body>
+</html>

@@ -121,6 +121,12 @@ mod scenes_match_their_goldens {
     }
 
     scene!(projects, "projects");
+    scene!(boards, "boards");
+    scene!(board_inspector, "board-inspector");
+    scene!(board_inspector_side, "board-inspector-side");
+    scene!(board_session, "board-session");
+    scene!(board_session_card, "board-session-card");
+    scene!(board_session_card_side, "board-session-card-side");
     scene!(command_palette, "command-palette");
     scene!(session_tabs, "session-tabs");
     scene!(recent, "recent");

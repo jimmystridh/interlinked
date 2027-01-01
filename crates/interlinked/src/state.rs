@@ -223,6 +223,7 @@ pub struct App {
     pub remote: crate::remote::Remote,
     pub external: crate::remote::external::Access,
     pub providers: crate::providers::Providers,
+    pub boards: crate::boards::Boards,
     pub work: crate::workspace::Workspace,
     pub panel: Option<crate::workspace::Panel>,
     pub models: crate::models::Models,
@@ -405,6 +406,16 @@ impl App {
             .map(str::to_owned)
             .collect();
         let workers = Workers::start(history, &roots, scope, background, semantic_search.clone());
+        let mut boards = crate::boards::Boards::load(&roots.data_dir);
+        boards.inspector_layout =
+            crate::boards::InspectorLayout::from_setting(&text("card_drawer"));
+        let size = |name: &str| section.get(name).and_then(Value::as_f64).map(|v| v as f32);
+        if let Some(height) = size("card_drawer_height") {
+            boards.drawer_height = height;
+        }
+        if let Some(width) = size("card_drawer_width") {
+            boards.side_width = width;
+        }
         let work = crate::workspace::Workspace::load(&roots.data_dir, workers.outbox());
         Self {
             remote: Default::default(),
@@ -415,6 +426,7 @@ impl App {
                 background && demo.is_none(),
             ),
             providers,
+            boards,
             work,
             panel: None,
             computers,
@@ -627,6 +639,26 @@ impl App {
             }
             Message::Source(event) => {
                 self.source_result(*event);
+                true
+            }
+            Message::BoardWorktree(event) => {
+                self.board_worktree_created(*event);
+                true
+            }
+            Message::BoardsChanged => {
+                self.boards.reload();
+                true
+            }
+            Message::CardImagesAdded { card_id, errors } => {
+                self.card_images_added(&card_id, errors);
+                true
+            }
+            Message::CardThumbnail(path, image) => {
+                self.boards.thumbnails.finish(path, image);
+                true
+            }
+            Message::BoardCleanup(event) => {
+                self.board_cleanup_finished(*event);
                 true
             }
             Message::Rewind(id, restoring, result) => self.checkpoint_ready(id, restoring, result),
@@ -1078,6 +1110,7 @@ impl App {
         self.workers.swap_tails();
         std::mem::swap(&mut self.open, &mut self.split.other);
         self.selected = self.open.as_ref().map(|o| o.key.clone());
+        self.card_drawer_follow_session();
         self.resume_composer();
         if !self.tabs.is_empty() {
             self.keep_tab();
@@ -1678,6 +1711,12 @@ impl App {
     }
 
     pub fn select(&mut self, key: SessionKey) {
+        if self.boards.active_board.is_some() {
+            self.save_inspector_edits();
+            self.boards.active_board = None;
+            self.boards.inspector = None;
+            self.boards.drag = None;
+        }
         if self.split.other.as_ref().is_some_and(|o| o.key == key) {
             self.focus_other();
             return;
@@ -1739,6 +1778,7 @@ impl App {
         #[cfg(target_os = "macos")]
         self.terminals.follow(&key);
         self.selected = Some(key);
+        self.card_drawer_follow_session();
         self.resume_composer();
         if !self.tabs.is_empty() {
             self.keep_tab();
@@ -2421,6 +2461,9 @@ impl App {
         let labels_open = self.labels_open;
         let compact = self.compact;
         let show_labels = self.show_labels;
+        let card_drawer = self.boards.inspector_layout.setting();
+        let card_drawer_height = self.boards.drawer_height;
+        let card_drawer_width = self.boards.side_width;
         let result =
             self.settings
                 .update_section(SETTINGS_SECTION, |section: &mut Map<String, Value>| {
@@ -2437,6 +2480,9 @@ impl App {
                     section.insert("labels_open".into(), json!(labels_open));
                     section.insert("compact".into(), json!(compact));
                     section.insert("show_labels".into(), json!(show_labels));
+                    section.insert("card_drawer".into(), json!(card_drawer));
+                    section.insert("card_drawer_height".into(), json!(card_drawer_height));
+                    section.insert("card_drawer_width".into(), json!(card_drawer_width));
                 });
         if let Err(error) = result {
             self.toast("Couldn't save settings", Some(error.to_string()), true);

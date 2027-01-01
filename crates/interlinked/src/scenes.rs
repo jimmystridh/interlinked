@@ -10,8 +10,89 @@ use crate::state::{App, ChildState, IndexStatus};
 
 type Scene = (&'static str, fn(&mut App));
 
+fn load_card_thumbnails(s: &mut App) {
+    let images = s
+        .boards
+        .inspector
+        .as_ref()
+        .and_then(|inspector| s.boards.find_card(&inspector.card_id))
+        .map(|(_, card)| card.images.clone());
+    s.boards.thumbnails.load_now(&images.unwrap_or_default());
+}
+
 pub const SCENES: &[Scene] = &[
     ("projects", |_| {}),
+    ("boards", |s| {
+        s.seed_demo_boards();
+        if let Some(key) = s
+            .catalog
+            .live()
+            .entries()
+            .find(|e| e.title.contains("Fix flaky webhook"))
+            .map(|e| e.key())
+        {
+            s.live.owners.insert(
+                key,
+                crate::presence::Owner {
+                    activity: agent_history_lib::Activity::Working,
+                    attach: false,
+                },
+            );
+        }
+        if let Some(key) = s
+            .catalog
+            .live()
+            .entries()
+            .find(|e| e.title.contains("Retry billing client"))
+            .map(|e| e.key())
+        {
+            s.live.owners.insert(
+                key,
+                crate::presence::Owner {
+                    activity: agent_history_lib::Activity::Waiting,
+                    attach: false,
+                },
+            );
+        }
+        if let Some(id) = s.boards.list.first().map(|b| b.id.clone()) {
+            s.open_board(id);
+        }
+    }),
+    ("board-inspector", |s| {
+        s.seed_demo_boards();
+        if let Some(board) = s.boards.list.first().cloned() {
+            s.open_board(board.id.clone());
+            if let Some(card) = board.cards.first() {
+                s.open_card_inspector(&card.id, true);
+            }
+        }
+    }),
+    ("board-inspector-side", |s| {
+        s.seed_demo_boards();
+        s.boards.inspector_layout = crate::boards::InspectorLayout::Side;
+        let board = &s.boards.list[0];
+        let (board_id, last_column) = (board.id.clone(), board.columns.last().unwrap().id.clone());
+        let card_id = board.cards_in_column(&last_column)[0].id.clone();
+        s.open_board(board_id);
+        s.open_card_inspector(&card_id, false);
+    }),
+    ("board-session", |s| {
+        s.seed_demo_boards();
+        open(s, "Fix flaky webhook");
+    }),
+    ("board-session-card", |s| {
+        s.seed_demo_boards();
+        open(s, "Fix flaky webhook");
+        s.show_or_move_card_drawer();
+        load_card_thumbnails(s);
+    }),
+    ("board-session-card-side", |s| {
+        s.seed_demo_boards();
+        s.boards.inspector_layout = crate::boards::InspectorLayout::Side;
+        open(s, "Fix flaky webhook");
+        s.show_or_move_card_drawer();
+        load_card_thumbnails(s);
+    }),
     ("source-control", source_control),
     ("code-review", crate::code_review::demo),
     ("command-palette", |s| {

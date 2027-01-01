@@ -1,6 +1,7 @@
 //! The window: sidebar, the open Session (header, Transcript, footer) and
 //! the overlays (search palette, dialogs, toasts).
 
+mod boards;
 mod composer;
 pub(crate) mod glyphs;
 pub mod labels;
@@ -27,20 +28,32 @@ use crate::state::App;
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let k: &'static Kit = rune_theme_opencode::kit(s.theme.is_dark(cx.system_dark()));
     let mut layer = Vec::new();
-    let main = col()
-        .key("main")
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .children(tabs::view(s, k))
-        .child(overlays::find_bar(s, k))
-        .child(split::view(s, k))
-        .child(composer::view(s, k));
-    #[cfg(target_os = "macos")]
-    let main = main
-        .on_layout(|s: &mut App, [_, _, _, h]| s.terminals.max_height = (h * 0.55).max(100.))
-        .children(terminal::drawer(s, k));
-    let main = main.child(footer(s, k));
+    let window = cx.window_size();
+    let main = if s.boards.active_board.is_some() {
+        col()
+            .key("main")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .child(boards::view_main(s, k, window))
+    } else {
+        let main = col()
+            .key("main")
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .children(tabs::view(s, k))
+            .child(overlays::find_bar(s, k))
+            .children(boards::session_card_bar(s, k))
+            .child(split::view(s, k))
+            .child(composer::view(s, k));
+        #[cfg(target_os = "macos")]
+        let main = main
+            .on_layout(|s: &mut App, [_, _, _, h]| s.terminals.max_height = (h * 0.55).max(100.))
+            .children(terminal::drawer(s, k));
+        let main = main.child(footer(s, k));
+        boards::dock_card_drawer(s, main, k, window)
+    };
     let shell = SplitView::new(main).sidebar(
         &s.sidebar,
         |s: &mut App| &mut s.sidebar,
@@ -71,13 +84,21 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     labels::picker(s, k, &mut layer);
     models::view(s, k, &mut layer);
     panels::view(s, k, &mut layer);
+    boards::overlays(s, k, &mut layer);
     if s.models.picker.is_none() {
         overlays::toasts(s, k, &mut layer);
     }
-    rune_kit::root(shell, layer)
+    rune_kit::root(shell, layer).on_paste_content(|s: &mut App, data, _| {
+        s.paste_card_images(data);
+    })
 }
 
 fn toolbar(s: &App, k: &'static Kit, agents: Option<El>) -> Toolbar {
+    if let Some(board) = s.boards.active() {
+        return Toolbar::new()
+            .leading(boards::toolbar_leading(board, k))
+            .trailing(boards::toolbar_trailing(s, board, k, agents));
+    }
     let Some(entry) = s.selected_entry() else {
         let tools = row().gap(6.).center_y().children(agents);
         #[cfg(target_os = "macos")]
@@ -90,6 +111,10 @@ fn toolbar(s: &App, k: &'static Kit, agents: Option<El>) -> Toolbar {
         .gap(6.0)
         .center_y()
         .shrink()
+        .children(
+            s.return_board_for_toolbar()
+                .map(|(board, card)| boards::back_pill(s, board, card, k)),
+        )
         .child(
             text(
                 entry

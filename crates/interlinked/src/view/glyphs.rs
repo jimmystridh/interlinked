@@ -81,3 +81,21 @@ pub static CONTEXT: Icon = Icon {
     view: 16.,
     body: r#"<path d="M7 2a6 6 0 1 0 7 7H7Z M9 2v5h5a6 6 0 0 0-5-5Z" stroke="currentColor" stroke-linejoin="round"/>"#,
 };
+
+pub static BOARD: Icon = Icon {
+    name: "interlinked-board",
+    view: 16.,
+    body: r#"<rect x="2" y="2.5" width="3" height="11" rx="0.8" stroke="currentColor"/><rect x="6.5" y="2.5" width="3" height="7.5" rx="0.8" stroke="currentColor"/><rect x="11" y="2.5" width="3" height="9.5" rx="0.8" stroke="currentColor"/>"#,
+};
+
+pub static IMAGE: Icon = Icon {
+    name: "interlinked-image",
+    view: 16.,
+    body: r#"<rect x="2" y="3" width="12" height="10" rx="1.5" stroke="currentColor"/><circle cx="5.5" cy="6.3" r="1" stroke="currentColor"/><path d="M2.5 11.5L6 8.8L8 10.3L11 7.5L13.5 9.8" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub static NOTES: Icon = Icon {
+    name: "interlinked-notes",
+    view: 16.,
+    body: r#"<path d="M3 4.5H13M3 8H11M3 11.5H8.5" stroke="currentColor" stroke-linecap="round"/>"#,
+};

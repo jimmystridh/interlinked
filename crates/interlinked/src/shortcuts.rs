@@ -15,6 +15,9 @@ pub enum Command {
     Steer,
     ToggleSidebar,
     Projects,
+    QuickCapture,
+    BackToBoard,
+    CardDrawer,
     Attention,
     Tab,
     NextTab,
@@ -110,6 +113,21 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
                 command: Command::Projects,
                 description: "Filter by project",
                 keys: &[Keys::Modified('o', CMD | ALT | SHIFT)],
+            },
+            Binding {
+                command: Command::QuickCapture,
+                description: "Capture idea to board backlog",
+                keys: &[Keys::Modified('i', CMD | ALT)],
+            },
+            Binding {
+                command: Command::BackToBoard,
+                description: "Open or return to board",
+                keys: &[Keys::Modified('b', CMD | ALT)],
+            },
+            Binding {
+                command: Command::CardDrawer,
+                description: "Show board card, or move it between bottom and side",
+                keys: &[Keys::Modified('c', CMD | ALT)],
             },
             Binding {
                 command: Command::ToggleSidebar,
@@ -642,6 +660,9 @@ pub fn works_anywhere(command: Command) -> bool {
         Command::New
             | Command::Scratch
             | Command::QuickPrompt
+            | Command::QuickCapture
+            | Command::BackToBoard
+            | Command::CardDrawer
             | Command::Buffer
             | Command::Commands
             | Command::Tab
@@ -677,6 +698,15 @@ pub fn run(s: &mut App, command: Command, tx: &mut Tx) -> bool {
         }
         Command::ToggleSidebar => s.sidebar.toggle(),
         Command::Projects => crate::view::sidebar::open_project_menu(s, tx),
+        Command::QuickCapture => s.open_quick_capture(),
+        Command::CardDrawer => return s.show_or_move_card_drawer(),
+        Command::BackToBoard => {
+            if s.boards.active_board.is_some() {
+                s.close_board_view();
+            } else if !s.back_to_board() {
+                s.open_board_editor(None);
+            }
+        }
         Command::Buffer | Command::Steer => {
             let Some(key) = s
                 .selected
@@ -905,6 +935,7 @@ impl App {
                 let supports = |op| selection.is_some_and(|k| self.supports(k, op));
                 match b.command {
                     Commands => false,
+                    CardDrawer => self.drawer_card_id().is_some(),
                     PreviousTab | NextTab | CloseTab => self.tabs.len() > 1,
                     NextPane => self.split.other.is_some(),
                     Undo => self.toasts.iter().any(|t| t.undo.is_some()),

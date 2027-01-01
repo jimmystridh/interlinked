@@ -49,6 +49,14 @@ pub enum Message {
     Browser(Box<crate::browser::Event>),
     PullUpdate(Box<crate::pr_watch::Update>),
     Source(Box<crate::source::ResultEvent>),
+    BoardWorktree(Box<crate::boards::WorktreeCreated>),
+    BoardCleanup(Box<crate::boards::WorktreeRemoved>),
+    BoardsChanged,
+    CardImagesAdded {
+        card_id: String,
+        errors: Vec<String>,
+    },
+    CardThumbnail(std::path::PathBuf, Option<crate::visual::Bitmap>),
     Rewind(
         uuid::Uuid,
         bool,
@@ -359,6 +367,7 @@ impl Workers {
         } else {
             catalog::Projects::default()
         };
+        let (board_store, board_outbox) = (history.boards(), outbox.clone());
         let mut workers = Self {
             projects: Arc::new(projects),
             history,
@@ -366,7 +375,8 @@ impl Workers {
             inbox,
             waker,
             _watcher: if background {
-                watch(roots, (*catalog).clone())
+                let boards = follow_boards(board_store, board_outbox);
+                watch(roots, (*catalog).clone(), boards)
             } else {
                 None
             },
@@ -962,9 +972,36 @@ impl Workers {
 }
 
 /// Reports changes under the history's roots to the catalog worker.
+/// Reports Board changes written by `ah` or another app. Send on the returned
+/// channel when the database files change.
+fn follow_boards(store: agent_history_lib::BoardStore, outbox: Outbox) -> Sender<()> {
+    let (touched, files) = mpsc::channel();
+    thread::spawn(move || {
+        let Ok(mut changes) = store.changes() else {
+            return;
+        };
+        while files.recv().is_ok() {
+            thread::sleep(Duration::from_millis(50));
+            while files.try_recv().is_ok() {}
+            if changes.any().unwrap_or(false) {
+                outbox.send(Message::BoardsChanged);
+            }
+        }
+    });
+    touched
+}
+
+fn is_boards_file(path: &std::path::Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix(agent_history_lib::BOARDS_FILE))
+        .is_some_and(|suffix| suffix.is_empty() || suffix == "-wal")
+}
+
 fn watch(
     roots: &HistoryRoots,
     catalog: Sender<CatalogEvent>,
+    boards: Sender<()>,
 ) -> Option<notify::RecommendedWatcher> {
     use notify::{RecursiveMode, Watcher};
     // agent-history's own data directory changes constantly while the search
@@ -992,9 +1029,16 @@ fn watch(
         true
     };
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if event.is_ok_and(|event| {
-            !event.kind.is_access() && event.paths.iter().any(|path| describes_sessions(path))
-        }) {
+        let Ok(event) = event else {
+            return;
+        };
+        if event.kind.is_access() {
+            return;
+        }
+        if event.paths.iter().any(|path| is_boards_file(path)) {
+            let _ = boards.send(());
+        }
+        if event.paths.iter().any(|path| describes_sessions(path)) {
             let _ = catalog.send(CatalogEvent::Changed);
         }
     })
@@ -1031,4 +1075,36 @@ fn watch(
         let _ = watcher.watch(&directory, RecursiveMode::NonRecursive);
     }
     Some(watcher)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn board_changes_by_another_process_are_reported_once() {
+        let home = tempfile::tempdir().unwrap();
+        let store = agent_history_lib::BoardStore::at(home.path().join("boards.sqlite"));
+        let board = |name: &str| agent_history_lib::BoardConfig {
+            name: name.into(),
+            ..Default::default()
+        };
+        store.create_board(board("Mine"), 1).unwrap();
+        let (tx, inbox) = mpsc::channel();
+        let outbox = Outbox {
+            tx,
+            waker: Arc::new(OnceLock::new()),
+        };
+        let touched = follow_boards(store.clone(), outbox);
+        let wait = Duration::from_millis(400);
+        touched.send(()).unwrap();
+        assert!(inbox.recv_timeout(wait).is_err());
+
+        store.create_board(board("Theirs"), 2).unwrap();
+        touched.send(()).unwrap();
+        let message = inbox.recv_timeout(Duration::from_secs(5));
+        assert!(matches!(message, Ok(Message::BoardsChanged)));
+        touched.send(()).unwrap();
+        assert!(inbox.recv_timeout(wait).is_err());
+    }
 }

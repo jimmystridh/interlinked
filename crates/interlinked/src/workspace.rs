@@ -842,6 +842,7 @@ impl App {
                 *tab = native.clone();
             }
             self.browser.rebind(&key, &native);
+            self.boards_rebind_session(&key, &native);
             r.start = None;
             if let Some(x) = &mut r.scratch {
                 x.key = native.clone();

@@ -18,6 +18,7 @@ macro_rules! startup_trace {
 mod actions;
 mod background;
 mod blocks;
+mod boards;
 mod browser;
 mod catalog;
 mod code_review;
@@ -113,6 +114,9 @@ pub fn demo_app(background: bool) -> App {
     let roots = build_fixture_home(dir.path(), DEMO_NOW_MS).expect("build demo history");
     let mut app = App::new(roots, Some(dir), Some(DEMO_NOW_MS), background);
     app.load_now();
+    if background {
+        app.seed_demo_boards();
+    }
     app
 }
 
@@ -144,6 +148,9 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let ticked = s.tick(clock) | s.poll_scratch(tx);
     if s.poll_source(clock) || s.watches.active {
         tx.wake_after(Duration::from_secs(5));
+    }
+    if let Some(delay) = s.poll_card_autosave(clock) {
+        tx.wake_after(delay);
     }
     if let Some(delay) = s.poll_blocker(clock) {
         tx.wake_after(delay);
@@ -200,6 +207,9 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
+    if s.boards.editor.is_some() || s.boards.capture.is_some() || s.boards.link_picker.is_some() {
+        return s.handle_board_key(event, tx);
+    }
     if s.commands.is_some() {
         if event.key == Key::Escape || command == Some(shortcuts::Command::Commands) {
             s.commands = None;
@@ -225,6 +235,15 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
+    if event.key == Key::Escape
+        && s.dialog.is_none()
+        && s.palette.is_none()
+        && s.label_picker.is_none()
+        && !terminal_focused(tx)
+        && s.handle_board_key(event, tx)
+    {
+        return true;
+    }
     if s.dialog.is_none() && s.palette.is_none() && s.label_picker.is_none() && s.tabs.len() > 1 {
         if let Some(i) = shortcuts::tab_number(event).filter(|i| *i < s.tabs.len()) {
             s.switch_tab(i, tx);
@@ -246,6 +265,9 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.text_focused() || s.palette.is_some() || s.dialog.is_some() || s.label_picker.is_some() {
         return false;
     }
+    if s.boards.active_board.is_some() && s.handle_board_key(event, tx) {
+        return true;
+    }
     if let Some(command) = command {
         return shortcuts::run(s, command, tx);
     }
@@ -261,6 +283,16 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
         tx.scroll_into_view(key.row_key());
     }
     true
+}
+
+#[cfg(target_os = "macos")]
+fn terminal_focused(tx: &Tx) -> bool {
+    tx.focus_within(terminal::SCREEN)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn terminal_focused(_: &Tx) -> bool {
+    false
 }
 
 fn spec(init: fn() -> App) -> AppSpec<App> {

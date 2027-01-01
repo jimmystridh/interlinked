@@ -44,6 +44,7 @@ extern void interlinked_browser_event(uint64_t, const char *, NSString *);
 @property NSButton *send;
 @property NSArray *rows;
 @property NSString *path;
+@property NSString *boardId;
 @property uint64_t generation;
 @property BOOL pending;
 @end
@@ -174,6 +175,10 @@ static NSString *const hint = @"Return to send    ⇧ Return for a new line    E
 }
 - (void)choosePath:(NSString *)path {
     self.path = path;
+    self.boardId = nil;
+    self.send.title = @"Send";
+    self.model.enabled = YES;
+    self.effort.enabled = self.effort.numberOfItems > 1;
     NSInteger index = 0;
     if (path) {
         index = [self.project indexOfItemWithRepresentedObject:path];
@@ -191,7 +196,21 @@ static NSString *const hint = @"Return to send    ⇧ Return for a new line    E
     self.project.toolTip = path ?: @"New private Scratch workspace";
     [self refocus:nil];
 }
+- (void)chooseBoard:(NSString *)boardId title:(NSString *)title {
+    self.boardId = boardId;
+    self.path = nil;
+    self.send.title = @"Save idea";
+    self.model.enabled = NO;
+    self.effort.enabled = NO;
+    self.project.toolTip = title ?: @"Save to board backlog";
+    [self refocus:nil];
+}
 - (void)changeProject:(id)sender {
+    if (self.project.selectedItem.tag == 2) {
+        [self chooseBoard:self.project.selectedItem.representedObject
+                    title:self.project.selectedItem.title];
+        return;
+    }
     if (self.project.selectedItem.tag != 1) {
         [self choosePath:self.project.selectedItem.representedObject];
         interlinked_browser_event(self.generation, "quick-project", self.path);
@@ -240,7 +259,29 @@ static NSString *const hint = @"Return to send    ⇧ Return for a new line    E
         item.toolTip = path;
         [self.project.menu addItem:item];
     }
-    [self choosePath:self.path];
+    NSArray *boards = options[@"boards"];
+    if (boards.count) {
+        [self.project.menu addItem:[NSMenuItem separatorItem]];
+        for (NSDictionary *board in boards) {
+            NSString *title = [NSString stringWithFormat:@"Backlog · %@", board[@"name"]];
+            NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
+            item.representedObject = board[@"id"];
+            item.tag = 2;
+            item.toolTip = title;
+            [self.project.menu addItem:item];
+        }
+    }
+    if (self.boardId) {
+        NSInteger idx = [self.project indexOfItemWithRepresentedObject:self.boardId];
+        if (idx >= 0) {
+            [self.project selectItemAtIndex:idx];
+            [self chooseBoard:self.boardId title:self.project.selectedItem.title];
+        } else {
+            [self choosePath:self.path];
+        }
+    } else {
+        [self choosePath:self.path];
+    }
     self.send.enabled = YES;
 }
 - (void)submit:(id)sender {
@@ -253,6 +294,14 @@ static NSString *const hint = @"Return to send    ⇧ Return for a new line    E
     self.pending = YES;
     self.input.editable = NO;
     self.send.enabled = self.model.enabled = self.effort.enabled = self.project.enabled = NO;
+    if (self.boardId) {
+        self.hint.stringValue = @"Saving idea…";
+        NSDictionary *payload = @{@"board_id" : self.boardId, @"text" : self.input.string};
+        NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
+        interlinked_browser_event(self.generation, "quick-board",
+                                  [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]);
+        return;
+    }
     self.hint.stringValue = @"Preparing workspace…";
     NSDictionary *payload = @{
         @"text" : self.input.string,
@@ -323,7 +372,8 @@ void interlinked_quick_update(uint64_t token, const char *json) {
     [prompt.model selectItemAtIndex:0];
     [prompt changeModel:nil];
     [prompt.panel orderOut:nil];
-    [NSApp activateIgnoringOtherApps:YES];
+    if (![data[@"silent"] boolValue])
+        [NSApp activateIgnoringOtherApps:YES];
 }
 
 bool interlinked_quick_bind(uint8_t letter, uint8_t bits, uint64_t profile) {

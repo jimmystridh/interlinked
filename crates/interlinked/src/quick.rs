@@ -133,7 +133,13 @@ impl App {
                 }
             }
         }
-        json!({"models":models,"projects":projects})
+        let boards: Vec<Value> = self
+            .boards
+            .list
+            .iter()
+            .map(|b| json!({"id": b.id, "name": b.name}))
+            .collect();
+        json!({"models":models,"projects":projects,"boards":boards})
     }
 
     pub fn refresh_quick_options(&self) {
@@ -182,6 +188,27 @@ impl App {
         if kind == "quick-project" && self.quick.generation == Some(token) {
             self.quick.path = (!value.is_empty()).then(|| value.to_owned());
             self.refresh_quick_options();
+            return;
+        }
+        if kind == "quick-board" && self.quick.generation == Some(token) {
+            #[derive(Deserialize)]
+            struct BoardSubmission {
+                board_id: String,
+                text: String,
+            }
+            match serde_json::from_str::<BoardSubmission>(value)
+                .map_err(anyhow::Error::from)
+                .and_then(|req| self.board_quick_capture(&req.board_id, &req.text))
+            {
+                Ok(board_name) => {
+                    self.quick.generation = None;
+                    self.toast(&format!("Saved to {board_name} backlog"), None, false);
+                    self.quick_update(token, json!({"silent": true}));
+                }
+                Err(e) => {
+                    self.quick_update(token, json!({"error": e.to_string()}));
+                }
+            }
             return;
         }
         if kind != "quick-send" || self.quick.generation != Some(token) {
