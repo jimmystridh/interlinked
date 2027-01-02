@@ -1,6 +1,8 @@
 //! Sidebar Boards section, Kanban board main view, docked card drawer,
 //! and board/capture/link dialogs.
 
+mod jira;
+
 use agent_history_lib::{Board, BoardCard, BoardColumn, CardImage, ColumnKind};
 use rune::{
     col, el, icon, row, text, Cursor, El, Phase, PopupItem, PopupMenu, ScrollSpec, SurfaceFit,
@@ -275,6 +277,7 @@ pub fn toolbar_trailing(_s: &App, board: &Board, k: &'static Kit, agents: Option
     row()
         .gap(6.)
         .center_y()
+        .children(jira::import_button(board, k))
         .child(
             Button::new("+ Idea")
                 .variant(ButtonVariant::Outline)
@@ -848,6 +851,7 @@ fn card_view(s: &App, board: &Board, card: &BoardCard, k: &'static Kit) -> El {
     let has_notes = !card.notes.trim().is_empty();
     let primary = card.primary_session();
     let extra_sessions = card.sessions.len().saturating_sub(1);
+    let has_issue = card.issue.is_some();
     let can_write_title = s.title_blocker(board, card, &card.notes).is_none();
 
     let card_id_drag = card.id.clone();
@@ -1031,16 +1035,21 @@ fn card_view(s: &App, board: &Board, card: &BoardCard, k: &'static Kit) -> El {
             for (cid, cname) in &columns_for_menu {
                 move_menu = move_menu.item(PopupItem::new(format!("move:{cid}"), cname.clone()));
             }
-            let menu = PopupMenu::new()
+            let mut menu = PopupMenu::new()
                 .item(PopupItem::new("inspect", "Open inspector"))
-                .item(PopupItem::new("primary", action_label))
+                .item(PopupItem::new("primary", action_label));
+            if has_issue {
+                menu = menu.item(PopupItem::new("jira", "Open in Jira"));
+            }
+            let menu = menu
                 .item(PopupItem::new("title", "Write title from notes").enabled(can_write_title))
                 .submenu("Move to", move_menu)
                 .separator()
                 .item(PopupItem::new("delete", "Delete card"));
             let cid = card_id_ctx.clone();
             let _ = &board_id;
-            tx.popup_menu(menu, press, move |s: &mut App, picked, _| match picked {
+            tx.popup_menu(menu, press, move |s: &mut App, picked, tx| match picked {
+                Some("jira") => s.open_card_issue(&cid, tx),
                 Some("inspect") => s.open_card_inspector(&cid, false),
                 Some("primary") => s.open_or_start_card(&cid),
                 Some("title") => s.write_card_title(&cid),
@@ -1153,6 +1162,10 @@ fn image_tile(s: &App, insp: &CardInspector, image: &CardImage, k: &'static Kit)
 
 /// Board setup / Quick capture / Link session dialogs.
 pub fn overlays(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
+    if s.jira_covers_board_dialog() {
+        return;
+    }
+    jira::import_dialog(s, k, layer);
     board_editor_dialog(s, k, layer);
     quick_capture_dialog(s, k, layer);
     link_session_dialog(s, k, layer);
@@ -1679,6 +1692,7 @@ fn card_drawer(
                 .color(k.c.text_base)
                 .single_line(),
         )
+        .children(jira::issue_button(card, k))
         .child(row().grow(1.).min_w(0.).clip_x().children(header_pills))
         .child(row().gap(2.).center_y().child(layout_toggle).child(close));
 
@@ -2118,6 +2132,7 @@ fn board_editor_dialog(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                 )
                 .child(harness_row),
         )
+        .child(jira::project_section(s, ed, k))
         .children(
             ed.error
                 .as_ref()

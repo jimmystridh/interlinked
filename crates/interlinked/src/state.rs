@@ -649,6 +649,10 @@ impl App {
                 self.boards.reload();
                 true
             }
+            Message::BoardJira(event) => {
+                self.board_jira(*event);
+                true
+            }
             Message::CardImagesAdded { card_id, errors } => {
                 self.card_images_added(&card_id, errors);
                 true

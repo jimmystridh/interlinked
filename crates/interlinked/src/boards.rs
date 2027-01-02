@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use agent_history_lib::{
     Activity, Board, BoardCard, BoardConfig, BoardStore, CardEdit, CardImage, CardSession,
-    ColumnKind, Harness, NotesEdit, SessionOperation, SessionScope, BOARDS_FILE,
+    ColumnKind, Harness, JiraProject, NotesEdit, SessionOperation, SessionScope, BOARDS_FILE,
     MAX_CARD_IMAGE_BYTES,
 };
 use interlinked_host::source::{self, trees, Request, Response};
@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::catalog::SessionKey;
 use crate::ideas::{QuickCapture, Titles};
+use crate::jira::board::{ImportDialog, ProjectPicker};
 use crate::models::{Choice, ModelId};
 use crate::state::App;
 use crate::visual::{self, Bitmap, Picture};
@@ -264,6 +265,8 @@ pub struct BoardEditor {
     pub default_harness: Option<Harness>,
     pub default_model: Option<String>,
     pub default_effort: Option<String>,
+    pub jira: Option<JiraProject>,
+    pub project_picker: Option<ProjectPicker>,
     pub error: Option<String>,
     pub confirm_delete: bool,
 }
@@ -320,6 +323,7 @@ pub struct Boards {
     pub capture: Option<QuickCapture>,
     pub titles: Titles,
     pub link_picker: Option<LinkSessionPicker>,
+    pub import: Option<ImportDialog>,
     pub thumbnails: Thumbnails,
     /// The card, or the drawer, that a file drag is over.
     pub drop_target: Option<String>,
@@ -350,6 +354,7 @@ impl Boards {
             capture: None,
             titles: Titles::default(),
             link_picker: None,
+            import: None,
             thumbnails: Thumbnails::default(),
             drop_target: None,
         }
@@ -364,6 +369,11 @@ impl Boards {
                 self.active_board = None;
                 self.inspector = None;
                 self.selected_card = None;
+            }
+        }
+        if let Some(import) = &self.import {
+            if self.board(&import.board_id).is_none() {
+                self.import = None;
             }
         }
         if let Some(ret) = &self.return_board {
@@ -388,6 +398,14 @@ impl Boards {
                 None => self.inspector = None,
             }
         }
+    }
+
+    /// Whether a Board dialog takes the keyboard.
+    pub fn dialog_open(&self) -> bool {
+        self.editor.is_some()
+            || self.capture.is_some()
+            || self.link_picker.is_some()
+            || self.import.is_some()
     }
 
     /// The drawer's height or width, kept small enough to leave the board or
@@ -572,6 +590,7 @@ impl App {
                 default_harness: Some(Harness::Codex),
                 default_model: None,
                 default_effort: None,
+                jira: None,
             },
             now - 86_400_000,
         ) {
@@ -701,6 +720,7 @@ impl App {
                 default_harness: Some(Harness::Claude),
                 default_model: None,
                 default_effort: None,
+                jira: None,
             },
             now - 70_000_000,
         ) {
@@ -745,6 +765,7 @@ impl App {
                 default_harness: None,
                 default_model: None,
                 default_effort: None,
+                jira: None,
             },
             now - 60_000_000,
         ) {
@@ -942,6 +963,8 @@ impl App {
                 default_harness: board.default_harness,
                 default_model: board.default_model.clone(),
                 default_effort: board.default_effort.clone(),
+                jira: board.jira.clone(),
+                project_picker: None,
                 error: None,
                 confirm_delete: false,
             }
@@ -958,6 +981,8 @@ impl App {
                 default_harness: None,
                 default_model: None,
                 default_effort: None,
+                jira: None,
+                project_picker: None,
                 error: None,
                 confirm_delete: false,
             }
@@ -1014,6 +1039,7 @@ impl App {
             default_harness: ed.default_harness,
             default_model: ed.default_model.clone(),
             default_effort: ed.default_effort.clone(),
+            jira: ed.jira.clone(),
         };
         let existing_id = ed.board_id.clone();
         let now = self.now_ms();
@@ -1429,6 +1455,21 @@ impl App {
             self.toast("Couldn't remove the image", Some(e.to_string()), true);
         }
         self.boards.reload();
+    }
+
+    pub fn open_card_issue(&mut self, card_id: &str, tx: &mut Tx) {
+        let Some(issue) = self
+            .boards
+            .find_card(card_id)
+            .and_then(|(_, card)| card.issue.clone())
+        else {
+            return;
+        };
+        if self.demo.is_some() {
+            self.toast("Demo mode doesn't open other apps", None, false);
+        } else if let Err(e) = tx.open_url(&issue.url) {
+            self.toast("Couldn't open Jira", Some(e.to_string()), true);
+        }
     }
 
     pub fn open_card_image(&mut self, path: &Path, tx: &mut Tx) {
@@ -2089,6 +2130,13 @@ impl App {
         if self.boards.link_picker.is_some() {
             if event.key == Key::Escape {
                 self.boards.link_picker = None;
+                return true;
+            }
+            return false;
+        }
+        if self.boards.import.is_some() {
+            if event.key == Key::Escape {
+                self.boards.import = None;
                 return true;
             }
             return false;

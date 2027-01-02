@@ -53,6 +53,7 @@ pub enum Message {
     BoardWorktree(Box<crate::boards::WorktreeCreated>),
     BoardCleanup(Box<crate::boards::WorktreeRemoved>),
     BoardsChanged,
+    BoardJira(Box<crate::jira::board::Event>),
     CardImagesAdded {
         card_id: String,
         errors: Vec<String>,

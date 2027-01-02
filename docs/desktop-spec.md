@@ -149,6 +149,24 @@ Agents read and change cards with `ah card`, and the open app follows their
 changes. Text an agent appends joins what the user is typing. For any other
 conflict the user's text wins. `ah` has no command to delete a card.
 
+Board settings can link one Jira project, read through an account saved in the
+Jira Cloud panel. Linking without an account opens that panel in front of the
+settings and returns to them once the token is saved. A linked Board has Import
+from Jira in its toolbar: a list of the project's unfinished issues to pick
+from, 50 at a time. An import adds the picked issues to the top of the backlog
+in the order shown, whatever their status in Jira, since starting a card is what
+moves it. It stops at the first issue Jira doesn't give and keeps what it added.
+
+A card made from an issue is a copy, taken once. Its title is the issue's key
+and summary, so that the branch and Session named after it carry the key. Its
+notes hold the link, status, people, labels, related issues, description, the
+project's own rich-text fields, attachment links and all comments, converted to
+Markdown. PNG, JPEG, GIF and WebP attachments of up to 20 MB become card images;
+one that can't be copied is reported and leaves the card in place. Other files
+stay links. The issue key in the drawer's header opens the issue. An issue
+already on the Board can't be picked again until its card is deleted. Unlinking
+the project keeps the cards. Nothing is written to Jira.
+
 [The interactive mockup](mockups/boards-card-ux-options.html) compares the
 bottom drawer with a centered sheet, a full card page and a pane beside the
 Session. Keep it for later changes to card details.

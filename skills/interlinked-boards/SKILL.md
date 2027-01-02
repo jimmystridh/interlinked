@@ -17,7 +17,11 @@ app shows your changes at once.
 2. Open every image it lists: each one is printed with the path of a file you
    can read. They are often the clearest part of the card.
 3. Do the work.
-4. If the result belongs on the card, such as a decision, a cause or what is
+4. A card with a **Jira** line is a copy of that issue from when it was
+   imported. Its notes hold the description, attachments and comments. Jira may
+   have moved on, so check the issue itself when that matters and you have
+   access.
+5. If the result belongs on the card, such as a decision, a cause or what is
    left, add it with `--append`.
 
 ## Commands
@@ -51,6 +55,8 @@ ah card link <card> <session id>           # also unlink; --primary
   fill the backlog on your own.
 - `detach` deletes the card's copy of the image. Only do it on request.
 - There is no command to delete a card. The user does that in the app.
+- An imported card is not synced. Changing it changes nothing in Jira, and
+  nothing is written to Jira unless the user asks.
 - Cards are private. Don't copy notes or images to external services unless
   the user asks.
 

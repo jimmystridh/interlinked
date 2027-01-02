@@ -93,6 +93,10 @@ _Avoid_: Project, workspace
 An idea or piece of work on a Board. It links to any number of Sessions, one of them primary, and optionally to a Git worktree. It can hold images.
 _Avoid_: Ticket, issue, task
 
+**Issue**:
+A piece of work in Jira Cloud. Importing one from a Board's linked Jira project makes a Card that holds a copy and a link back; the two are not kept in sync.
+_Avoid_: Ticket, card
+
 ### Transcript
 
 **Transcript**:

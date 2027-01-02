@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -16,8 +16,9 @@ use crate::settings::Settings;
 
 pub const BOARDS_FILE: &str = "boards.sqlite";
 const IMAGES_DIR: &str = "card-images";
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const IMAGES_SCHEMA_VERSION: i64 = 2;
+const JIRA_SCHEMA_VERSION: i64 = 3;
 pub const MAX_CARD_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +71,23 @@ pub struct CardImage {
     pub added_ms: i64,
 }
 
+/// The Jira Cloud project a Board imports issues from, and the account that
+/// reads it. The account's token stays in the Keychain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JiraProject {
+    pub site: String,
+    pub email: String,
+    pub key: String,
+    pub name: String,
+}
+
+/// The Jira issue a Card was imported from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JiraIssue {
+    pub key: String,
+    pub url: String,
+}
+
 /// New values for a Card's text. Fields left out keep what another frontend
 /// may have written meanwhile.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -100,6 +118,7 @@ pub struct BoardCard {
     pub updated_ms: i64,
     pub sessions: Vec<CardSession>,
     pub images: Vec<CardImage>,
+    pub issue: Option<JiraIssue>,
 }
 
 impl BoardCard {
@@ -130,6 +149,7 @@ pub struct Board {
     pub default_harness: Option<Harness>,
     pub default_model: Option<String>,
     pub default_effort: Option<String>,
+    pub jira: Option<JiraProject>,
     pub position: i64,
     pub created_ms: i64,
     pub updated_ms: i64,
@@ -163,6 +183,12 @@ impl Board {
         list
     }
 
+    pub fn card_for_issue(&self, url: &str) -> Option<&BoardCard> {
+        self.cards
+            .iter()
+            .find(|card| card.issue.as_ref().is_some_and(|issue| issue.url == url))
+    }
+
     pub fn effective_folder<'a>(&'a self, card: &'a BoardCard) -> Option<&'a str> {
         card.folder_override
             .as_deref()
@@ -185,6 +211,7 @@ pub struct BoardConfig {
     pub default_harness: Option<Harness>,
     pub default_model: Option<String>,
     pub default_effort: Option<String>,
+    pub jira: Option<JiraProject>,
 }
 
 #[derive(Debug, Clone)]
@@ -279,6 +306,18 @@ impl BoardStore {
                 );
                 CREATE INDEX IF NOT EXISTS idx_board_card_images_card
                     ON board_card_images(card_id, added_ms);
+                CREATE TABLE IF NOT EXISTS board_jira_projects (
+                    board_id TEXT PRIMARY KEY REFERENCES boards(id) ON DELETE CASCADE,
+                    site TEXT NOT NULL,
+                    email TEXT NOT NULL,
+                    project_key TEXT NOT NULL,
+                    project_name TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS board_card_issues (
+                    card_id TEXT PRIMARY KEY REFERENCES board_cards(id) ON DELETE CASCADE,
+                    issue_key TEXT NOT NULL,
+                    url TEXT NOT NULL
+                );
                 PRAGMA user_version = {SCHEMA_VERSION};"
             ))?;
         }
@@ -352,6 +391,7 @@ impl BoardStore {
                     default_harness: harness.as_deref().and_then(parse_harness),
                     default_model: row.get(5)?,
                     default_effort: row.get(6)?,
+                    jira: None,
                     position: row.get(7)?,
                     created_ms: row.get(8)?,
                     updated_ms: row.get(9)?,
@@ -465,6 +505,34 @@ impl BoardStore {
             }
         }
 
+        let mut projects_by_board: HashMap<String, JiraProject> = HashMap::new();
+        let mut issues_by_card: HashMap<String, JiraIssue> = HashMap::new();
+        if version >= JIRA_SCHEMA_VERSION {
+            let mut stmt = conn.prepare(
+                "SELECT board_id, site, email, project_key, project_name FROM board_jira_projects",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                let project = JiraProject {
+                    site: row.get(1)?,
+                    email: row.get(2)?,
+                    key: row.get(3)?,
+                    name: row.get(4)?,
+                };
+                Ok((row.get::<_, String>(0)?, project))
+            })?;
+            projects_by_board.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
+
+            let mut stmt = conn.prepare("SELECT card_id, issue_key, url FROM board_card_issues")?;
+            let rows = stmt.query_map([], |row| {
+                let issue = JiraIssue {
+                    key: row.get(1)?,
+                    url: row.get(2)?,
+                };
+                Ok((row.get::<_, String>(0)?, issue))
+            })?;
+            issues_by_card.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
+        }
+
         let mut cards_by_board: HashMap<String, Vec<BoardCard>> = HashMap::new();
         {
             let mut stmt = conn.prepare(
@@ -490,6 +558,7 @@ impl BoardStore {
                     updated_ms: row.get(11)?,
                     sessions: Vec::new(),
                     images: Vec::new(),
+                    issue: None,
                 })
             })?;
             for row in rows {
@@ -498,6 +567,7 @@ impl BoardStore {
                     card.sessions = sessions;
                 }
                 card.images = images_by_card.remove(&card.id).unwrap_or_default();
+                card.issue = issues_by_card.remove(&card.id);
                 cards_by_board
                     .entry(card.board_id.clone())
                     .or_default()
@@ -515,6 +585,7 @@ impl BoardStore {
             if let Some(cards) = cards_by_board.remove(&board.id) {
                 board.cards = cards;
             }
+            board.jira = projects_by_board.remove(&board.id);
         }
 
         Ok(boards)
@@ -555,6 +626,7 @@ impl BoardStore {
                 params![&id, path, pos as i64],
             )?;
         }
+        link_jira_project(&tx, &id, config.jira.as_ref())?;
         let defaults = [
             ("Backlog", ColumnKind::Backlog),
             ("In Progress", ColumnKind::InProgress),
@@ -587,6 +659,7 @@ impl BoardStore {
             default_harness: config.default_harness,
             default_model: clean_opt(config.default_model.as_deref()),
             default_effort: clean_opt(config.default_effort.as_deref()),
+            jira: config.jira,
             position: next_pos,
             created_ms: now_ms,
             updated_ms: now_ms,
@@ -624,6 +697,7 @@ impl BoardStore {
                 params![board_id, path, pos as i64],
             )?;
         }
+        link_jira_project(&tx, board_id, config.jira.as_ref())?;
         tx.commit()?;
         Ok(())
     }
@@ -776,58 +850,55 @@ impl BoardStore {
         prepend: bool,
         now_ms: i64,
     ) -> Result<BoardCard> {
-        let title = validate_name(title, "Card title")?;
-        let folder_override = clean_opt(folder_override);
         let mut conn = self.connect()?;
         let tx = conn.transaction()?;
-        let position = if prepend {
-            tx.execute(
-                "UPDATE board_cards SET position = position + 1 WHERE column_id = ?1",
-                [column_id],
-            )?;
-            0
-        } else {
-            tx.query_row(
-                "SELECT COALESCE(MAX(position), -1) + 1 FROM board_cards WHERE column_id = ?1",
-                [column_id],
-                |r| r.get(0),
-            )?
-        };
-        let id = Uuid::new_v4().to_string();
-        tx.execute(
-            "INSERT INTO board_cards (
-                id, board_id, column_id, title, notes, folder_override,
-                position, created_ms, updated_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                &id,
-                board_id,
-                column_id,
-                &title,
-                notes,
-                &folder_override,
-                position,
-                now_ms,
-                now_ms,
-            ],
+        let card = insert_card(
+            &tx,
+            board_id,
+            column_id,
+            title,
+            notes,
+            folder_override,
+            prepend,
+            now_ms,
         )?;
         tx.commit()?;
-        Ok(BoardCard {
-            id,
-            board_id: board_id.to_owned(),
-            column_id: column_id.to_owned(),
-            title,
-            notes: notes.to_owned(),
-            folder_override,
-            worktree_id: None,
-            worktree_path: None,
-            worktree_branch: None,
-            position,
-            created_ms: now_ms,
-            updated_ms: now_ms,
-            sessions: Vec::new(),
-            images: Vec::new(),
-        })
+        Ok(card)
+    }
+
+    /// Adds a Card for a Jira issue at the top of a column. `None` when the
+    /// Board already has one.
+    pub fn import_issue(
+        &self,
+        board_id: &str,
+        column_id: &str,
+        title: &str,
+        notes: &str,
+        issue: JiraIssue,
+        now_ms: i64,
+    ) -> Result<Option<BoardCard>> {
+        let mut conn = self.connect()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let imported: bool = tx.query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM board_card_issues AS issues
+                JOIN board_cards AS cards ON cards.id = issues.card_id
+                WHERE cards.board_id = ?1 AND issues.url = ?2
+             )",
+            [board_id, &issue.url],
+            |r| r.get(0),
+        )?;
+        if imported {
+            return Ok(None);
+        }
+        let mut card = insert_card(&tx, board_id, column_id, title, notes, None, true, now_ms)?;
+        tx.execute(
+            "INSERT INTO board_card_issues (card_id, issue_key, url) VALUES (?1, ?2, ?3)",
+            params![&card.id, &issue.key, &issue.url],
+        )?;
+        tx.commit()?;
+        card.issue = Some(issue);
+        Ok(Some(card))
     }
 
     pub fn edit_card(&self, card_id: &str, edit: CardEdit, now_ms: i64) -> Result<()> {
@@ -1273,6 +1344,94 @@ pub fn profile_boards(settings: &Settings, data_dir: &Path) -> Vec<ProfileBoards
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
+fn insert_card(
+    tx: &rusqlite::Transaction<'_>,
+    board_id: &str,
+    column_id: &str,
+    title: &str,
+    notes: &str,
+    folder_override: Option<&str>,
+    prepend: bool,
+    now_ms: i64,
+) -> Result<BoardCard> {
+    let title = validate_name(title, "Card title")?;
+    let folder_override = clean_opt(folder_override);
+    let position = if prepend {
+        tx.execute(
+            "UPDATE board_cards SET position = position + 1 WHERE column_id = ?1",
+            [column_id],
+        )?;
+        0
+    } else {
+        tx.query_row(
+            "SELECT COALESCE(MAX(position), -1) + 1 FROM board_cards WHERE column_id = ?1",
+            [column_id],
+            |r| r.get(0),
+        )?
+    };
+    let id = Uuid::new_v4().to_string();
+    tx.execute(
+        "INSERT INTO board_cards (
+            id, board_id, column_id, title, notes, folder_override,
+            position, created_ms, updated_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            &id,
+            board_id,
+            column_id,
+            &title,
+            notes,
+            &folder_override,
+            position,
+            now_ms,
+            now_ms,
+        ],
+    )?;
+    Ok(BoardCard {
+        id,
+        board_id: board_id.to_owned(),
+        column_id: column_id.to_owned(),
+        title,
+        notes: notes.to_owned(),
+        folder_override,
+        worktree_id: None,
+        worktree_path: None,
+        worktree_branch: None,
+        position,
+        created_ms: now_ms,
+        updated_ms: now_ms,
+        sessions: Vec::new(),
+        images: Vec::new(),
+        issue: None,
+    })
+}
+
+fn link_jira_project(
+    tx: &rusqlite::Transaction<'_>,
+    board_id: &str,
+    project: Option<&JiraProject>,
+) -> Result<()> {
+    tx.execute(
+        "DELETE FROM board_jira_projects WHERE board_id = ?1",
+        [board_id],
+    )?;
+    if let Some(project) = project {
+        tx.execute(
+            "INSERT INTO board_jira_projects (board_id, site, email, project_key, project_name)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                board_id,
+                &project.site,
+                &project.email,
+                &project.key,
+                &project.name
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 fn touch_card(tx: &rusqlite::Transaction<'_>, card_id: &str, now_ms: i64) -> Result<()> {
     let found = tx.execute(
         "UPDATE board_cards SET updated_ms = ?1 WHERE id = ?2",
@@ -1408,6 +1567,7 @@ mod tests {
                     default_harness: Some(Harness::Codex),
                     default_model: Some("gpt-5".into()),
                     default_effort: Some("high".into()),
+                    jira: None,
                 },
                 1000,
             )
@@ -1485,12 +1645,7 @@ mod tests {
             .create_board(
                 BoardConfig {
                     name: "Board".into(),
-                    folders: Vec::new(),
-                    default_folder: None,
-                    default_worktree: false,
-                    default_harness: None,
-                    default_model: None,
-                    default_effort: None,
+                    ..Default::default()
                 },
                 1,
             )
@@ -1582,6 +1737,105 @@ mod tests {
         store.add_card_image(&card.id, "a.png", PNG, 2).unwrap();
         assert!(changes.any().unwrap());
         assert!(!changes.any().unwrap());
+    }
+
+    fn issue(key: &str) -> JiraIssue {
+        JiraIssue {
+            key: key.into(),
+            url: format!("https://team.atlassian.net/browse/{key}"),
+        }
+    }
+
+    #[test]
+    fn a_board_keeps_its_jira_project_until_unlinked() {
+        let (_dir, store) = temp_store();
+        let (board, _) = board_with_card(&store);
+        let project = JiraProject {
+            site: "team.atlassian.net".into(),
+            email: "sam@example.org".into(),
+            key: "API".into(),
+            name: "Payments API".into(),
+        };
+        let config = |jira| BoardConfig {
+            name: "Board".into(),
+            jira,
+            ..Default::default()
+        };
+        let linked = || store.load_all().unwrap().remove(0).jira;
+        assert_eq!(linked(), None);
+        store
+            .update_board(&board.id, config(Some(project.clone())), 2)
+            .unwrap();
+        assert_eq!(linked(), Some(project.clone()));
+        store.update_board(&board.id, config(None), 3).unwrap();
+        assert_eq!(linked(), None);
+
+        store.delete_board(&board.id).unwrap();
+        store
+            .create_board(config(Some(project.clone())), 4)
+            .unwrap();
+        assert_eq!(linked(), Some(project));
+    }
+
+    #[test]
+    fn an_issue_is_imported_once_per_board_until_its_card_is_deleted() {
+        let (_dir, store) = temp_store();
+        let (board, existing) = board_with_card(&store);
+        let (other, _) = board_with_card(&store);
+        let import = |board: &Board| {
+            store
+                .import_issue(
+                    &board.id,
+                    &board.columns[0].id,
+                    "API-1 Retry",
+                    "Notes",
+                    issue("API-1"),
+                    2,
+                )
+                .unwrap()
+        };
+        let card = import(&board).unwrap();
+        assert_eq!(import(&board), None);
+        assert!(import(&other).is_some());
+
+        let loaded = store.load_all().unwrap().remove(0);
+        let order: Vec<_> = loaded
+            .cards_in_column(&board.columns[0].id)
+            .iter()
+            .map(|card| card.id.clone())
+            .collect();
+        assert_eq!(order, [card.id.clone(), existing.id]);
+        let found = loaded.card_for_issue(&issue("API-1").url).unwrap();
+        assert_eq!(found, &card);
+
+        store.delete_card(&card.id).unwrap();
+        assert!(import(&board).is_some());
+    }
+
+    #[test]
+    fn boards_from_before_jira_are_upgraded() {
+        let (_dir, store) = temp_store();
+        let (board, _) = board_with_card(&store);
+        store
+            .connect()
+            .unwrap()
+            .execute_batch(
+                "DROP TABLE board_jira_projects; DROP TABLE board_card_issues;
+                 PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        assert_eq!(only_card(&store).issue, None);
+        store
+            .import_issue(
+                &board.id,
+                &board.columns[0].id,
+                "API-1 Retry",
+                "",
+                issue("API-1"),
+                2,
+            )
+            .unwrap();
+        assert_eq!(only_card(&store).issue, Some(issue("API-1")));
     }
 
     #[test]

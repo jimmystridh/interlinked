@@ -554,6 +554,7 @@ fn card_output(action: Option<&str>, stored: &StoredBoard, card: &BoardCard) -> 
         folder: stored.board.effective_folder(card).map(str::to_owned),
         notes: card.notes.clone(),
         images: card.images.clone(),
+        issue: card.issue.clone(),
         sessions: card.sessions.clone(),
         worktree_path: card.worktree_path.clone(),
         worktree_branch: card.worktree_branch.clone(),
@@ -563,10 +564,11 @@ fn card_output(action: Option<&str>, stored: &StoredBoard, card: &BoardCard) -> 
 #[cfg(test)]
 mod tests {
     use agent_history_lib::fixtures::build_fixture_home;
-    use agent_history_lib::{BoardConfig, Harness, BOARDS_FILE};
+    use agent_history_lib::{BoardConfig, Harness, JiraIssue, BOARDS_FILE};
     use clap::Parser;
 
     use super::*;
+    use crate::output::Formattable;
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
 
@@ -592,12 +594,7 @@ mod tests {
             for name in boards {
                 let config = BoardConfig {
                     name: name.to_string(),
-                    folders: Vec::new(),
-                    default_folder: None,
-                    default_worktree: false,
-                    default_harness: None,
-                    default_model: None,
-                    default_effort: None,
+                    ..Default::default()
                 };
                 store.create_board(config, 1).unwrap();
             }
@@ -703,6 +700,35 @@ mod tests {
             .unwrap();
         f.caller.sessions = vec!["session-1".into()];
         assert_eq!(f.card(&["move", "current", "review"]).card.id, by_session);
+    }
+
+    #[test]
+    fn an_imported_card_shows_its_jira_issue() {
+        let f = Fixture::new(&["Interlinked"]);
+        let board = f.store.load_all().unwrap().remove(0);
+        let url = "https://team.atlassian.net/browse/API-142";
+        let issue = JiraIssue {
+            key: "API-142".into(),
+            url: url.into(),
+        };
+        let card = f
+            .store
+            .import_issue(
+                &board.id,
+                &board.columns[0].id,
+                "API-142 Retry",
+                "",
+                issue,
+                2,
+            )
+            .unwrap()
+            .unwrap();
+        let shown = f.card(&["show", &card.id]);
+        assert!(shown
+            .format_markdown()
+            .unwrap()
+            .contains(&format!("- **Jira:** [API-142]({url})")));
+        assert_eq!(serde_json::to_value(&shown).unwrap()["jira"]["url"], url);
     }
 
     #[test]
