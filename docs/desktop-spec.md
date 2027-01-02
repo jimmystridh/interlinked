@@ -361,6 +361,14 @@ request suggestions.
 ⌘N opens New session. On **This Mac**, **Choose folder…** opens the macOS
 folder picker at the current absolute path. Choosing a folder fills the
 editable Project folder field. Cancelling leaves the field unchanged.
+**New lab project…** replaces the folder field with a name when the user's
+[`lab`](https://github.com/jimmystridh/lab) command is installed on This Mac.
+Create has `lab` make the dated folder, so its naming, collision and Git
+rules apply, and opens the draft there. The panel names the labs folder. It
+comes from the `lab init` snippet in the login shell's startup files, then
+`LAB_PATH`, then `~/src/labs`. Other tools called `lab` are never offered. A
+failure keeps the name editable. **Use a folder instead** returns to the folder
+field. Remote computers and the phone don't offer labs.
 Opening the draft checks the directory on its owning computer.
 Missing directories require confirmation before creating the hierarchy.
 Declining returns to the path field. A file or failed creation blocks the draft. A draft can be discarded

@@ -102,13 +102,31 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                 format!("{} · {}", dest.as_deref().unwrap_or("This Mac"), path),
             ),
         ),
+        Panel::CreatingLab { name, .. } => ("Creating lab…", note(k, name)),
         Panel::Scratch => ("Scratch Sessions", scratch::view(s, k)),
         Panel::PreparingScratch(_) => (
             "Scratch Session",
             note(k, "Preparing a private working directory…"),
         ),
         Panel::New { .. } if s.project_picker.is_some() => return,
-        Panel::New { path, harness, .. } => ("New session", new_session(s, k, path, *harness)),
+        Panel::New {
+            path,
+            harness,
+            lab: None,
+            ..
+        } => (
+            "New session",
+            new_session(s, k, path, *harness, project_folder(s, k, path)),
+        ),
+        Panel::New {
+            path,
+            harness,
+            lab: Some(name),
+            ..
+        } => (
+            "New session",
+            new_session(s, k, path, *harness, lab_name(s, k, name)),
+        ),
         Panel::Jira => ("Jira Cloud", jira::view(s, k)),
         Panel::Voice => ("Voice", activity::voice(s, k)),
         Panel::Computers => ("Remote computers", computers::view(s, k)),
@@ -194,12 +212,9 @@ pub fn view(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
-fn new_session(s: &App, k: &'static Kit, path: &TextEdit, harness: Harness) -> El {
-    let computer = s
-        .computers
-        .new_on
-        .as_ref()
-        .and_then(|dest| s.computers.hosts.get(dest));
+fn new_session(s: &App, k: &'static Kit, path: &TextEdit, harness: Harness, destination: El) -> El {
+    let naming_lab = matches!(s.panel, Some(Panel::New { lab: Some(_), .. }));
+    let computer = new_computer(s);
     let mut buttons = line();
     for h in PROVIDERS {
         buttons = buttons.child(
@@ -220,9 +235,14 @@ fn new_session(s: &App, k: &'static Kit, path: &TextEdit, harness: Harness) -> E
         );
     }
     let remote = computer.map(|c| c.host.location(path.text.trim()));
+    let cwd = match &remote {
+        _ if naming_lab => "",
+        Some(remote) => remote,
+        None => path.text.trim(),
+    };
     let choice = s
         .models
-        .default_choice(s.project_folder(remote.as_deref().unwrap_or(path.text.trim())))
+        .default_choice(s.project_folder(cwd))
         .filter(|c| c.id.harness == harness);
     let name = choice
         .map(|c| s.models.title(&c.id))
@@ -231,86 +251,9 @@ fn new_session(s: &App, k: &'static Kit, path: &TextEdit, harness: Harness) -> E
     if s.computers.hosts.values().any(|c| c.online()) || s.computers.new_on.is_some() {
         body = body.child(computers::destinations(s, k));
     }
-    #[cfg(target_os = "macos")]
-    if s.computers.new_on.is_none()
-        && s.disk_access.denied_folder.as_deref() == Some(path.text.trim())
-    {
-        body = body.child(
-            line()
-                .justify_between()
-                .child(note(
-                    k,
-                    "Check folder permissions or choose another folder.",
-                ))
-                .child(
-                    Button::new("Review file access…")
-                        .on_press(App::open_disk_access)
-                        .build(k)
-                        .key("review-folder-access"),
-                ),
-        );
-    }
-    let folder_title = computer.map_or_else(
-        || "Project folder".to_string(),
-        |c| format!("Folder on {}", c.host.destination),
-    );
-    body.child(
-        line()
-            .justify_between()
-            .child(title(k, folder_title))
-            .child(
-                Button::new("Use existing project…")
-                    .variant(ButtonVariant::Outline)
-                    .on_press(super::sidebar::open_project_menu)
-                    .build(k)
-                    .key("new-project-picker"),
-            ),
-    )
-    .child(
-        line()
-            .child(
-                TextInput::new(path)
-                    .label("Project folder")
-                    .placeholder(if computer.is_some_and(|c| c.os == "windows") {
-                        r"C:\Users\Sam\code\project"
-                    } else {
-                        "/path/to/project"
-                    })
-                    .width(None)
-                    .on_edit_opt(|s: &mut App| match &mut s.panel {
-                        Some(Panel::New { path, .. }) => Some(path),
-                        _ => None,
-                    })
-                    .on_change(|s: &mut App, _| s.folder_changed())
-                    .on_submit(|s: &mut App, _| s.start_new())
-                    .build(k)
-                    .grow(1.)
-                    .key("new-folder"),
-            )
-            .children(s.computers.new_on.is_none().then(|| {
-                Button::new("Choose folder…")
-                    .variant(ButtonVariant::Outline)
-                    .disabled(s.demo.is_some())
-                    .on_press(choose_project_folder)
-                    .build(k)
-                    .key("new-folder-choose")
-            })),
-    )
-    .children(match &s.panel {
-        Some(Panel::New {
-            preview: crate::workspace::FolderPreview::Notice(message),
-            ..
-        }) => Some(note(k, message.clone()).key("new-folder-notice")),
-        _ => None,
-    })
-    .child(buttons.child(note(k, name)))
-    .child(note(
-        k,
-        "Choose a model and permissions in the composer. The first send creates the session.",
-    ))
-    .child(
-        line()
-            .justify_end()
+    let mut actions = line().justify_end();
+    if !naming_lab {
+        actions = actions
             .child(
                 action(
                     k,
@@ -320,9 +263,146 @@ fn new_session(s: &App, k: &'static Kit, path: &TextEdit, harness: Harness) -> E
                 .key("new-scratch"),
             )
             .child(action(k, "Scratch here", App::project_scratch).key("project-scratch"))
-            .child(action(k, "New worktree…", App::isolate_new).key("new-worktree"))
-            .child(submit(k, "Create", App::start_new).key("start-draft")),
-    )
+            .child(action(k, "New worktree…", App::isolate_new).key("new-worktree"));
+    }
+    body.child(destination)
+        .children(match &s.panel {
+            Some(Panel::New {
+                preview: crate::workspace::FolderPreview::Notice(message),
+                ..
+            }) => Some(note(k, message.clone()).key("new-folder-notice")),
+            _ => None,
+        })
+        .child(buttons.child(note(k, name)))
+        .child(note(
+            k,
+            "Choose a model and permissions in the composer. The first send creates the session.",
+        ))
+        .child(actions.child(submit(k, "Create", App::start_new).key("start-draft")))
+}
+
+fn new_computer(s: &App) -> Option<&crate::computers::Computer> {
+    s.computers
+        .new_on
+        .as_ref()
+        .and_then(|dest| s.computers.hosts.get(dest))
+}
+
+fn project_folder(s: &App, k: &'static Kit, path: &TextEdit) -> El {
+    let computer = new_computer(s);
+    let local = s.computers.new_on.is_none();
+    #[cfg(target_os = "macos")]
+    let denied = local && s.disk_access.denied_folder.as_deref() == Some(path.text.trim());
+    #[cfg(target_os = "macos")]
+    let review_access = denied.then(|| {
+        line()
+            .justify_between()
+            .child(note(
+                k,
+                "Check folder permissions or choose another folder.",
+            ))
+            .child(
+                Button::new("Review file access…")
+                    .on_press(App::open_disk_access)
+                    .build(k)
+                    .key("review-folder-access"),
+            )
+    });
+    #[cfg(not(target_os = "macos"))]
+    let review_access: Option<El> = None;
+    let folder_title = computer.map_or_else(
+        || "Project folder".to_string(),
+        |c| format!("Folder on {}", c.host.destination),
+    );
+    col()
+        .w_full()
+        .gap(12.)
+        .children(review_access)
+        .child(
+            line()
+                .child(title(k, folder_title).grow(1.))
+                .children((local && s.lab.is_some()).then(|| {
+                    Button::new("New lab project…")
+                        .variant(ButtonVariant::Outline)
+                        .on_press(App::name_lab)
+                        .build(k)
+                        .key("new-lab")
+                }))
+                .child(
+                    Button::new("Use existing project…")
+                        .variant(ButtonVariant::Outline)
+                        .on_press(super::sidebar::open_project_menu)
+                        .build(k)
+                        .key("new-project-picker"),
+                ),
+        )
+        .child(
+            line()
+                .child(
+                    TextInput::new(path)
+                        .label("Project folder")
+                        .placeholder(if computer.is_some_and(|c| c.os == "windows") {
+                            r"C:\Users\Sam\code\project"
+                        } else {
+                            "/path/to/project"
+                        })
+                        .width(None)
+                        .on_edit_opt(|s: &mut App| match &mut s.panel {
+                            Some(Panel::New { path, .. }) => Some(path),
+                            _ => None,
+                        })
+                        .on_change(|s: &mut App, _| s.folder_changed())
+                        .on_submit(|s: &mut App, _| s.start_new())
+                        .build(k)
+                        .grow(1.)
+                        .key("new-folder"),
+                )
+                .children(local.then(|| {
+                    Button::new("Choose folder…")
+                        .variant(ButtonVariant::Outline)
+                        .disabled(s.demo.is_some())
+                        .on_press(choose_project_folder)
+                        .build(k)
+                        .key("new-folder-choose")
+                })),
+        )
+}
+
+fn lab_name(s: &App, k: &'static Kit, name: &TextEdit) -> El {
+    col()
+        .w_full()
+        .gap(12.)
+        .child(
+            line().child(title(k, "New lab project").grow(1.)).child(
+                Button::new("Use a folder instead")
+                    .variant(ButtonVariant::Outline)
+                    .on_press(App::use_folder)
+                    .build(k)
+                    .key("new-lab-cancel"),
+            ),
+        )
+        .child(
+            TextInput::new(name)
+                .label("Lab name")
+                .placeholder("Name, for example webhook-replay")
+                .width(None)
+                .on_edit_opt(|s: &mut App| match &mut s.panel {
+                    Some(Panel::New { lab, .. }) => lab.as_deref_mut(),
+                    _ => None,
+                })
+                .on_submit(|s: &mut App, _| s.start_new())
+                .build(k)
+                .key("new-lab-name"),
+        )
+        .children(s.lab.as_ref().map(|lab| {
+            note(
+                k,
+                format!(
+                    "Creates a dated folder in {}.",
+                    s.display_path(&lab.root.to_string_lossy())
+                ),
+            )
+        }))
 }
 
 fn choose_project_folder(s: &mut App, tx: &mut Tx) {
@@ -1236,6 +1316,50 @@ fn mcp(s: &App, k: &'static Kit, m: &crate::mcp::Manager) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lab_is_named_and_opened_from_new_session_on_this_mac_only() {
+        let mut rt = rune::App::new(crate::spec(|| crate::demo_app(false)))
+            .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        let settle = |rt: &mut rune::Runtime<App>| {
+            for _ in 0..30 {
+                rt.frame(1. / 60.);
+            }
+        };
+        rt.update(|s, _| {
+            crate::computers::demo(s);
+            s.new_on(None);
+            s.new_on(Some("dev-linux".into()));
+        });
+        settle(&mut rt);
+        assert!(rt.presented("new-lab").is_none());
+        rt.update(|s, _| s.new_on(None));
+        settle(&mut rt);
+        let [x, y, w, h] = rt.to_window(rt.presented("new-lab").unwrap().0);
+        rt.pointer_down(x + w / 2., y + h / 2.);
+        rt.pointer_up(x + w / 2., y + h / 2.);
+        settle(&mut rt);
+        assert!(matches!(
+            rt.state.panel,
+            Some(Panel::New { lab: Some(_), .. })
+        ));
+        assert!(rt.presented("new-lab-name").is_some());
+        assert!(rt.presented("new-folder").is_none());
+        assert!(rt.presented("new-worktree").is_none());
+        for key in [rune::Key::Text("replay".into()), rune::Key::Enter] {
+            rt.key(rune::KeyEvent {
+                key,
+                mods: Default::default(),
+            });
+            rt.frame(1. / 60.);
+        }
+        let s = &rt.state;
+        assert!(s.work.local(s.selected.as_ref().unwrap()));
+        assert_eq!(
+            s.open.as_ref().unwrap().meta.path.as_deref(),
+            s.lab.as_ref().unwrap().root.join("replay").to_str()
+        );
+    }
 
     #[test]
     fn new_session_folder_picker_only_replaces_the_path_on_selection() {

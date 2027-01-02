@@ -116,6 +116,8 @@ pub enum Message {
     QuickReady(Box<crate::quick::Ready>),
     Scratch(Box<crate::scratch::Done>),
     ProjectFolder(u64, anyhow::Result<bool>),
+    Lab(Option<crate::lab::Lab>),
+    LabCreated(u64, anyhow::Result<String>),
     RepathChecked(u64, anyhow::Result<String>),
     OpenVisual(Result<String, String>, bool),
     Background(bool, Result<(), String>),

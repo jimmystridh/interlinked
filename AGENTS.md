@@ -79,6 +79,7 @@ crates/interlinked/src/
   terminal.rs terminal/shell.rs view/terminal.rs   libghostty-vt, PTY workers and terminal drawer
   view/split.rs    Resizable Session panes backed by independent live tails
   shortcuts.rs  The one keyboard-shortcut table (keys, menu hints, tooltips, ? sheet)
+  lab.rs        New Sessions in a folder made by the user's `lab` command
   labeling.rs semantic.rs links.rs scenes.rs view/
 crates/interlinked-host/src/
   main.rs protocol.rs   SSH helper and versioned stdio messages

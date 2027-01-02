@@ -426,6 +426,17 @@ pub const SCENES: &[Scene] = &[
             *path = rune::TextEdit::new("/Users/demo/code/api");
         }
     }),
+    ("new-lab", |s| {
+        open(s, "Fix flaky webhook");
+        s.open_new();
+        s.name_lab();
+        if let Some(crate::workspace::Panel::New {
+            lab: Some(name), ..
+        }) = &mut s.panel
+        {
+            **name = rune::TextEdit::new("webhook replay");
+        }
+    }),
     ("permissions", |s| {
         open(s, "Fix flaky webhook");
         s.panel = Some(crate::workspace::Panel::Permissions(false));

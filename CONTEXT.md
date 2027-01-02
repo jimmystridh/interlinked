@@ -37,6 +37,12 @@ A local message with optional file and skill references. A new Session
 begins as a draft with a Working directory. After the first send, its
 native ID takes over as soon as the Session appears in the catalog.
 
+**Lab**
+
+A dated project folder made by the user's own `lab` command. Interlinked asks
+`lab` to create one and opens a Draft there. It is an ordinary Project
+afterwards.
+
 **Related Session**
 
 A user-created Side chat, Fork or Delegate with its own desktop row and a

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Interlinked
 
+- Add **New lab project…** to New session. It names a project and has the `lab`
+  command create its dated folder, then opens a draft there.
 - Replace the T3 Code connection with Interlinked's own phone app. Pair any
   number of phones under **Settings → Phones**, each with its own permissions.
   T3 Code can no longer connect. A phone already paired with the web app stays
