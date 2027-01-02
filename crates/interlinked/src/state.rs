@@ -90,6 +90,7 @@ pub struct OpenSession {
     pub key: SessionKey,
     pub meta: ConversationMeta,
     pub generation: u64,
+    pub missing_directory: Option<String>,
     pub transcript: Option<Arc<Transcript>>,
     pub visible_tokens: u64,
     pub blocks: Vec<Block>,
@@ -644,6 +645,15 @@ impl App {
                 self.source_result(*event);
                 true
             }
+            Message::CardDirectoryChecked {
+                generation,
+                missing,
+            } => {
+                if let Some(open) = self.pane_generation(generation) {
+                    open.missing_directory = missing;
+                }
+                true
+            }
             Message::BoardWorktree(event) => {
                 self.board_worktree_created(*event);
                 true
@@ -654,6 +664,10 @@ impl App {
             }
             Message::BoardsChanged => {
                 self.boards.reload();
+                true
+            }
+            Message::BoardJira(event) => {
+                self.board_jira(*event);
                 true
             }
             Message::CardImagesAdded { card_id, errors } => {
@@ -1727,6 +1741,20 @@ impl App {
         true
     }
 
+    fn check_card_directory(&self) {
+        let Some(open) = &self.open else { return };
+        let Some(directory) = open.meta.path.as_deref() else {
+            return;
+        };
+        if self.supports(&open.key, SessionOperation::Repath)
+            && self.demo_path(std::path::Path::new(directory))
+            && self.boards.board_for_session(&open.key).is_some()
+        {
+            self.workers
+                .check_card_directory(open.generation, directory.to_owned());
+        }
+    }
+
     pub fn select(&mut self, key: SessionKey) {
         if self.boards.active_board.is_some() {
             self.save_inspector_edits();
@@ -1736,9 +1764,11 @@ impl App {
         }
         if self.split.other.as_ref().is_some_and(|o| o.key == key) {
             self.focus_other();
+            self.check_card_directory();
             return;
         }
         if self.selected.as_ref() == Some(&key) && self.open.is_some() {
+            self.check_card_directory();
             return;
         }
         self.models.picker = None;
@@ -1778,6 +1808,7 @@ impl App {
         };
         self.find = None;
         self.open = Some(OpenSession {
+            missing_directory: None,
             peer,
             key: key.clone(),
             meta,
@@ -1795,6 +1826,7 @@ impl App {
         #[cfg(target_os = "macos")]
         self.terminals.follow(&key);
         self.selected = Some(key);
+        self.check_card_directory();
         self.card_drawer_follow_session();
         self.resume_composer();
         if !self.tabs.is_empty() {

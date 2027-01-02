@@ -97,6 +97,30 @@ pub const SCENES: &[Scene] = &[
         s.seed_demo_boards();
         s.open_board_editor(None);
     }),
+    ("board-jira-link", |s| {
+        if s.demo.is_none() {
+            return;
+        }
+        s.seed_demo_boards();
+        s.open_board_editor(None);
+        crate::jira::board::demo_projects(s);
+    }),
+    ("board-jira-import", |s| {
+        if s.demo.is_none() {
+            return;
+        }
+        s.seed_demo_boards();
+        crate::jira::board::demo_import(s);
+    }),
+    ("board-jira-card", |s| {
+        if s.demo.is_none() {
+            return;
+        }
+        s.seed_demo_boards();
+        let card_id = crate::jira::board::demo_import(s);
+        s.boards.import = None;
+        s.open_card_inspector(&card_id, false);
+    }),
     ("board-capture", |s| {
         s.seed_demo_boards();
         s.open_quick_capture(None);

@@ -128,6 +128,9 @@ mod scenes_match_their_goldens {
     scene!(board_session_card, "board-session-card");
     scene!(board_session_card_side, "board-session-card-side");
     scene!(board_new, "board-new");
+    scene!(board_jira_link, "board-jira-link");
+    scene!(board_jira_import, "board-jira-import");
+    scene!(board_jira_card, "board-jira-card");
     scene!(board_capture, "board-capture");
     scene!(board_link_session, "board-link-session");
     scene!(command_palette, "command-palette");

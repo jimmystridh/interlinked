@@ -51,9 +51,14 @@ pub enum Message {
     PullUpdate(Box<crate::pr_watch::Update>),
     Source(Box<crate::source::ResultEvent>),
     BoardWorktree(Box<crate::boards::WorktreeCreated>),
+    CardDirectoryChecked {
+        generation: u64,
+        missing: Option<String>,
+    },
     BoardScratch(Box<crate::boards::BoardScratchCreated>),
     BoardCleanup(Box<crate::boards::WorktreeRemoved>),
     BoardsChanged,
+    BoardJira(Box<crate::jira::board::Event>),
     CardImagesAdded {
         card_id: String,
         errors: Vec<String>,
@@ -942,6 +947,18 @@ impl Workers {
         thread::spawn(move || {
             let outcome = work(&history);
             outbox.send(Message::ActionDone(outcome));
+        });
+    }
+
+    pub fn check_card_directory(&self, generation: u64, directory: String) {
+        let outbox = self.outbox();
+        thread::spawn(move || {
+            let path = std::path::Path::new(&directory);
+            let missing = path.is_absolute() && matches!(path.try_exists(), Ok(false));
+            outbox.send(Message::CardDirectoryChecked {
+                generation,
+                missing: missing.then_some(directory),
+            });
         });
     }
 

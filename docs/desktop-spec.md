@@ -73,7 +73,7 @@ when the new directory is absent. Profiles retain their paired phones. The Jira 
 - **Header**: Session name, Harness badge, Project · git branch · model · started · duration, `⋯` actions menu (also the sidebar row context menu): Star/Remove star, Resume ▸ (terminal / copy command), Rename, Archive/Unarchive, Duplicate, Repath, Copy to ▸ (Claude Code (terminal), Claude Code (desktop app), Codex, Droid; never where the Session already is), Export HTML, Reveal in Finder, Copy id. A filled star by the title of a Starred Session unstars it. The Session's Labels follow as chips (× removes one) and a tag button (`L`) opens the label picker: type to narrow or name a new Label, Enter ticks or creates. The actions menu has Labels ▸ with a tick per Label and New label…. Settings › Labels renames (merging into an existing name), recolours and deletes Labels everywhere, deleting only after a second click. A details popover shows file path, id and other metadata.
 - **Archive and restore** work from the sidebar, the Session menu or ⌘⌫. After a successful restore, the app returns to the live list, expands the Session’s group, scrolls to the row and opens the conversation with the message field focused when available. It waits for the correct computer’s list to include the Session. A failed restore leaves the archive selection in place. Both actions offer **Undo** in the toast (also ⌘Z outside text fields).
 - **Transcript**: centred column (~760 px max). Replies group under their recorded model and local time when available. A Copy button below each prompt and reply copies its original Markdown, including links and code fences. A checkmark briefly confirms the copy. The context menu also lets you copy a message or quote it into the draft. Consecutive Tool calls and their intervening Thinking Parts fold into a Step group such as “Edited 7 files, ran 8 commands”. Distinct paths count once per group. Opening a group lists the calls. Diffs and outputs each require a further click. Nonzero command exits appear in muted text. Child Sessions render as their own row, expandable. A view setting toggles prose-only.
-- **Footer**: Working directory, model and token usage when the Harness records it (`128.4k in · 12.1k out · 98k cached`). For unlinked local Claude Code and Codex Sessions that support **Move to directory…**, clicking the folder opens the same dialog as **P**. Choose an existing folder or enter an absolute path or `~/` path. Validation runs in the background. The Session keeps its ID, draft and history. The sidebar follows it to its new Project, and the open pane follows the relocated Transcript. Project files and open shells stay in place.
+- **Footer**: Working directory, model and token usage when the Harness records it (`128.4k in · 12.1k out · 98k cached`). For unlinked local Claude Code and Codex Sessions that support **Move to directory…**, clicking the folder opens the same dialog as **⌥⌘L**. Choose an existing folder or enter an absolute path or `~/` path. Validation runs in the background. The Session keeps its ID, draft and history. The sidebar follows it to its new Project, and the open pane follows the relocated Transcript. Project files and open shells stay in place.
 - **Keyboard**: one table (`shortcuts.rs`) drives the key handler, the hints beside menu items, tooltips and the `⌘/` sheet. Settings → Edit shortcuts lets each profile rebind, clear or reset an action. Conflicts are rejected.
   - ⇧⌘P or ⌘P opens the command palette. Type to filter, use ↑ or ↓ and press Return. Escape dismisses it.
   - ⌘T opens the Session picker in tab mode. Open in tab also appears in the Session menu. Drag to reorder, Control-Tab or Control-Shift-Tab to cycle, ⌘1 through ⌘9 to select, ⇧⌘W to close. Tabs preserve each Session’s composer and running turn. Changing scope clears the strip.
@@ -112,6 +112,14 @@ Starting a card's first Session moves the card from Backlog to In Progress.
 After that, cards move only when the user moves them. A Session linked to a
 card shows a card bar above its Transcript. ⌥⌘B returns to the board with that
 card selected.
+
+Right-click a Session in the Card drawer for the same actions as its sidebar
+row, including **Move to directory…** when supported. When a local Session
+linked to a Card opens, Interlinked checks its Working directory in the
+background. If the folder is missing, for example after worktree deletion,
+the Card bar offers **Relocate…**. The move dialog suggests the Card's folder
+or the Board's default folder. Choose another folder if needed and confirm
+the move. This keeps the Session ID and leaves Git branches and files alone.
 
 ⌥⌘I, and the light bulb in the sidebar's Boards header, open Capture idea: a
 Board picker and one text field. ⌃⌥I opens the same as a floating panel over any
@@ -157,6 +165,24 @@ the card's id.
 Agents read and change cards with `ah card`, and the open app follows their
 changes. Text an agent appends joins what the user is typing. For any other
 conflict the user's text wins. `ah` has no command to delete a card.
+
+Board settings can link one Jira project, read through an account saved in the
+Jira Cloud panel. Linking without an account opens that panel in front of the
+settings and returns to them once the token is saved. A linked Board has Import
+from Jira in its toolbar: a list of the project's unfinished issues to pick
+from, 50 at a time. An import adds the picked issues to the top of the backlog
+in the order shown, whatever their status in Jira, since starting a card is what
+moves it. It stops at the first issue Jira doesn't give and keeps what it added.
+
+A card made from an issue is a copy, taken once. Its title is the issue's key
+and summary, so that the branch and Session named after it carry the key. Its
+notes hold the link, status, people, labels, related issues, description, the
+project's own rich-text fields, attachment links and all comments, converted to
+Markdown. PNG, JPEG, GIF and WebP attachments of up to 20 MB become card images;
+one that can't be copied is reported and leaves the card in place. Other files
+stay links. The issue key in the drawer's header opens the issue. An issue
+already on the Board can't be picked again until its card is deleted. Unlinking
+the project keeps the cards. Nothing is written to Jira.
 
 [The interactive mockup](mockups/boards-card-ux-options.html) compares the
 bottom drawer with a centered sheet, a full card page and a pane beside the

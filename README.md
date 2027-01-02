@@ -171,7 +171,7 @@ or the front of the queue.
 
 To change the working directory of an idle, unlinked Claude Code or Codex
 session on this Mac, click the folder in the footer or choose **⋯ → Move to
-directory…**. You can also press **P** outside text fields. Click **Choose…**
+directory…**. You can also press **⌥⌘L**. Click **Choose…**
 or type an existing folder such as `~/code/project`, then click **Change
 directory**. This works even if the old folder is gone. The next message
 uses the same session ID and history in the new folder. Project files stay
@@ -576,6 +576,24 @@ Review each proposed send on the Mac. See [client setup and tools](docs/usage-ap
    edit the summary, find an assignee, unassign it or read recent comments.
    **Link to session** saves a shortcut in this session without writing
    to Jira or adding issue text to a prompt.
+
+### Import issues onto a board
+
+1. Open **Board settings** and choose **Link a Jira project…**. Without a
+   saved account the button reads **Connect Jira Cloud…** and returns here
+   once the token is saved. Find the project by name or key, then **Save**.
+2. Choose **Import from Jira** in the board's toolbar. It lists the project's
+   unfinished issues, the last updated first. Search by text, or enter a key,
+   number or link to find one issue. **Include done** lists finished ones too.
+3. Pick issues and choose **Import**. Each becomes a card at the top of the
+   backlog, named after its key and summary. The notes hold the link, status,
+   people, labels, related issues, description, other rich-text fields such as
+   acceptance criteria, attachment links and every comment. Pictures of up to
+   20 MB are copied onto the card.
+
+An issue is imported once per board. The card is a copy: later changes in Jira
+don't reach it, and editing it changes nothing in Jira. The issue key in the
+card's details opens the issue.
 
 ## File access on Mac
 

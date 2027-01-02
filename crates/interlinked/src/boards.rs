@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use agent_history_lib::{
     Activity, AgentHistory, Board, BoardCard, BoardConfig, BoardStore, CardEdit, CardImage,
-    CardSession, ColumnKind, Harness, NotesEdit, SessionOperation, SessionScope, BOARDS_FILE,
-    MAX_CARD_IMAGE_BYTES,
+    CardSession, ColumnKind, Harness, JiraProject, NotesEdit, SessionOperation, SessionScope,
+    BOARDS_FILE, MAX_CARD_IMAGE_BYTES,
 };
 use interlinked_host::source::{self, trees, Request, Response};
 use rune::{Key, KeyEvent, Mods, TextEdit, Tx};
@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::catalog::SessionKey;
 use crate::ideas::{QuickCapture, Titles};
+use crate::jira::board::{ImportDialog, ProjectPicker};
 use crate::models::{Choice, ModelId};
 use crate::state::App;
 use crate::visual::{self, Bitmap, Picture};
@@ -276,6 +277,8 @@ pub struct BoardEditor {
     pub default_harness: Option<Harness>,
     pub default_model: Option<String>,
     pub default_effort: Option<String>,
+    pub jira: Option<JiraProject>,
+    pub project_picker: Option<ProjectPicker>,
     pub error: Option<String>,
     pub confirm_delete: bool,
 }
@@ -344,6 +347,7 @@ pub struct Boards {
     pub capture: Option<QuickCapture>,
     pub titles: Titles,
     pub link_picker: Option<LinkSessionPicker>,
+    pub import: Option<ImportDialog>,
     pub thumbnails: Thumbnails,
     /// The card, or the drawer, that a file drag is over.
     pub drop_target: Option<String>,
@@ -374,6 +378,7 @@ impl Boards {
             capture: None,
             titles: Titles::default(),
             link_picker: None,
+            import: None,
             thumbnails: Thumbnails::default(),
             drop_target: None,
         }
@@ -388,6 +393,11 @@ impl Boards {
                 self.active_board = None;
                 self.inspector = None;
                 self.selected_card = None;
+            }
+        }
+        if let Some(import) = &self.import {
+            if self.board(&import.board_id).is_none() {
+                self.import = None;
             }
         }
         if let Some(ret) = &self.return_board {
@@ -412,6 +422,14 @@ impl Boards {
                 None => self.inspector = None,
             }
         }
+    }
+
+    /// Whether a Board dialog takes the keyboard.
+    pub fn dialog_open(&self) -> bool {
+        self.editor.is_some()
+            || self.capture.is_some()
+            || self.link_picker.is_some()
+            || self.import.is_some()
     }
 
     /// The drawer's height or width, kept small enough to leave the board or
@@ -645,6 +663,7 @@ impl App {
                 default_harness: Some(Harness::Codex),
                 default_model: None,
                 default_effort: None,
+                jira: None,
             },
             now - 86_400_000,
         ) {
@@ -775,6 +794,7 @@ impl App {
                 default_harness: Some(Harness::Claude),
                 default_model: None,
                 default_effort: None,
+                jira: None,
             },
             now - 70_000_000,
         ) {
@@ -820,6 +840,7 @@ impl App {
                 default_harness: None,
                 default_model: None,
                 default_effort: None,
+                jira: None,
             },
             now - 60_000_000,
         ) {
@@ -890,6 +911,17 @@ impl App {
     pub fn active_session_card(&self) -> Option<(&Board, &BoardCard)> {
         let key = self.selected.as_ref()?;
         self.boards.board_for_session(key)
+    }
+
+    pub fn card_relocation_target(&self, key: &SessionKey) -> Option<&str> {
+        let open = self.open.as_ref().filter(|open| &open.key == key)?;
+        let missing = open.missing_directory.as_deref()?;
+        let current = self.catalog.get(key)?.meta.path.as_deref()?;
+        if current != missing || !self.supports(key, SessionOperation::Repath) {
+            return None;
+        }
+        let (board, card) = self.boards.board_for_session(key)?;
+        Some(board.effective_folder(card).unwrap_or(""))
     }
 
     pub fn back_to_board(&mut self) -> bool {
@@ -1020,6 +1052,8 @@ impl App {
                 default_harness: board.default_harness,
                 default_model: board.default_model.clone(),
                 default_effort: board.default_effort.clone(),
+                jira: board.jira.clone(),
+                project_picker: None,
                 error: None,
                 confirm_delete: false,
             }
@@ -1038,6 +1072,8 @@ impl App {
                 default_harness: None,
                 default_model: None,
                 default_effort: None,
+                jira: None,
+                project_picker: None,
                 error: None,
                 confirm_delete: false,
             }
@@ -1128,6 +1164,7 @@ impl App {
             default_harness: ed.default_harness,
             default_model: ed.default_model.clone(),
             default_effort: ed.default_effort.clone(),
+            jira: ed.jira.clone(),
         };
         let existing_id = ed.board_id.clone();
         let now = self.now_ms();
@@ -1717,6 +1754,21 @@ impl App {
             self.toast("Couldn't remove the image", Some(e.to_string()), true);
         }
         self.boards.reload();
+    }
+
+    pub fn open_card_issue(&mut self, card_id: &str, tx: &mut Tx) {
+        let Some(issue) = self
+            .boards
+            .find_card(card_id)
+            .and_then(|(_, card)| card.issue.clone())
+        else {
+            return;
+        };
+        if self.demo.is_some() {
+            self.toast("Demo mode doesn't open other apps", None, false);
+        } else if let Err(e) = tx.open_url(&issue.url) {
+            self.toast("Couldn't open Jira", Some(e.to_string()), true);
+        }
     }
 
     pub fn open_card_image(&mut self, path: &Path, tx: &mut Tx) {
@@ -2591,6 +2643,13 @@ impl App {
             }
             return false;
         }
+        if self.boards.import.is_some() {
+            if event.key == Key::Escape {
+                self.boards.import = None;
+                return true;
+            }
+            return false;
+        }
         if event.key == Key::Escape && self.boards.inspector.is_some() {
             self.close_card_inspector();
             return true;
@@ -2953,6 +3012,74 @@ mod tests {
             .find(|c| !c.sessions.is_empty())
             .expect("a demo card with a session");
         (session_key(&card.sessions[0]), card.id.clone())
+    }
+
+    #[test]
+    fn right_click_moves_the_session_on_the_card() {
+        let mut rt = rune::App::new(crate::spec(|| demo_app(false)))
+            .headless_runtime(WINDOW, rune::Env::new(true, 1.));
+        rt.state.seed_demo_boards();
+        let (key, card) = linked_session(&rt.state);
+        rt.update(|s, _| {
+            s.open_board(s.boards.list[0].id.clone());
+            s.boards.inspector_layout = InspectorLayout::Side;
+            s.open_card_inspector(&card, false);
+        });
+        rt.frame(0.);
+        rt.settle_all();
+        rt.frame(0.);
+        let (x, y) = rt.find(&format!("card-session/{}", key.row_key())).unwrap();
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.);
+        rt.resolve_popup(Some("repath")).unwrap();
+        assert!(
+            matches!(&rt.state.dialog, Some(crate::state::Dialog::Repath {key: target, ..}) if target == &key)
+        );
+    }
+
+    #[test]
+    fn missing_worktree_offers_the_card_folder_before_moving() {
+        let mut rt = rune::App::new(crate::spec(|| demo_app(false)))
+            .headless_runtime(WINDOW, rune::Env::new(true, 1.));
+        rt.state.seed_demo_boards();
+        let (key, card) = linked_session(&rt.state);
+        let original = rt
+            .state
+            .catalog
+            .get(&key)
+            .unwrap()
+            .meta
+            .path
+            .clone()
+            .unwrap();
+        let destination = rt.state.demo.as_ref().unwrap().path().join("moved");
+        assert!(rt.state.demo_path(Path::new(&original)));
+        std::fs::rename(&original, &destination).unwrap();
+        let destination = destination.to_str().unwrap();
+        rt.update(|s, _| {
+            let board = &mut s.boards.list[0];
+            let linked = board.cards.iter_mut().find(|c| c.id == card).unwrap();
+            linked.worktree_path = None;
+            linked.folder_override = Some(destination.to_owned());
+            s.open_or_start_card(&card);
+        });
+        drain_until(&mut rt.state, |s| s.card_relocation_target(&key).is_some());
+        rt.frame(0.);
+        rt.settle_all();
+        rt.frame(0.);
+        let (x, y) = rt.find("relocate-card-session").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.);
+        let expected = rt.state.display_path(destination);
+        assert!(
+            matches!(&rt.state.dialog, Some(crate::state::Dialog::Repath {key: target, edit, ..}) if target == &key && edit.text == expected)
+        );
+        assert_eq!(
+            rt.state.catalog.get(&key).unwrap().meta.path.as_ref(),
+            Some(&original)
+        );
     }
 
     #[test]

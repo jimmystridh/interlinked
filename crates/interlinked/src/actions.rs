@@ -351,8 +351,8 @@ pub fn perform(s: &mut App, key: &SessionKey, action: &str, tx: &mut Tx) {
                 return;
             }
             let mut edit = TextEdit::new(
-                meta.path
-                    .as_deref()
+                s.card_relocation_target(key)
+                    .or(meta.path.as_deref())
                     .map(|p| s.display_path(p))
                     .unwrap_or_default(),
             );

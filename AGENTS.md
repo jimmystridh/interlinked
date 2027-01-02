@@ -62,6 +62,7 @@ crates/interlinked/src/
   interruption.rs  Turns that ended with their process, and the offer to resume
   service.rs       Window lifetime and background preferences
   jira.rs          Jira Cloud search, issue context, comments and transitions
+  jira/            Jira rich text as Markdown, full issues, and importing them onto Boards
   native.rs        Notifications and speech via the native.m macOS bridge
   dashboard.rs     Local token usage across live and archived sessions
   conversation.rs  Drafts, turn routing, pending replies, stop and approvals

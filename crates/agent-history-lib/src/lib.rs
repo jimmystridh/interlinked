@@ -68,8 +68,8 @@ pub use antigravity::AntigravityReader;
 pub use antigravity_write::AntigravityWriter;
 pub use boards::{
     profile_boards, Board, BoardCard, BoardChanges, BoardColumn, BoardConfig, BoardStore, CardEdit,
-    CardImage, CardSession, ColumnKind, NotesEdit, ProfileBoards, BOARDS_FILE,
-    MAX_CARD_IMAGE_BYTES,
+    CardImage, CardSession, ColumnKind, JiraIssue, JiraProject, NotesEdit, ProfileBoards,
+    BOARDS_FILE, MAX_CARD_IMAGE_BYTES,
 };
 pub use citations::{display_markdown, file_citation_links};
 pub use claude_desktop::{open_in_claude_desktop, resume_link, ClaudeDesktop};

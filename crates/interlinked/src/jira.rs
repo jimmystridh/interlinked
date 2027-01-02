@@ -1,3 +1,7 @@
+mod adf;
+pub mod board;
+mod details;
+
 use std::io::Read;
 use std::thread;
 use std::time::Duration;
@@ -11,6 +15,21 @@ use serde_json::{json, Value};
 use crate::state::App;
 use crate::workers::Message;
 use crate::workspace::Panel;
+
+const MAX_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_DESCRIPTION_CHARS: usize = 16_000;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+const PANEL_PAGE: Page = Page {
+    size: 20,
+    fields: &["summary", "status", "assignee", "description"],
+};
+
+/// How many issues to ask for at a time, and what to read of each.
+struct Page {
+    size: usize,
+    fields: &'static [&'static str],
+}
 
 #[cfg(target_os = "macos")]
 mod keychain {
@@ -129,37 +148,18 @@ fn issue_key(text: &str) -> bool {
     })
 }
 
-fn plain(node: &Value, out: &mut String) {
-    if out.len() >= 16000 {
-        return;
-    }
-    let kind = node["type"].as_str().unwrap_or("");
-    match kind {
-        "text" => out.push_str(node["text"].as_str().unwrap_or_default()),
-        "hardBreak" => out.push('\n'),
-        "mention" => out.push_str(node["attrs"]["text"].as_str().unwrap_or_default()),
-        "inlineCard" => out.push_str(node["attrs"]["url"].as_str().unwrap_or_default()),
-        _ => {}
-    }
-    if let Some(content) = node["content"].as_array() {
-        for child in content {
-            plain(child, out);
-        }
-    }
-    if matches!(kind, "paragraph" | "heading" | "codeBlock" | "listItem") {
-        out.push('\n');
-    }
+fn issue_url(host: &str, key: &str) -> String {
+    format!("https://{host}/browse/{key}")
 }
 
 impl Issue {
     pub fn parse(host: &str, v: &Value) -> Option<Self> {
         let key = v["key"].as_str().filter(|s| issue_key(s))?;
         let fields = &v["fields"];
-        let mut description = String::new();
-        plain(&fields["description"], &mut description);
+        let description = adf::markdown(&fields["description"], 0);
         Some(Self {
             key: key.to_owned(),
-            url: format!("https://{host}/browse/{key}"),
+            url: issue_url(host, key),
             summary: fields["summary"].as_str()?.into(),
             status: fields["status"]["name"]
                 .as_str()
@@ -169,7 +169,7 @@ impl Issue {
                 .as_str()
                 .unwrap_or("Unassigned")
                 .into(),
-            description: description.trim().chars().take(16000).collect(),
+            description: description.chars().take(MAX_DESCRIPTION_CHARS).collect(),
         })
     }
     pub fn draft(&self) -> String {
@@ -230,6 +230,16 @@ fn query(text: &str) -> String {
     format!("text ~ {} ORDER BY updated DESC", json!(text))
 }
 
+/// The whole body, or `None` when it is longer than `limit`.
+fn read_up_to(response: ureq::Response, limit: u64) -> Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(limit + 1)
+        .read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= limit).then_some(bytes))
+}
+
 struct Client {
     root: String,
     host: String,
@@ -237,6 +247,13 @@ struct Client {
 }
 
 impl Client {
+    /// Reads the account's token from the Keychain, which may ask the user.
+    fn sign_in(account: &Account, profile: &str) -> Result<Self> {
+        let token = keychain::read(&account.name(profile))
+            .ok_or_else(|| anyhow!("Set the Jira token in Account or unlock your Keychain."))?;
+        Ok(Self::connect(account, &token))
+    }
+
     fn connect(account: &Account, token: &str) -> Self {
         Self {
             root: format!("https://{}/rest/api/3", account.host),
@@ -252,14 +269,31 @@ impl Client {
         self.request(if data.is_some() { "POST" } else { "GET" }, path, data)
     }
     fn request(&self, method: &str, path: &str, data: Option<Value>) -> Result<Value> {
+        let response = self.call(method, path, data, "application/json", REQUEST_TIMEOUT)?;
+        if response.status() == 204 {
+            return Ok(Value::Null);
+        }
+        let bytes = read_up_to(response, MAX_RESPONSE_BYTES)?
+            .ok_or_else(|| anyhow!("Jira response too large. Narrow the search."))?;
+        serde_json::from_slice(&bytes).map_err(|_| anyhow!("Unexpected Jira response."))
+    }
+
+    fn call(
+        &self,
+        method: &str,
+        path: &str,
+        data: Option<Value>,
+        accept: &str,
+        timeout: Duration,
+    ) -> Result<ureq::Response> {
         let agent = ureq::AgentBuilder::new()
             .redirects(0)
-            .timeout(Duration::from_secs(20))
+            .timeout(timeout)
             .build();
         let request = agent
             .request(method, &format!("{}{path}", self.root))
             .set("Authorization", &self.auth)
-            .set("Accept", "application/json");
+            .set("Accept", accept);
         let response = match data {
             Some(data) => request
                 .set("Content-Type", "application/json")
@@ -283,48 +317,45 @@ impl Client {
             (200..300).contains(&response.status()),
             "Jira redirected the request. Check the site."
         );
-        if response.status() == 204 {
-            return Ok(Value::Null);
-        }
-        let mut bytes = Vec::new();
-        response
-            .into_reader()
-            .take(4_194_305)
-            .read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() <= 4_194_304,
-            "Jira response too large. Narrow the search."
-        );
-        serde_json::from_slice(&bytes).map_err(|_| anyhow!("Unexpected Jira response."))
+        Ok(response)
     }
 
-    fn search(&self, text: String, page: Option<String>) -> Result<Response> {
-        let mut payload = json!({"jql":query(&text),"maxResults":20,"fields":["summary","status","assignee","description"]});
-        if let Some(p) = &page {
-            payload["nextPageToken"] = json!(p);
+    /// One page of issues, and where the next one starts.
+    fn find(
+        &self,
+        jql: &str,
+        from: Option<&str>,
+        page: Page,
+    ) -> Result<(Vec<Issue>, Option<String>)> {
+        let mut payload = json!({"jql":jql,"maxResults":page.size,"fields":page.fields});
+        if let Some(from) = from {
+            payload["nextPageToken"] = json!(from);
         }
         let data = self.send("/search/jql", Some(payload))?;
         let rows = data["issues"]
             .as_array()
             .ok_or_else(|| anyhow!("Missing Jira issues."))?
             .iter()
-            .take(20)
+            .take(page.size)
             .filter_map(|v| Issue::parse(&self.host, v))
             .collect();
         let token = data["nextPageToken"]
             .as_str()
             .filter(|v| !v.is_empty())
             .map(str::to_string);
-        Ok(if page.is_some() {
-            Response::More(rows, token)
-        } else {
-            Response::Results(rows, token)
-        })
+        Ok((rows, token))
     }
+
     fn run(&self, action: Action) -> Result<Response> {
         match action {
-            Action::Search(text) => self.search(text, None),
-            Action::Next(text, page) => self.search(text, Some(page)),
+            Action::Search(text) => {
+                let (issues, next) = self.find(&query(&text), None, PANEL_PAGE)?;
+                Ok(Response::Results(issues, next))
+            }
+            Action::Next(text, page) => {
+                let (issues, next) = self.find(&query(&text), Some(&page), PANEL_PAGE)?;
+                Ok(Response::More(issues, next))
+            }
             Action::Comments(key) => {
                 ensure!(issue_key(&key), "Invalid issue key.");
                 let data = self.send(
@@ -338,8 +369,7 @@ impl Client {
                         .iter()
                         .take(30)
                         .map(|c| {
-                            let mut text = String::new();
-                            plain(&c["body"], &mut text);
+                            let text = adf::markdown(&c["body"], 0);
                             format!(
                                 "{} · {}\n{}",
                                 c["author"]["displayName"].as_str().unwrap_or("Unknown"),
@@ -349,7 +379,7 @@ impl Client {
                                     .chars()
                                     .take(10)
                                     .collect::<String>(),
-                                text.trim().chars().take(3500).collect::<String>()
+                                text.chars().take(3500).collect::<String>()
                             )
                         })
                         .collect(),
@@ -552,9 +582,14 @@ impl App {
         }
     }
 
+    fn jira_blocker(&self) -> Option<&'static str> {
+        (self.demo.is_some() || !cfg!(target_os = "macos"))
+            .then_some("Jira access requires the Mac app outside demo mode.")
+    }
+
     fn jira_available(&mut self) -> bool {
-        if self.demo.is_some() || !cfg!(target_os = "macos") {
-            self.jira.message = Some("Jira access requires the Mac app outside demo mode.".into());
+        if let Some(blocker) = self.jira_blocker() {
+            self.jira.message = Some(blocker.into());
             return false;
         }
         !self.jira.loading
@@ -615,7 +650,9 @@ impl App {
         self.jira.account = Some(account);
         self.jira.editing = false;
         self.jira.issues.clear();
-        self.search_jira();
+        if !self.resume_board_jira() {
+            self.search_jira();
+        }
     }
 
     pub fn toggle_jira_view(&mut self, query: String) {
@@ -688,7 +725,7 @@ impl App {
             self.jira.searched = query.clone();
             self.jira.next = None;
         }
-        let name = account.name(&self.providers.active.id);
+        let profile = self.providers.active.id.clone();
         self.jira.loading = true;
         self.jira.message = None;
         self.jira.pending = None;
@@ -698,15 +735,12 @@ impl App {
             let result = (|| -> Result<Response> {
                 if matches!(action, Action::Forget) {
                     ensure!(
-                        keychain::forget(&name),
+                        keychain::forget(&account.name(&profile)),
                         "Unable to remove the token from Keychain."
                     );
                     return Ok(Response::Forgotten);
                 }
-                let token = keychain::read(&name).ok_or_else(|| {
-                    anyhow!("Set the Jira token in Account or unlock your Keychain.")
-                })?;
-                Client::connect(&account, &token).run(action)
+                Client::sign_in(&account, &profile)?.run(action)
             })();
             out.send(Message::Jira(result.map_err(|e| {
                 if writing {

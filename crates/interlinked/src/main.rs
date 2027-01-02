@@ -200,7 +200,7 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
-    if s.boards.editor.is_some() || s.boards.capture.is_some() || s.boards.link_picker.is_some() {
+    if s.boards.dialog_open() && !s.jira_covers_board_dialog() {
         return s.handle_board_key(event, tx);
     }
     if s.commands.is_some() {

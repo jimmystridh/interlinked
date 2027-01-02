@@ -266,7 +266,7 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
             Binding {
                 command: Command::Repath,
                 description: "Move to directory",
-                keys: &[Keys::Typed("p")],
+                keys: &[Keys::Modified('l', CMD | ALT)],
             },
             Binding {
                 command: Command::CopyTo,
@@ -1012,7 +1012,7 @@ impl App {
                 query.split_whitespace().all(|word| {
                     label.contains(word)
                         || (b.command == Command::Repath
-                            && "change working directory folder repath".contains(word))
+                            && "change working directory folder repath relocate".contains(word))
                 })
             })
             .collect::<Vec<_>>();
@@ -1176,6 +1176,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn moving_a_session_requires_option_command_l() {
+        assert_eq!(command_for(&typed("p", false)), None);
+        let relocate = KeyEvent {
+            key: Key::Command('l'),
+            mods: Mods {
+                cmd: true,
+                alt: true,
+                ..Mods::default()
+            },
+        };
+        assert_eq!(command_for(&relocate), Some(Command::Repath));
     }
 
     #[test]

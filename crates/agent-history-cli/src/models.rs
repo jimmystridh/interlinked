@@ -1,6 +1,6 @@
 use agent_history_lib::{
-    display_markdown, short_path, CardImage, CardSession, Harness, Part, Role, TokenUsage,
-    ToolStatus, Turn,
+    display_markdown, short_path, CardImage, CardSession, Harness, JiraIssue, Part, Role,
+    TokenUsage, ToolStatus, Turn,
 };
 use anyhow::Result;
 use serde::Serialize;
@@ -637,6 +637,9 @@ pub struct CardOutput {
     pub folder: Option<String>,
     pub notes: String,
     pub images: Vec<CardImage>,
+    /// The Jira issue it was imported from.
+    #[serde(rename = "jira", skip_serializing_if = "Option::is_none")]
+    pub issue: Option<JiraIssue>,
     pub sessions: Vec<CardSession>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_path: Option<String>,
@@ -664,6 +667,9 @@ impl Formattable for CardOutput {
             card.column,
             self.columns.join(", ")
         ));
+        if let Some(issue) = &self.issue {
+            out.push_str(&format!("- **Jira:** [{}]({})\n", issue.key, issue.url));
+        }
         if let Some(folder) = &self.folder {
             out.push_str(&format!("- **Folder:** `{folder}`\n"));
         }
