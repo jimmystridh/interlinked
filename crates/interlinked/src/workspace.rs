@@ -129,6 +129,8 @@ pub struct Record {
     pub steering: Option<Draft>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending_rename: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pending_rename_silent: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steering_index: Option<usize>,
 }
@@ -862,6 +864,7 @@ impl App {
                 c.record.start = None;
                 c.record.scratch = r.scratch.clone();
                 c.record.pending_rename = r.pending_rename.clone();
+                c.record.pending_rename_silent = r.pending_rename_silent;
                 self.composers.insert(native.clone(), c);
             }
             if let Some(

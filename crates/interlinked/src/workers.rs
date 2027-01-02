@@ -181,6 +181,7 @@ pub enum Message {
         key: SessionKey,
         name: String,
         queued: bool,
+        silent: bool,
         result: Result<(), RenameFailure>,
     },
     Blocker {
@@ -946,7 +947,14 @@ impl Workers {
         });
     }
 
-    pub fn rename(&self, key: SessionKey, meta: ConversationMeta, name: String, queued: bool) {
+    pub fn rename(
+        &self,
+        key: SessionKey,
+        meta: ConversationMeta,
+        name: String,
+        queued: bool,
+        silent: bool,
+    ) {
         let history = self.history.clone();
         let outbox = self.outbox();
         thread::spawn(move || {
@@ -965,6 +973,7 @@ impl Workers {
                 key,
                 name,
                 queued,
+                silent,
                 result,
             });
         });

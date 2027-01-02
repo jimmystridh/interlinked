@@ -122,8 +122,9 @@ copies in `card-images/` beside `boards.sqlite`. Paste one in the drawer's title
 or notes, or on the board for the selected card. Drop files on a card or the
 drawer, or choose them with the button above the notes. Text copied with a
 picture of itself pastes as text. Thumbnails sit under the notes: clicking one
-opens it, and × asks once before deleting the copy. Starting a card attaches its
-images to the first prompt and adds the card's id.
+opens it, and × asks once before deleting the copy. Starting a card gives the
+new Session the card's title, attaches its images to the first prompt and adds
+the card's id.
 
 Agents read and change cards with `ah card`, and the open app follows their
 changes. Text an agent appends joins what the user is typing. For any other

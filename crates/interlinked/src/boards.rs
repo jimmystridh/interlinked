@@ -1803,6 +1803,7 @@ impl App {
         let Some((board, card)) = self.boards.find_card(card_id) else {
             return;
         };
+        let title = card.title.trim().to_owned();
         let prompt = card_prompt(board, card);
         let images: Vec<PathBuf> = card.images.iter().map(|image| image.path.clone()).collect();
         let in_backlog = board
@@ -1826,6 +1827,7 @@ impl App {
         }
 
         let key = self.create_local(cwd.clone(), choice, None, None, None, prompt);
+        self.set_initial_title(&key, &title);
         if !images.is_empty() {
             self.attach_files(&key, images);
         }
@@ -2681,6 +2683,135 @@ mod tests {
         let shown = format!("ah card show {}", &card.id[..8]);
         let typed = &app.composers[app.selected.as_ref().unwrap()].draft.text;
         assert!(typed.starts_with(&card.title) && typed.contains(&shown));
+    }
+
+    #[test]
+    fn starting_a_card_gives_the_new_session_the_cards_title_and_persists_it() {
+        use crate::runner::Update;
+
+        let mut app = demo_app(false);
+        app.seed_demo_boards();
+        let board_id = app.boards.list[0].id.clone();
+        let card = app.boards.list[0].cards[0].clone();
+        let target = app
+            .catalog
+            .live()
+            .entries()
+            .find(|e| e.meta.harness == Harness::Codex)
+            .expect("a demo Codex session")
+            .key();
+
+        app.open_board(board_id);
+        app.open_card_inspector(&card.id, true);
+        app.boards.inspector.as_mut().unwrap().start_harness = Harness::Codex;
+        app.start_card_session(false);
+
+        let local = app.selected.clone().expect("session opened");
+        assert!(app.work.local(&local));
+        assert_eq!(app.pending_rename(&local), Some(card.title.as_str()));
+        assert_eq!(
+            app.catalog.get(&local).map(|e| e.title.as_str()),
+            Some(card.title.as_str())
+        );
+        assert_eq!(
+            app.open.as_ref().and_then(|o| o.meta.title()),
+            Some(card.title.as_str())
+        );
+        assert!(
+            app.toasts.is_empty(),
+            "starting a card should not toast a queued rename"
+        );
+
+        app.work.flush().unwrap();
+        let restored = crate::workspace::Workspace::load(&app.roots.data_dir, app.workers.outbox());
+        let saved = &restored.records[&local.row_key()];
+        assert_eq!(saved.pending_rename.as_deref(), Some(card.title.as_str()));
+        assert!(saved.pending_rename_silent);
+
+        let c = app.composers.get_mut(&local).unwrap();
+        c.generation = 1;
+        c.cancel = Some(tokio::sync::watch::channel(false).0);
+        assert!(app.turn_update(local.clone(), 1, Update::Bound(target.id.clone())));
+        assert!(app.turn_update(local.clone(), 1, Update::Finished(Ok(()))));
+
+        app.reload_catalog_now();
+        assert!(!app.work.local(&local));
+        assert_eq!(
+            app.catalog.get(&target).map(|e| e.title.as_str()),
+            Some(card.title.as_str())
+        );
+        drain_until(&mut app, |s| {
+            !s.renaming.contains_key(&target) && s.pending_rename(&target).is_none()
+        });
+
+        let renamed = app
+            .history()
+            .list_sessions(Some(Harness::Codex))
+            .into_iter()
+            .find(|m| m.id == target.id)
+            .unwrap();
+        assert_eq!(renamed.title(), Some(card.title.as_str()));
+        assert!(
+            app.toasts.iter().all(|t| !t.title.starts_with("Renamed")),
+            "automatic card title persistence should not show a rename toast"
+        );
+    }
+
+    #[test]
+    fn manually_renaming_a_card_session_overrides_the_card_title_and_announces() {
+        use crate::runner::Update;
+
+        let mut app = demo_app(false);
+        app.seed_demo_boards();
+        let board_id = app.boards.list[0].id.clone();
+        let card = app.boards.list[0].cards[0].clone();
+        let target = app
+            .catalog
+            .live()
+            .entries()
+            .find(|e| e.meta.harness == Harness::Codex)
+            .expect("a demo Codex session")
+            .key();
+
+        app.open_board(board_id);
+        app.open_card_inspector(&card.id, true);
+        app.boards.inspector.as_mut().unwrap().start_harness = Harness::Codex;
+        app.start_card_session(false);
+
+        let local = app.selected.clone().expect("session opened");
+        app.request_rename(&local, "Custom session title");
+        assert_eq!(app.pending_rename(&local), Some("Custom session title"));
+        assert_eq!(
+            app.catalog.get(&local).map(|e| e.title.as_str()),
+            Some("Custom session title")
+        );
+        assert_eq!(
+            app.toasts.last().map(|t| t.title.as_str()),
+            Some("Rename queued")
+        );
+
+        let c = app.composers.get_mut(&local).unwrap();
+        c.generation = 1;
+        c.cancel = Some(tokio::sync::watch::channel(false).0);
+        assert!(app.turn_update(local.clone(), 1, Update::Bound(target.id.clone())));
+        assert!(app.turn_update(local.clone(), 1, Update::Finished(Ok(()))));
+
+        app.reload_catalog_now();
+        drain_until(&mut app, |s| {
+            !s.renaming.contains_key(&target) && s.pending_rename(&target).is_none()
+        });
+
+        let renamed = app
+            .history()
+            .list_sessions(Some(Harness::Codex))
+            .into_iter()
+            .find(|m| m.id == target.id)
+            .unwrap();
+        assert_eq!(renamed.title(), Some("Custom session title"));
+        assert!(app
+            .toasts
+            .iter()
+            .any(|t| t.title == "Renamed to “Custom session title”"));
     }
 
     #[test]

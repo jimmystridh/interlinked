@@ -2050,6 +2050,7 @@ mod tests {
                         key,
                         name: "First name".into(),
                         queued: true,
+                        silent: false,
                         result: Ok(()),
                     });
                 s.drain();

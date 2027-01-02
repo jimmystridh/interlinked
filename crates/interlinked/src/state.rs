@@ -1002,8 +1002,9 @@ impl App {
                 key,
                 name,
                 queued,
+                silent,
                 result,
-            } => self.apply_rename_done(key, name, queued, result),
+            } => self.apply_rename_done(key, name, queued, silent, result),
             Message::RemoteMove { name, id, outcome } => {
                 if self
                     .computers
@@ -2328,10 +2329,23 @@ impl App {
             .filter(|name| !name.is_empty())
     }
 
+    fn pending_rename_silent(&self, key: &SessionKey) -> bool {
+        self.work
+            .records
+            .get(&key.row_key())
+            .is_some_and(|r| r.pending_rename_silent)
+    }
+
     pub(crate) fn set_pending_rename(&mut self, key: &SessionKey, name: Option<String>) {
+        self.set_pending_rename_with(key, name, false);
+    }
+
+    fn set_pending_rename_with(&mut self, key: &SessionKey, name: Option<String>, silent: bool) {
+        let silent = name.is_some() && silent;
         self.rename_retry_after.remove(key);
         if let Some(c) = self.composers.get_mut(key) {
             c.record.pending_rename = name;
+            c.record.pending_rename_silent = silent;
             self.save_draft(key);
         } else {
             let mut record = self
@@ -2341,8 +2355,22 @@ impl App {
                 .cloned()
                 .unwrap_or_default();
             record.pending_rename = name;
+            record.pending_rename_silent = silent;
             self.work.set(key, Some(record));
             self.remote.notify(false);
+        }
+    }
+
+    /// Gives a newly created local Session an initial title and queues it to
+    /// persist once the native Session settles, without a rename toast.
+    pub(crate) fn set_initial_title(&mut self, key: &SessionKey, title: &str) {
+        let title = title.trim();
+        if title.is_empty() || !self.supports(key, SessionOperation::Rename) {
+            return;
+        }
+        self.set_pending_rename_with(key, Some(title.to_string()), true);
+        if self.catalog.set_title(key, title) {
+            self.refresh_open_meta();
         }
     }
 
@@ -2371,7 +2399,7 @@ impl App {
         }
         self.rename_retry_after.remove(key);
         self.renaming.insert(key.clone(), name.clone());
-        self.workers.rename(key.clone(), meta, name, false);
+        self.workers.rename(key.clone(), meta, name, false, false);
     }
 
     pub fn drain_pending_renames(&mut self) {
@@ -2382,19 +2410,20 @@ impl App {
             .filter_map(|entry| {
                 let key = entry.key();
                 let name = self.pending_rename(&key)?.to_string();
+                let silent = self.pending_rename_silent(&key);
                 (!self.rename_waits(&key)
                     && self.supports(&key, SessionOperation::Rename)
                     && self
                         .rename_retry_after
                         .get(&key)
                         .is_none_or(|&at| self.clock >= at))
-                .then(|| (key, name, entry.meta.clone()))
+                .then(|| (key, name, silent, entry.meta.clone()))
             })
             .collect();
-        for (key, name, meta) in ready {
+        for (key, name, silent, meta) in ready {
             self.rename_retry_after.remove(&key);
             self.renaming.insert(key.clone(), name.clone());
-            self.workers.rename(key, meta, name, true);
+            self.workers.rename(key, meta, name, true, silent);
         }
     }
 
@@ -2403,10 +2432,12 @@ impl App {
         key: SessionKey,
         name: String,
         queued: bool,
+        silent: bool,
         result: Result<(), RenameFailure>,
     ) -> bool {
         self.renaming.remove(&key);
         let pending = self.pending_rename(&key).map(str::to_owned);
+        let announce = !silent || !self.pending_rename_silent(&key);
         match result {
             Ok(()) => {
                 if pending.is_some() && pending.as_deref() != Some(name.as_str()) {
@@ -2419,7 +2450,9 @@ impl App {
                 if self.catalog.set_title(&key, &name) {
                     self.refresh_open_meta();
                 }
-                self.toast(&format!("Renamed to “{name}”"), None, false);
+                if announce {
+                    self.toast(&format!("Renamed to “{name}”"), None, false);
+                }
                 self.workers.refresh_catalog(self.scope);
             }
             Err(error) => {
