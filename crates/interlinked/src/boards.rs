@@ -4,12 +4,13 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use agent_history_lib::{
-    Activity, Board, BoardCard, BoardConfig, BoardStore, CardEdit, CardImage, CardSession,
-    ColumnKind, Harness, JiraProject, NotesEdit, SessionOperation, SessionScope, BOARDS_FILE,
-    MAX_CARD_IMAGE_BYTES,
+    Activity, AgentHistory, Board, BoardCard, BoardConfig, BoardStore, CardEdit, CardImage,
+    CardSession, ColumnKind, Harness, JiraProject, NotesEdit, SessionOperation, SessionScope,
+    BOARDS_FILE, MAX_CARD_IMAGE_BYTES,
 };
 use interlinked_host::source::{self, trees, Request, Response};
 use rune::{Key, KeyEvent, TextEdit, Tx};
@@ -96,6 +97,7 @@ pub struct CardInspector {
     saved_title: String,
     saved_notes: String,
     pub start_open: bool,
+    pub start_computer: Option<String>,
     pub start_folder: TextEdit,
     pub start_use_worktree: bool,
     pub start_reuse_worktree: bool,
@@ -260,7 +262,9 @@ pub struct BoardEditor {
     pub name: TextEdit,
     pub folders: Vec<String>,
     pub new_folder: TextEdit,
+    pub new_folder_computer: Option<String>,
     pub default_folder: Option<String>,
+    pub default_computer: Option<String>,
     pub default_worktree: bool,
     pub default_harness: Option<Harness>,
     pub default_model: Option<String>,
@@ -291,9 +295,21 @@ pub struct WorktreeCreated {
     pub token: Uuid,
     pub board_id: String,
     pub card_id: String,
+    pub computer: Option<String>,
     pub choice: Choice,
     pub immediate: bool,
     pub result: Result<trees::Tree, String>,
+}
+
+pub struct BoardScratchCreated {
+    pub token: Uuid,
+    pub board_id: String,
+    pub card_id: String,
+    pub scratch_id: Uuid,
+    pub computer: String,
+    pub choice: Choice,
+    pub immediate: bool,
+    pub result: Result<String, String>,
 }
 
 pub struct WorktreeRemoved {
@@ -533,13 +549,61 @@ fn pasted_images(data: &rune::ClipboardContent) -> Vec<NewImage> {
         .collect()
 }
 
+pub fn location_for(computer: Option<&str>, folder: &str) -> String {
+    let trimmed = folder.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if crate::computers::split(trimmed).is_some() {
+        return trimmed.to_owned();
+    }
+    match computer {
+        Some(dest) => format!("ssh://{dest}/{trimmed}"),
+        None => trimmed.to_owned(),
+    }
+}
+
+pub fn board_default_computer(board: &Board, card: Option<&BoardCard>) -> Option<String> {
+    if let Some(override_folder) = card
+        .and_then(|c| c.folder_override.as_deref())
+        .filter(|p| !p.trim().is_empty())
+    {
+        return crate::computers::split(override_folder).map(|(host, _)| host.to_owned());
+    }
+    board.default_computer.clone().or_else(|| {
+        board
+            .default_folder
+            .as_deref()
+            .or_else(|| board.folders.first().map(String::as_str))
+            .and_then(crate::computers::split)
+            .map(|(host, _)| host.to_owned())
+    })
+}
+
+/// A discarded draft keeps its worktree in use until the save reaches the disk.
+fn remove_card_worktree(
+    history: &AgentHistory,
+    drafts_saved: &mpsc::Receiver<Result<(), String>>,
+    id: Uuid,
+) -> anyhow::Result<()> {
+    drafts_saved.recv()?.map_err(anyhow::Error::msg)?;
+    trees::discard(history, id)
+}
+
 /// The card's text, then where the agent finds the card itself.
-fn card_prompt(board: &Board, card: &BoardCard) -> String {
+fn card_prompt(board: &Board, card: &BoardCard, remote: bool) -> String {
     let id = card.id.get(..8).unwrap_or(&card.id);
-    let reference = format!(
-        "This is card {id} on my Interlinked board “{}” (`ah card show {id}`).",
-        board.name
-    );
+    let reference = if remote {
+        format!(
+            "This is card {id} on my Interlinked board “{}”.",
+            board.name
+        )
+    } else {
+        format!(
+            "This is card {id} on my Interlinked board “{}” (`ah card show {id}`).",
+            board.name
+        )
+    };
     [card.title.as_str(), card.notes.trim(), &reference]
         .into_iter()
         .filter(|part| !part.is_empty())
@@ -586,6 +650,7 @@ impl App {
                 name: "Interlinked".into(),
                 folders: vec![demo_repo.clone()],
                 default_folder: Some(demo_repo.clone()),
+                default_computer: None,
                 default_worktree: true,
                 default_harness: Some(Harness::Codex),
                 default_model: None,
@@ -716,6 +781,7 @@ impl App {
                 name: "Visma administration".into(),
                 folders: vec![],
                 default_folder: None,
+                default_computer: None,
                 default_worktree: false,
                 default_harness: Some(Harness::Claude),
                 default_model: None,
@@ -761,6 +827,7 @@ impl App {
                 name: "First Term".into(),
                 folders: vec![demo_repo.clone(), second_folder],
                 default_folder: Some(demo_repo),
+                default_computer: None,
                 default_worktree: true,
                 default_harness: None,
                 default_model: None,
@@ -953,12 +1020,15 @@ impl App {
         let editor = if let Some(board) = board_id.and_then(|id| self.boards.board(id)) {
             let mut name = TextEdit::new(&board.name);
             name.focused = true;
+            let default_computer = board_default_computer(board, None);
             BoardEditor {
                 board_id: Some(board.id.clone()),
                 name,
                 folders: board.folders.clone(),
                 new_folder: TextEdit::new(""),
+                new_folder_computer: default_computer.clone(),
                 default_folder: board.default_folder.clone(),
+                default_computer,
                 default_worktree: board.default_worktree,
                 default_harness: board.default_harness,
                 default_model: board.default_model.clone(),
@@ -976,7 +1046,9 @@ impl App {
                 name,
                 folders: Vec::new(),
                 new_folder: TextEdit::new(""),
+                new_folder_computer: None,
                 default_folder: None,
+                default_computer: None,
                 default_worktree: true,
                 default_harness: None,
                 default_model: None,
@@ -991,18 +1063,22 @@ impl App {
     }
 
     pub fn editor_add_folder(&mut self, path: String) {
-        let trimmed = path.trim().to_owned();
-        if trimmed.is_empty() {
-            return;
-        }
         let Some(ed) = self.boards.editor.as_mut() else {
             return;
         };
-        if !ed.folders.iter().any(|p| p == &trimmed) {
-            ed.folders.push(trimmed.clone());
+        let location = location_for(ed.new_folder_computer.as_deref(), &path);
+        if location.is_empty() {
+            return;
+        }
+        if !ed.folders.iter().any(|p| p == &location) {
+            ed.folders.push(location.clone());
         }
         if ed.default_folder.is_none() {
-            ed.default_folder = Some(trimmed);
+            ed.default_folder = Some(location.clone());
+            if ed.default_computer.is_none() {
+                ed.default_computer =
+                    crate::computers::split(&location).map(|(host, _)| host.to_owned());
+            }
         }
         ed.new_folder = TextEdit::new("");
         ed.error = None;
@@ -1018,14 +1094,43 @@ impl App {
         }
     }
 
+    pub fn editor_set_default_folder(&mut self, path: String) {
+        let Some(ed) = self.boards.editor.as_mut() else {
+            return;
+        };
+        ed.default_computer = crate::computers::split(&path).map(|(host, _)| host.to_owned());
+        ed.default_folder = Some(path);
+    }
+
+    pub fn editor_set_default_computer(&mut self, dest: Option<String>) {
+        let Some(ed) = self.boards.editor.as_mut() else {
+            return;
+        };
+        ed.default_computer = dest.clone();
+        ed.new_folder_computer = dest.clone();
+        let current_matches = ed
+            .default_folder
+            .as_deref()
+            .is_some_and(|f| crate::computers::split(f).map(|(host, _)| host) == dest.as_deref());
+        if !current_matches {
+            if let Some(matching) = ed
+                .folders
+                .iter()
+                .find(|f| crate::computers::split(f).map(|(host, _)| host) == dest.as_deref())
+            {
+                ed.default_folder = Some(matching.clone());
+            }
+        }
+    }
+
     pub fn save_board_editor(&mut self) {
         let Some(ed) = self.boards.editor.as_ref() else {
             return;
         };
         let mut folders = ed.folders.clone();
-        let pending = ed.new_folder.text.trim();
-        if !pending.is_empty() && !folders.iter().any(|p| p == pending) {
-            folders.push(pending.to_owned());
+        let pending = location_for(ed.new_folder_computer.as_deref(), &ed.new_folder.text);
+        if !pending.is_empty() && !folders.iter().any(|p| p == &pending) {
+            folders.push(pending);
         }
         let default_folder = ed
             .default_folder
@@ -1035,6 +1140,7 @@ impl App {
             name: ed.name.text.clone(),
             folders,
             default_folder,
+            default_computer: ed.default_computer.clone(),
             default_worktree: ed.default_worktree,
             default_harness: ed.default_harness,
             default_model: ed.default_model.clone(),
@@ -1184,25 +1290,194 @@ impl App {
         self.boards.selected_card = Some(card_id);
     }
 
+    fn resolve_board_folder_for_computer(
+        &self,
+        board: &Board,
+        card: Option<&BoardCard>,
+        dest: Option<&str>,
+        current_folder: Option<&str>,
+    ) -> String {
+        let on_dest = |path: &str| -> Option<String> {
+            match (crate::computers::split(path), dest) {
+                (Some((host, cwd)), Some(target)) if host == target => Some(cwd.to_owned()),
+                (None, None) if !path.trim().is_empty() => Some(path.trim().to_owned()),
+                _ => None,
+            }
+        };
+        if let Some(cwd) = card
+            .and_then(|c| c.folder_override.as_deref())
+            .and_then(on_dest)
+        {
+            return cwd;
+        }
+        if let Some(cwd) = board.default_folder.as_deref().and_then(on_dest) {
+            return cwd;
+        }
+        if let Some(cwd) = board.folders.iter().find_map(|f| on_dest(f)) {
+            return cwd;
+        }
+        let reference = current_folder
+            .filter(|p| !p.trim().is_empty())
+            .or_else(|| card.and_then(|c| board.effective_folder(c)))
+            .or(board.default_folder.as_deref())
+            .or_else(|| board.folders.first().map(String::as_str));
+        if let Some(matched) =
+            reference.and_then(|ref_path| self.matching_folder_on(ref_path, dest))
+        {
+            return matched;
+        }
+        if !board.folders.is_empty() || reference.is_some() {
+            if let Some(host) = dest.and_then(|d| self.computers.hosts.get(d)) {
+                return host.home.clone();
+            }
+        }
+        String::new()
+    }
+
+    fn card_start_harness(
+        &self,
+        board: &Board,
+        location: &str,
+        dest: Option<&str>,
+        preferred: Option<Harness>,
+    ) -> Harness {
+        let model_default = (!location.is_empty())
+            .then(|| {
+                self.models
+                    .default_choice(self.project_folder(location))
+                    .map(|c| c.id.harness)
+            })
+            .flatten();
+        let candidates = [
+            preferred,
+            board.default_harness,
+            model_default,
+            Some(Harness::Codex),
+        ];
+        if let Some(providers) = dest
+            .and_then(|d| self.computers.hosts.get(d))
+            .map(|c| c.providers.as_slice())
+            .filter(|p| !p.is_empty())
+        {
+            candidates
+                .into_iter()
+                .flatten()
+                .find(|h| providers.contains(h))
+                .unwrap_or(providers[0])
+        } else {
+            candidates
+                .into_iter()
+                .flatten()
+                .next()
+                .unwrap_or(Harness::Codex)
+        }
+    }
+
+    pub fn set_card_start_computer(&mut self, dest: Option<String>) {
+        let Some((card_id, current_folder, current_harness)) =
+            self.boards.inspector.as_ref().map(|i| {
+                (
+                    i.card_id.clone(),
+                    i.start_folder.text.trim().to_owned(),
+                    i.start_harness,
+                )
+            })
+        else {
+            return;
+        };
+        let Some((board, card)) = self.boards.find_card(&card_id) else {
+            return;
+        };
+        let board = board.clone();
+        let card = card.clone();
+        let folder = self.resolve_board_folder_for_computer(
+            &board,
+            Some(&card),
+            dest.as_deref(),
+            Some(&current_folder),
+        );
+        let location = location_for(dest.as_deref(), &folder);
+        let harness =
+            self.card_start_harness(&board, &location, dest.as_deref(), Some(current_harness));
+        let use_wt = if dest.is_some() {
+            board.default_worktree && !folder.is_empty()
+        } else {
+            board.default_worktree && is_git_repo(&folder)
+        };
+        if let Some(insp) = self.boards.inspector.as_mut() {
+            insp.start_computer = dest;
+            insp.start_folder = TextEdit::new(&folder);
+            insp.start_use_worktree = use_wt;
+            insp.start_harness = harness;
+        }
+    }
+
+    pub fn set_card_start_folder(&mut self, location: &str) {
+        let (dest, plain) = match crate::computers::split(location) {
+            Some((host, cwd)) => (Some(host.to_owned()), cwd.to_owned()),
+            None => (None, location.trim().to_owned()),
+        };
+        let Some((card_id, current_harness)) = self
+            .boards
+            .inspector
+            .as_ref()
+            .map(|i| (i.card_id.clone(), i.start_harness))
+        else {
+            return;
+        };
+        let Some((board, _)) = self.boards.find_card(&card_id) else {
+            return;
+        };
+        let board = board.clone();
+        let full = location_for(dest.as_deref(), &plain);
+        let harness =
+            self.card_start_harness(&board, &full, dest.as_deref(), Some(current_harness));
+        let use_wt = if dest.is_some() {
+            board.default_worktree && !plain.is_empty()
+        } else {
+            is_git_repo(&plain)
+        };
+        if let Some(insp) = self.boards.inspector.as_mut() {
+            insp.start_computer = dest;
+            insp.start_folder = TextEdit::new(&plain);
+            insp.start_use_worktree = use_wt;
+            insp.start_harness = harness;
+        }
+    }
+
     pub fn open_card_inspector(&mut self, card_id: &str, open_start: bool) {
         self.save_inspector_edits();
         let Some((board, card)) = self.boards.find_card(card_id) else {
             return;
         };
-        let effective_folder = board.effective_folder(card).unwrap_or_default().to_owned();
-        let git = is_git_repo(&effective_folder);
-        let default_harness = board
-            .default_harness
-            .or_else(|| {
-                if !effective_folder.is_empty() {
-                    self.models
-                        .default_choice(self.project_folder(&effective_folder))
-                        .map(|c| c.id.harness)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(Harness::Codex);
+        let board = board.clone();
+        let card = card.clone();
+        let has_existing_wt = card
+            .worktree_path
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty());
+        let start_computer = if has_existing_wt {
+            card.worktree_path
+                .as_deref()
+                .and_then(crate::computers::split)
+                .map(|(host, _)| host.to_owned())
+        } else {
+            board_default_computer(&board, Some(&card))
+        };
+        let start_folder = self.resolve_board_folder_for_computer(
+            &board,
+            Some(&card),
+            start_computer.as_deref(),
+            None,
+        );
+        let location = location_for(start_computer.as_deref(), &start_folder);
+        let can_worktree = if start_computer.is_some() {
+            !start_folder.is_empty()
+        } else {
+            is_git_repo(&start_folder)
+        };
+        let default_harness =
+            self.card_start_harness(&board, &location, start_computer.as_deref(), None);
         let default_model = board.default_model.as_ref().map(|slug| Choice {
             id: ModelId {
                 harness: default_harness,
@@ -1211,10 +1486,6 @@ impl App {
             effort: board.default_effort.clone(),
             tier: None,
         });
-        let has_existing_wt = card
-            .worktree_path
-            .as_deref()
-            .is_some_and(|p| !p.trim().is_empty());
         let inspector = CardInspector {
             card_id: card.id.clone(),
             title: TextEdit::new(&card.title),
@@ -1222,8 +1493,9 @@ impl App {
             saved_title: card.title.clone(),
             saved_notes: card.notes.clone(),
             start_open: open_start,
-            start_folder: TextEdit::new(&effective_folder),
-            start_use_worktree: board.default_worktree && git && !has_existing_wt,
+            start_computer,
+            start_folder: TextEdit::new(&start_folder),
+            start_use_worktree: board.default_worktree && can_worktree && !has_existing_wt,
             start_reuse_worktree: has_existing_wt,
             start_branch: TextEdit::new(branch_slug(&card.title)),
             start_harness: default_harness,
@@ -1572,12 +1844,19 @@ impl App {
                 .worktree_path
                 .as_deref()
                 .is_some_and(|p| !p.trim().is_empty());
-        let folder = if reuse_wt {
-            card.worktree_path.clone().unwrap_or_default()
+        let (computer, folder) = if reuse_wt {
+            let wt = card.worktree_path.clone().unwrap_or_default();
+            match crate::computers::split(&wt) {
+                Some((host, cwd)) => (Some(host.to_owned()), cwd.to_owned()),
+                None => (None, wt),
+            }
         } else {
-            insp.start_folder.text.trim().to_owned()
+            let raw = insp.start_folder.text.trim();
+            match crate::computers::split(raw) {
+                Some((host, cwd)) => (Some(host.to_owned()), cwd.to_owned()),
+                None => (insp.start_computer.clone(), raw.to_owned()),
+            }
         };
-        let use_worktree = !reuse_wt && insp.start_use_worktree && is_git_repo(&folder);
         let branch = {
             let b = insp.start_branch.text.trim();
             if b.is_empty() {
@@ -1587,20 +1866,153 @@ impl App {
             }
         };
         let harness = insp.start_harness;
+        let location = location_for(computer.as_deref(), &folder);
         let choice = insp
             .start_model
             .clone()
             .filter(|c| c.id.harness == harness)
             .or_else(|| {
-                if !folder.is_empty() {
+                if !location.is_empty() {
                     self.models
-                        .default_choice(self.project_folder(&folder))
+                        .default_choice(self.project_folder(&location))
                         .filter(|c| c.id.harness == harness)
                 } else {
                     None
                 }
             })
             .unwrap_or_else(|| Choice::default_for(harness));
+
+        if let Some(dest) = computer {
+            let Some(host) = self.computers.hosts.get(&dest).filter(|c| c.online()) else {
+                self.toast("Connect to the remote computer first", None, true);
+                return;
+            };
+            if !host.providers.contains(&harness) {
+                self.toast(
+                    "Install this agent on the remote computer, then refresh",
+                    None,
+                    true,
+                );
+                return;
+            }
+            if folder.is_empty() {
+                if self.demo.is_some() {
+                    self.toast("Remote Scratch is unavailable in demo", None, true);
+                    return;
+                }
+                let token = Uuid::new_v4();
+                let scratch_id = Uuid::new_v4();
+                if let Some(insp) = self.boards.inspector.as_mut() {
+                    insp.starting = Some(token);
+                }
+                let out = self.workers.outbox();
+                let computer_name = dest.clone();
+                std::thread::spawn(move || {
+                    use interlinked_host::protocol::{Event, Request as HostRequest};
+                    let res = crate::computers::ssh::fetch(
+                        &dest,
+                        HostRequest::Scratch(
+                            scratch_id,
+                            interlinked_host::scratch::Operation::Create,
+                        ),
+                    )
+                    .and_then(|event| match event {
+                        Event::Scratch(report) => Ok(report.path),
+                        _ => anyhow::bail!("Update the Interlinked helper on this computer"),
+                    })
+                    .map_err(|e| format!("{e:#}"));
+                    out.send(Message::BoardScratch(Box::new(BoardScratchCreated {
+                        token,
+                        board_id,
+                        card_id,
+                        scratch_id,
+                        computer: computer_name,
+                        choice,
+                        immediate,
+                        result: res,
+                    })));
+                });
+                return;
+            }
+            if !crate::computers::is_valid_remote_path(&host.os, &folder) {
+                self.toast(
+                    "Enter an absolute folder on the remote computer",
+                    None,
+                    true,
+                );
+                return;
+            }
+            let target_location = host.host.location(&folder);
+            let use_worktree = !reuse_wt && insp.start_use_worktree;
+            if use_worktree {
+                if self.demo.is_some() {
+                    let simulated = trees::Tree {
+                        id: Uuid::new_v4(),
+                        main: folder,
+                        path: target_location.clone(),
+                        branch,
+                        cleanup: true,
+                    };
+                    self.finish_start_card_session(
+                        &board_id,
+                        &card_id,
+                        target_location,
+                        None,
+                        Some(simulated),
+                        choice,
+                        immediate,
+                    );
+                    return;
+                }
+                let token = Uuid::new_v4();
+                if let Some(insp) = self.boards.inspector.as_mut() {
+                    insp.starting = Some(token);
+                }
+                let history = self.workers.history.clone();
+                let out = self.workers.outbox();
+                let layout = self.worktree_layout;
+                let computer_name = dest.clone();
+                std::thread::spawn(move || {
+                    let res = crate::source::run(
+                        &history,
+                        &target_location,
+                        Request::Trees(trees::Request::Create {
+                            branch,
+                            base: String::new(),
+                            cleanup: true,
+                            layout,
+                        }),
+                    )
+                    .and_then(|resp| match resp {
+                        Response::Trees(trees::Response::Created(tree)) => Ok(tree),
+                        _ => anyhow::bail!("Unexpected worktree response"),
+                    })
+                    .map_err(|e| format!("{e:#}"));
+                    out.send(Message::BoardWorktree(Box::new(WorktreeCreated {
+                        token,
+                        board_id,
+                        card_id,
+                        computer: Some(computer_name),
+                        choice,
+                        immediate,
+                        result: res,
+                    })));
+                });
+                return;
+            }
+            self.finish_start_card_session(
+                &board_id,
+                &card_id,
+                target_location,
+                None,
+                None,
+                choice,
+                immediate,
+            );
+            return;
+        }
+
+        let use_worktree = !reuse_wt && insp.start_use_worktree && is_git_repo(&folder);
 
         // If no folder is configured (e.g., Visma administration), spin up a Scratch workspace folder.
         let target_folder = if folder.is_empty() {
@@ -1671,14 +2083,16 @@ impl App {
             }
             let history = self.workers.history.clone();
             let out = self.workers.outbox();
+            let layout = self.worktree_layout;
             std::thread::spawn(move || {
                 let res = source::execute(
                     &history,
                     &target_folder,
                     Request::Trees(trees::Request::Create {
                         branch,
-                        base: "HEAD".into(),
+                        base: String::new(),
                         cleanup: true,
+                        layout,
                     }),
                 )
                 .and_then(|resp| match resp {
@@ -1690,6 +2104,7 @@ impl App {
                     token,
                     board_id,
                     card_id,
+                    computer: None,
                     choice,
                     immediate,
                     result: res,
@@ -1716,7 +2131,10 @@ impl App {
             }
         }
         match event.result {
-            Ok(tree) => {
+            Ok(mut tree) => {
+                if let Some(dest) = event.computer.as_deref() {
+                    tree.path = location_for(Some(dest), &tree.path);
+                }
                 self.finish_start_card_session(
                     &event.board_id,
                     &event.card_id,
@@ -1729,6 +2147,31 @@ impl App {
             }
             Err(err) => {
                 self.toast("Couldn't create worktree", Some(err), true);
+            }
+        }
+    }
+
+    pub fn board_scratch_created(&mut self, event: BoardScratchCreated) {
+        if let Some(insp) = self.boards.inspector.as_mut() {
+            if insp.starting == Some(event.token) {
+                insp.starting = None;
+            }
+        }
+        match event.result {
+            Ok(path) => {
+                let location = location_for(Some(&event.computer), &path);
+                self.finish_start_card_session(
+                    &event.board_id,
+                    &event.card_id,
+                    location,
+                    Some(event.scratch_id),
+                    None,
+                    event.choice,
+                    event.immediate,
+                );
+            }
+            Err(err) => {
+                self.toast("Couldn't prepare workspace folder", Some(err), true);
             }
         }
     }
@@ -1748,7 +2191,7 @@ impl App {
             return;
         };
         let title = card.title.trim().to_owned();
-        let prompt = card_prompt(board, card);
+        let prompt = card_prompt(board, card, crate::computers::split(&cwd).is_some());
         let images: Vec<PathBuf> = card.images.iter().map(|image| image.path.clone()).collect();
         let in_backlog = board
             .columns
@@ -1942,20 +2385,31 @@ impl App {
         // Discard unsent local drafts immediately.
         let mut archived_count = 0usize;
         let mut to_archive = Vec::new();
+        let mut remote_archive = Vec::new();
         for key in &keys {
             if self.work.local(key) {
                 self.discard_local(key);
                 archived_count += 1;
             } else if let Some(entry) = self.catalog.live().get(key) {
                 if self.supports(key, SessionOperation::Archive) {
-                    to_archive.push((entry.meta.clone(), self.pairs.pair(key).cloned()));
+                    if let Ok(Some(route)) = self.session_route(key) {
+                        if let Ok(request) = route.archive_request(self.pairs.pair(key), true) {
+                            remote_archive.push((
+                                entry.meta.id.clone(),
+                                route.host.destination,
+                                request,
+                            ));
+                        }
+                    } else {
+                        to_archive.push((entry.meta.clone(), self.pairs.pair(key).cloned()));
+                    }
                 }
             }
         }
 
         let card_id_owned = card_id.to_owned();
         let demo = self.demo.is_some();
-        if to_archive.is_empty() && worktree_id.is_none() {
+        if to_archive.is_empty() && remote_archive.is_empty() && worktree_id.is_none() {
             if archived_count > 0 {
                 self.toast("Cleaned up local drafts", None, false);
             } else {
@@ -1972,6 +2426,7 @@ impl App {
         }
         let history = self.workers.history.clone();
         let out = self.workers.outbox();
+        let drafts_saved = self.work.checkpoint();
         std::thread::spawn(move || {
             let mut errors = Vec::new();
             for (meta, pair) in to_archive {
@@ -1979,15 +2434,42 @@ impl App {
                     errors.push(format!("{}: {e}", meta.id));
                 }
             }
-            if let (Some(wt_id), Some(wt_path)) = (worktree_id, worktree_path) {
+            for (id, dest, request) in remote_archive {
                 if !demo {
-                    if let Err(e) = source::execute(
-                        &history,
-                        &wt_path,
-                        Request::Trees(trees::Request::Remove { id: wt_id }),
-                    ) {
-                        errors.push(format!("Worktree: {e:#}"));
+                    let result = crate::computers::ssh::fetch(&dest, request).and_then(|event| {
+                        anyhow::ensure!(
+                            matches!(event, interlinked_host::protocol::Event::Archived),
+                            "Unexpected archive response"
+                        );
+                        Ok(())
+                    });
+                    if let Err(e) = result {
+                        errors.push(format!("{id}: {e:#}"));
                     }
+                }
+            }
+            if let Some(id) = worktree_id.filter(|_| !demo) {
+                let removed = if let Some(remote) = worktree_path
+                    .as_deref()
+                    .filter(|p| crate::computers::split(p).is_some())
+                {
+                    drafts_saved
+                        .recv()
+                        .map_err(anyhow::Error::from)
+                        .and_then(|res| res.map_err(anyhow::Error::msg))
+                        .and_then(|()| {
+                            crate::source::run(
+                                &history,
+                                remote,
+                                Request::Trees(trees::Request::Remove { id }),
+                            )
+                            .map(|_| ())
+                        })
+                } else {
+                    remove_card_worktree(&history, &drafts_saved, id)
+                };
+                if let Err(e) = removed {
+                    errors.push(format!("Worktree: {e:#}"));
                 }
             }
             let result = if errors.is_empty() {
@@ -2299,6 +2781,61 @@ impl App {
 mod tests {
     use super::*;
     use crate::demo_app;
+
+    #[test]
+    fn a_discarded_draft_releases_the_worktree_of_its_card() {
+        let mut app = demo_app(false);
+        let root = app.demo.as_ref().unwrap().path().join("fresh-repo");
+        std::fs::create_dir(&root).unwrap();
+        for args in [
+            &["init", "--initial-branch=main"][..],
+            &[
+                "-c",
+                "user.name=Example",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "base",
+            ],
+        ] {
+            let output = std::process::Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+        let created = source::execute(
+            app.history(),
+            root.to_str().unwrap(),
+            Request::Trees(trees::Request::Create {
+                branch: "board/idea".into(),
+                base: String::new(),
+                cleanup: true,
+                layout: trees::Layout::default(),
+            }),
+        )
+        .unwrap();
+        let Response::Trees(trees::Response::Created(tree)) = created else {
+            panic!("{created:?}")
+        };
+        let choice = Choice::default_for(Harness::Codex);
+        let draft = app.create_local(tree.path.clone(), choice, None, None, None, "Idea".into());
+        let remove = |app: &App| {
+            let saved = app.work.checkpoint();
+            remove_card_worktree(app.history(), &saved, tree.id)
+        };
+        assert!(remove(&app).unwrap_err().to_string().contains("draft"));
+
+        app.discard_local(&draft);
+        remove(&app).unwrap();
+        assert!(!Path::new(&tree.path).exists());
+        remove(&app).unwrap();
+    }
 
     #[test]
     fn quick_add_capture_drag_and_start_flow_work_end_to_end() {
@@ -2819,5 +3356,99 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(rt.state.boards.inspector.is_none());
         assert!(rt.state.boards.active_board.is_some());
+    }
+
+    #[test]
+    fn starting_a_card_on_a_remote_computer_uses_the_boards_default_and_switches_easily() {
+        let mut app = demo_app(false);
+        crate::computers::demo(&mut app);
+        let local_repo = app.demo.as_ref().unwrap().path().join("billing");
+        std::fs::create_dir_all(&local_repo).unwrap();
+        let local_str = local_repo.to_string_lossy().into_owned();
+
+        // Create a board with a default computer and linked folders on both This Mac and dev-linux.
+        app.open_board_editor(None);
+        app.boards.editor.as_mut().unwrap().name = TextEdit::new("Billing");
+        app.editor_add_folder(local_str.clone());
+        app.editor_set_default_computer(Some("dev-linux".into()));
+        app.editor_add_folder("/home/sam/code/billing".into());
+        app.editor_set_default_folder("ssh://dev-linux//home/sam/code/billing".into());
+        app.save_board_editor();
+
+        let board = app.boards.active().unwrap().clone();
+        assert_eq!(board.default_computer.as_deref(), Some("dev-linux"));
+        assert_eq!(
+            board.default_folder.as_deref(),
+            Some("ssh://dev-linux//home/sam/code/billing")
+        );
+
+        let backlog_id = board.backlog_column().unwrap().id.clone();
+        let card = app
+            .boards
+            .store
+            .create_card(
+                &board.id,
+                &backlog_id,
+                "Run billing suite remotely",
+                "Verify invoice rounding",
+                None,
+                true,
+                app.now_ms(),
+            )
+            .unwrap();
+        app.boards.reload();
+
+        // Opening the card inspector defaults to the board's default computer and folder.
+        app.open_card_inspector(&card.id, true);
+        let insp = app.boards.inspector.as_ref().unwrap();
+        assert_eq!(insp.start_computer.as_deref(), Some("dev-linux"));
+        assert_eq!(insp.start_folder.text, "/home/sam/code/billing");
+        assert!(insp.start_use_worktree);
+
+        // Switching computer to office-pc auto-matches the billing folder from its catalog.
+        app.set_card_start_computer(Some("office-pc".into()));
+        let insp = app.boards.inspector.as_ref().unwrap();
+        assert_eq!(insp.start_computer.as_deref(), Some("office-pc"));
+        assert_eq!(insp.start_folder.text, r"C:\Users\Sam\code\billing");
+
+        // Switching to This Mac selects the board's linked local folder.
+        app.set_card_start_computer(None);
+        let insp = app.boards.inspector.as_ref().unwrap();
+        assert_eq!(insp.start_computer, None);
+        assert_eq!(insp.start_folder.text, local_str);
+
+        // Clicking a remote board folder chip switches both computer and folder.
+        app.set_card_start_folder("ssh://dev-linux//home/sam/code/billing");
+        let insp = app.boards.inspector.as_ref().unwrap();
+        assert_eq!(insp.start_computer.as_deref(), Some("dev-linux"));
+        assert_eq!(insp.start_folder.text, "/home/sam/code/billing");
+
+        // Filter the sidebar to This Mac to verify starting a remote card clears the filter.
+        app.filter_computer(Some(Uuid::nil()));
+        app.start_card_session(false);
+
+        let key = app.selected.clone().expect("remote draft selected");
+        let host = &app.computers.hosts["dev-linux"].host;
+        assert!(key.id.starts_with(&host.scope("draft-")));
+        assert!(app.computers.filter.is_none());
+        let entry = app.catalog.get(&key).unwrap();
+        assert_eq!(
+            entry.meta.path.as_deref(),
+            Some("ssh://dev-linux//home/sam/code/billing")
+        );
+        let prompt = &app.composers[&key].draft.text;
+        assert!(prompt.contains("Run billing suite remotely"));
+        assert!(!prompt.contains("ah card show"));
+
+        // Switching computers in New session also matches the project folder name across hosts.
+        app.new_on(Some("dev-linux".into()));
+        if let Some(crate::workspace::Panel::New { path, .. }) = &mut app.panel {
+            *path = TextEdit::new("/home/sam/code/billing");
+        }
+        app.new_on(Some("office-pc".into()));
+        let Some(crate::workspace::Panel::New { path, .. }) = &app.panel else {
+            panic!("expected New session panel");
+        };
+        assert_eq!(path.text, r"C:\Users\Sam\code\billing");
     }
 }

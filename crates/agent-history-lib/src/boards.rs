@@ -16,9 +16,10 @@ use crate::settings::Settings;
 
 pub const BOARDS_FILE: &str = "boards.sqlite";
 const IMAGES_DIR: &str = "card-images";
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const IMAGES_SCHEMA_VERSION: i64 = 2;
-const JIRA_SCHEMA_VERSION: i64 = 3;
+const COMPUTER_SCHEMA_VERSION: i64 = 3;
+const JIRA_SCHEMA_VERSION: i64 = 4;
 pub const MAX_CARD_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +146,7 @@ pub struct Board {
     pub name: String,
     pub folders: Vec<String>,
     pub default_folder: Option<String>,
+    pub default_computer: Option<String>,
     pub default_worktree: bool,
     pub default_harness: Option<Harness>,
     pub default_model: Option<String>,
@@ -207,6 +209,7 @@ pub struct BoardConfig {
     pub name: String,
     pub folders: Vec<String>,
     pub default_folder: Option<String>,
+    pub default_computer: Option<String>,
     pub default_worktree: bool,
     pub default_harness: Option<Harness>,
     pub default_model: Option<String>,
@@ -244,6 +247,7 @@ impl BoardStore {
                     id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
                     default_folder TEXT,
+                    default_computer TEXT,
                     default_worktree INTEGER NOT NULL DEFAULT 1,
                     default_harness TEXT,
                     default_model TEXT,
@@ -295,8 +299,8 @@ impl BoardStore {
                     ON board_card_sessions(harness, session_id);",
             )?;
         }
-        if version < SCHEMA_VERSION {
-            conn.execute_batch(&format!(
+        if version < IMAGES_SCHEMA_VERSION {
+            conn.execute_batch(
                 "CREATE TABLE IF NOT EXISTS board_card_images (
                     id TEXT PRIMARY KEY,
                     card_id TEXT NOT NULL REFERENCES board_cards(id) ON DELETE CASCADE,
@@ -305,8 +309,15 @@ impl BoardStore {
                     added_ms INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_board_card_images_card
-                    ON board_card_images(card_id, added_ms);
-                CREATE TABLE IF NOT EXISTS board_jira_projects (
+                    ON board_card_images(card_id, added_ms);",
+            )?;
+        }
+        if version < COMPUTER_SCHEMA_VERSION && !has_column(&conn, "boards", "default_computer")? {
+            conn.execute_batch("ALTER TABLE boards ADD COLUMN default_computer TEXT;")?;
+        }
+        if version < JIRA_SCHEMA_VERSION {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS board_jira_projects (
                     board_id TEXT PRIMARY KEY REFERENCES boards(id) ON DELETE CASCADE,
                     site TEXT NOT NULL,
                     email TEXT NOT NULL,
@@ -317,9 +328,11 @@ impl BoardStore {
                     card_id TEXT PRIMARY KEY REFERENCES board_cards(id) ON DELETE CASCADE,
                     issue_key TEXT NOT NULL,
                     url TEXT NOT NULL
-                );
-                PRAGMA user_version = {SCHEMA_VERSION};"
-            ))?;
+                );",
+            )?;
+        }
+        if version < SCHEMA_VERSION {
+            conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
         }
         Ok(conn)
     }
@@ -372,14 +385,23 @@ impl BoardStore {
 
     pub fn load_all(&self) -> Result<Vec<Board>> {
         let conn = self.connect_for_reading()?;
+        let has_default_computer = has_column(&conn, "boards", "default_computer")?;
         let mut boards = Vec::new();
         {
-            let mut stmt = conn.prepare(
+            let sql = if has_default_computer {
                 "SELECT id, name, default_folder, default_worktree, default_harness,
-                        default_model, default_effort, position, created_ms, updated_ms
+                        default_model, default_effort, position, created_ms, updated_ms,
+                        default_computer
                  FROM boards
-                 ORDER BY position ASC, created_ms ASC",
-            )?;
+                 ORDER BY position ASC, created_ms ASC"
+            } else {
+                "SELECT id, name, default_folder, default_worktree, default_harness,
+                        default_model, default_effort, position, created_ms, updated_ms,
+                        NULL
+                 FROM boards
+                 ORDER BY position ASC, created_ms ASC"
+            };
+            let mut stmt = conn.prepare(sql)?;
             let rows = stmt.query_map([], |row| {
                 let harness: Option<String> = row.get(4)?;
                 Ok(Board {
@@ -387,6 +409,7 @@ impl BoardStore {
                     name: row.get(1)?,
                     folders: Vec::new(),
                     default_folder: row.get(2)?,
+                    default_computer: row.get(10)?,
                     default_worktree: row.get::<_, i64>(3)? != 0,
                     default_harness: harness.as_deref().and_then(parse_harness),
                     default_model: row.get(5)?,
@@ -594,6 +617,7 @@ impl BoardStore {
     pub fn create_board(&self, config: BoardConfig, now_ms: i64) -> Result<Board> {
         let name = validate_name(&config.name, "Board name")?;
         let (folders, default_folder) = normalize_folders(config.folders, config.default_folder);
+        let default_computer = clean_opt(config.default_computer.as_deref());
         let mut conn = self.connect()?;
         let tx = conn.transaction()?;
         let next_pos: i64 = tx.query_row(
@@ -604,13 +628,14 @@ impl BoardStore {
         let id = Uuid::new_v4().to_string();
         tx.execute(
             "INSERT INTO boards (
-                id, name, default_folder, default_worktree, default_harness,
+                id, name, default_folder, default_computer, default_worktree, default_harness,
                 default_model, default_effort, position, created_ms, updated_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 &id,
                 &name,
                 &default_folder,
+                &default_computer,
                 i64::from(config.default_worktree),
                 config.default_harness.map(Harness::badge),
                 clean_opt(config.default_model.as_deref()),
@@ -655,6 +680,7 @@ impl BoardStore {
             name,
             folders,
             default_folder,
+            default_computer,
             default_worktree: config.default_worktree,
             default_harness: config.default_harness,
             default_model: clean_opt(config.default_model.as_deref()),
@@ -671,17 +697,19 @@ impl BoardStore {
     pub fn update_board(&self, board_id: &str, config: BoardConfig, now_ms: i64) -> Result<()> {
         let name = validate_name(&config.name, "Board name")?;
         let (folders, default_folder) = normalize_folders(config.folders, config.default_folder);
+        let default_computer = clean_opt(config.default_computer.as_deref());
         let mut conn = self.connect()?;
         let tx = conn.transaction()?;
         tx.execute(
             "UPDATE boards
-             SET name = ?1, default_folder = ?2, default_worktree = ?3,
-                 default_harness = ?4, default_model = ?5, default_effort = ?6,
-                 updated_ms = ?7
-             WHERE id = ?8",
+             SET name = ?1, default_folder = ?2, default_computer = ?3, default_worktree = ?4,
+                 default_harness = ?5, default_model = ?6, default_effort = ?7,
+                 updated_ms = ?8
+             WHERE id = ?9",
             params![
                 &name,
                 &default_folder,
+                &default_computer,
                 i64::from(config.default_worktree),
                 config.default_harness.map(Harness::badge),
                 clean_opt(config.default_model.as_deref()),
@@ -1510,6 +1538,18 @@ fn validate_name(value: &str, field: &str) -> Result<String> {
     Ok(trimmed.to_owned())
 }
 
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn clean_opt(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
@@ -1563,6 +1603,7 @@ mod tests {
                     name: "Interlinked".into(),
                     folders: vec!["/tmp/interlinked".into(), "/tmp/extra".into()],
                     default_folder: Some("/tmp/interlinked".into()),
+                    default_computer: None,
                     default_worktree: true,
                     default_harness: Some(Harness::Codex),
                     default_model: Some("gpt-5".into()),
@@ -1821,7 +1862,7 @@ mod tests {
             .unwrap()
             .execute_batch(
                 "DROP TABLE board_jira_projects; DROP TABLE board_card_issues;
-                 PRAGMA user_version = 2;",
+                 PRAGMA user_version = 3;",
             )
             .unwrap();
         assert_eq!(only_card(&store).issue, None);
@@ -1850,6 +1891,53 @@ mod tests {
         assert!(only_card(&store).images.is_empty());
         store.add_card_image(&card.id, "a.png", PNG, 2).unwrap();
         assert_eq!(only_card(&store).images.len(), 1);
+    }
+
+    #[test]
+    fn board_default_computer_round_trips_and_upgrades_older_databases() {
+        let (_dir, store) = temp_store();
+        let board = store
+            .create_board(
+                BoardConfig {
+                    name: "Billing".into(),
+                    folders: vec![
+                        "/tmp/billing".into(),
+                        "ssh://dev-linux/home/sam/code/billing".into(),
+                    ],
+                    default_folder: Some("ssh://dev-linux/home/sam/code/billing".into()),
+                    default_computer: Some("dev-linux".into()),
+                    default_worktree: true,
+                    default_harness: Some(Harness::Codex),
+                    default_model: None,
+                    default_effort: None,
+                    jira: None,
+                },
+                1000,
+            )
+            .unwrap();
+        assert_eq!(board.default_computer.as_deref(), Some("dev-linux"));
+
+        let loaded = store.load_all().unwrap();
+        assert_eq!(loaded[0].default_computer.as_deref(), Some("dev-linux"));
+
+        store
+            .update_board(
+                &board.id,
+                BoardConfig {
+                    name: "Billing".into(),
+                    folders: vec!["/tmp/billing".into()],
+                    default_folder: Some("/tmp/billing".into()),
+                    default_computer: None,
+                    default_worktree: false,
+                    default_harness: None,
+                    default_model: None,
+                    default_effort: None,
+                    jira: None,
+                },
+                2000,
+            )
+            .unwrap();
+        assert_eq!(store.load_all().unwrap()[0].default_computer, None);
     }
 
     #[cfg(unix)]

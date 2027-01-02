@@ -216,7 +216,9 @@ Click the branch in the footer, choose **Source control…** from a session's
 menu, or type `/git`. Review changes, stage files, commit and sync branches
 on the session computer. Use `/files` to edit and comment on code, `/worktree`
 to isolate a new session and `/pr` to review pull requests and watch CI.
-**New session → New worktree…** starts a draft on its own branch.
+**New session → New worktree…** starts a draft on its own branch. If you manage
+worktrees with `wtm`, turn on **Settings → Git worktrees** to
+[use its folders and base branches](docs/source-control.md#use-the-wtm-worktree-model).
 See [source control](docs/source-control.md) for cleanup, conflict resolution,
 stacked pull requests and GitHub CLI setup.
 

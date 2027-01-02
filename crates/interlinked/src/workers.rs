@@ -51,6 +51,7 @@ pub enum Message {
     PullUpdate(Box<crate::pr_watch::Update>),
     Source(Box<crate::source::ResultEvent>),
     BoardWorktree(Box<crate::boards::WorktreeCreated>),
+    BoardScratch(Box<crate::boards::BoardScratchCreated>),
     BoardCleanup(Box<crate::boards::WorktreeRemoved>),
     BoardsChanged,
     BoardJira(Box<crate::jira::board::Event>),
