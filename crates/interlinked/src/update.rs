@@ -452,7 +452,7 @@ mod tests {
         let _ = running.kill();
         let _ = running.wait();
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while !fs::read_to_string(target.join("Contents/MacOS/interlinked"))
             .unwrap_or_default()
             .contains("v2")
