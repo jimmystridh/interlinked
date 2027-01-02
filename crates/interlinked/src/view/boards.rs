@@ -63,6 +63,16 @@ pub fn sidebar_section(s: &App, k: &'static Kit) -> Option<El> {
                     .build(k),
             ),
         )
+        .children((!s.boards.list.is_empty()).then(|| {
+            IconButton::new(&glyphs::IDEA)
+                .control_size(ControlSize::Small)
+                .variant(IconButtonVariant::GhostMuted)
+                .label("Capture idea")
+                .help(with_hint(s, "Capture idea", Command::QuickCapture))
+                .on_press(|s: &mut App| s.open_quick_capture(None))
+                .build(k)
+                .key("sidebar-capture-idea")
+        }))
         .child(
             IconButton::new(&icons::PLUS)
                 .control_size(ControlSize::Small)
@@ -185,10 +195,7 @@ pub fn sidebar_section(s: &App, k: &'static Kit) -> Option<El> {
                                 tx.popup_menu(menu, press, move |s: &mut App, picked, _| {
                                     match picked {
                                         Some("open") => s.open_board(id.clone()),
-                                        Some("capture") => {
-                                            s.open_board(id.clone());
-                                            s.boards.quick_add.focused = true;
-                                        }
+                                        Some("capture") => s.open_quick_capture(Some(id.clone())),
                                         Some("edit") => s.open_board_editor(Some(&id)),
                                         _ => {}
                                     }
@@ -841,6 +848,7 @@ fn card_view(s: &App, board: &Board, card: &BoardCard, k: &'static Kit) -> El {
     let has_notes = !card.notes.trim().is_empty();
     let primary = card.primary_session();
     let extra_sessions = card.sessions.len().saturating_sub(1);
+    let can_write_title = s.title_blocker(board, card, &card.notes).is_none();
 
     let card_id_drag = card.id.clone();
     let card_id_ctx = card.id.clone();
@@ -1026,6 +1034,7 @@ fn card_view(s: &App, board: &Board, card: &BoardCard, k: &'static Kit) -> El {
             let menu = PopupMenu::new()
                 .item(PopupItem::new("inspect", "Open inspector"))
                 .item(PopupItem::new("primary", action_label))
+                .item(PopupItem::new("title", "Write title from notes").enabled(can_write_title))
                 .submenu("Move to", move_menu)
                 .separator()
                 .item(PopupItem::new("delete", "Delete card"));
@@ -1034,6 +1043,7 @@ fn card_view(s: &App, board: &Board, card: &BoardCard, k: &'static Kit) -> El {
             tx.popup_menu(menu, press, move |s: &mut App, picked, _| match picked {
                 Some("inspect") => s.open_card_inspector(&cid, false),
                 Some("primary") => s.open_or_start_card(&cid),
+                Some("title") => s.write_card_title(&cid),
                 Some("delete") => s.delete_card(&cid),
                 Some(other) if other.starts_with("move:") => {
                     s.move_card_to_column(&cid, &other["move:".len()..], 0);
@@ -1044,7 +1054,11 @@ fn card_view(s: &App, board: &Board, card: &BoardCard, k: &'static Kit) -> El {
         .child(
             text(card.title.clone())
                 .font(k.ty.ui_medium)
-                .color(k.c.text_base)
+                .color(if s.boards.titles.writing(&card.id) {
+                    k.c.text_faint
+                } else {
+                    k.c.text_base
+                })
                 .wrap_anywhere(),
         )
         .child(meta);
@@ -1668,6 +1682,17 @@ fn card_drawer(
         .child(row().grow(1.).min_w(0.).clip_x().children(header_pills))
         .child(row().gap(2.).center_y().child(layout_toggle).child(close));
 
+    let title_cid = card_id.clone();
+    let title_blocker = s.title_blocker(board, card, &insp.notes.text);
+    let write_title = IconButton::new(&glyphs::WRITE_TITLE)
+        .control_size(ControlSize::Small)
+        .variant(IconButtonVariant::GhostMuted)
+        .label("Write title from notes")
+        .help(title_blocker.unwrap_or("Write title from notes"))
+        .disabled(title_blocker.is_some())
+        .on_press(move |s: &mut App| s.write_card_title(&title_cid))
+        .build(k)
+        .key("card-write-title");
     let details = col()
         .w_full()
         .gap(10.)
@@ -1676,6 +1701,7 @@ fn card_drawer(
             TextInput::new(&insp.title)
                 .label("Title")
                 .width(None)
+                .trailing(write_title)
                 .on_edit_opt(|s: &mut App| s.boards.inspector.as_mut().map(|i| &mut i.title))
                 .on_change(|s: &mut App, tx| s.card_edited(tx))
                 .on_input_paste(|s: &mut App, data, _| s.paste_card_images(data))
@@ -2173,18 +2199,25 @@ fn quick_capture_dialog(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
         .child(board_chips)
         .child(
             TextArea::new(&cap.text)
-                .placeholder("First line becomes the card title.\nOptional lines below become Markdown notes…")
+                .placeholder("What’s the idea?")
                 .rows(4)
                 .width(None)
                 .on_edit_opt(|s: &mut App| s.boards.capture.as_mut().map(|c| &mut c.text))
+                .on_submit(|s: &mut App, _| s.submit_quick_capture())
                 .build(k)
                 .key("quick-capture-input"),
         )
         .child(
             row()
                 .w_full()
-                .justify_end()
+                .center_y()
                 .gap(8.)
+                .child(
+                    text("Return to save, ⇧Return for a new line")
+                        .font(k.ty.small)
+                        .color(k.c.text_faint)
+                        .grow(1.),
+                )
                 .child(
                     Button::new("Cancel")
                         .variant(ButtonVariant::Outline)
@@ -2192,7 +2225,7 @@ fn quick_capture_dialog(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                         .build(k),
                 )
                 .child(
-                    Button::new("Save to Backlog")
+                    Button::new("Save idea")
                         .variant(ButtonVariant::Submit)
                         .on_press(App::submit_quick_capture)
                         .build(k)
@@ -2200,7 +2233,7 @@ fn quick_capture_dialog(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                 ),
         );
 
-    Dialog::new("quick-capture", "Capture idea to backlog")
+    Dialog::new("quick-capture", "Capture idea")
         .width(520.)
         .fit()
         .body_padded(true)

@@ -99,7 +99,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("board-capture", |s| {
         s.seed_demo_boards();
-        s.open_quick_capture();
+        s.open_quick_capture(None);
     }),
     ("board-link-session", |s| {
         s.seed_demo_boards();

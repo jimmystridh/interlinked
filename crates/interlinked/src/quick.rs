@@ -1,4 +1,5 @@
-//! A global prompt owns a separate draft until the user submits it.
+//! Panels that open over any app: a prompt and an idea for a Board. Each owns
+//! a separate draft until the user submits it.
 use agent_history_lib::{AgentHistory, Harness};
 use anyhow::{ensure, Result};
 use interlinked_host::scratch::{run, Operation};
@@ -9,16 +10,33 @@ use uuid::Uuid;
 
 use crate::{
     models::{Choice, ModelId, Tab},
-    shortcuts::{Command, Keys},
+    shortcuts::{binding, Command, Keys},
     state::App,
     workers::Message,
 };
 
 #[cfg(target_os = "macos")]
 extern "C" {
-    fn interlinked_quick_bind(letter: u8, bits: u8, profile: u64) -> bool;
-    fn interlinked_quick_show();
+    fn interlinked_quick_bind(panel: u8, letter: u8, bits: u8, profile: u64) -> bool;
+    fn interlinked_quick_show(panel: u8);
     fn interlinked_quick_update(token: u64, json: *const std::ffi::c_char);
+}
+
+/// The values match the panels in `quick.m`.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum Panel {
+    Prompt = 0,
+    Idea = 1,
+}
+
+const PANELS: [(Panel, Command); 2] = [
+    (Panel::Prompt, Command::QuickPrompt),
+    (Panel::Idea, Command::CaptureAnywhere),
+];
+
+pub fn opens_panel(command: Command) -> bool {
+    PANELS.iter().any(|(_, opener)| *opener == command)
 }
 
 #[derive(Default)]
@@ -69,24 +87,39 @@ impl App {
         if self.demo.is_some() {
             return;
         }
-        let (letter, bits) = match self.shortcuts.keys(Command::QuickPrompt).first() {
-            Some(Keys::Modified(c, b)) => (*c as u8, *b),
-            _ => (0, 0),
-        };
-        #[cfg(not(target_os = "macos"))]
-        let _ = (letter, bits);
-        #[cfg(target_os = "macos")]
-        if !unsafe { interlinked_quick_bind(letter, bits, self.service.profile) } {
-            let error = "Quick prompt shortcut unavailable. Choose another in Keyboard shortcuts.";
-            self.shortcuts.error = Some(error.into());
-            self.toast(error, None, true);
+        for (panel, command) in PANELS {
+            let (letter, bits) = match self.shortcuts.keys(command).first() {
+                Some(Keys::Modified(c, b)) => (*c as u8, *b),
+                _ => (0, 0),
+            };
+            #[cfg(not(target_os = "macos"))]
+            let _ = (panel, letter, bits);
+            #[cfg(target_os = "macos")]
+            if !unsafe { interlinked_quick_bind(panel as u8, letter, bits, self.service.profile) } {
+                let error = format!(
+                    "{} shortcut unavailable. Choose another in Keyboard shortcuts.",
+                    binding(command).description
+                );
+                self.shortcuts.error = Some(error.clone());
+                self.toast(&error, None, true);
+            }
         }
     }
 
-    pub fn show_quick(&self) {
+    pub fn show_quick(&self, panel: Panel) {
+        #[cfg(not(target_os = "macos"))]
+        let _ = panel;
         #[cfg(target_os = "macos")]
         if self.demo.is_none() {
-            unsafe { interlinked_quick_show() }
+            unsafe { interlinked_quick_show(panel as u8) }
+        }
+    }
+
+    pub fn show_idea_panel(&mut self) {
+        if self.demo.is_some() || !cfg!(target_os = "macos") {
+            self.open_quick_capture(None);
+        } else {
+            self.show_quick(Panel::Idea);
         }
     }
 
@@ -133,13 +166,46 @@ impl App {
                 }
             }
         }
-        let boards: Vec<Value> = self
-            .boards
-            .list
-            .iter()
+        json!({"models":models,"projects":projects,"boards":self.quick_boards()})
+    }
+
+    fn quick_boards(&self) -> Vec<Value> {
+        let boards = self.boards.list.iter();
+        boards
             .map(|b| json!({"id": b.id, "name": b.name}))
-            .collect();
-        json!({"models":models,"projects":projects,"boards":boards})
+            .collect()
+    }
+
+    fn offer_idea_boards(&mut self, token: u64) {
+        if self.boards.list.is_empty() {
+            self.quick_update(token, json!({"silent": true}));
+            crate::native::show_main();
+            self.open_quick_capture(None);
+            return;
+        }
+        let options = json!({"boards": self.quick_boards(), "board": self.likely_board()});
+        self.quick_update(token, options);
+    }
+
+    fn save_quick_idea(&mut self, token: u64, value: &str) {
+        #[derive(Deserialize)]
+        struct BoardSubmission {
+            board_id: String,
+            text: String,
+        }
+        let saved = serde_json::from_str::<BoardSubmission>(value)
+            .map_err(anyhow::Error::from)
+            .and_then(|idea| self.capture_idea(&idea.board_id, &idea.text));
+        match saved {
+            Ok(board_name) => {
+                if self.quick.generation == Some(token) {
+                    self.quick.generation = None;
+                }
+                self.toast(&format!("Saved to {board_name} backlog"), None, false);
+                self.quick_update(token, json!({"silent": true}));
+            }
+            Err(e) => self.quick_update(token, json!({"error": e.to_string()})),
+        }
     }
 
     pub fn refresh_quick_options(&self) {
@@ -175,8 +241,14 @@ impl App {
     }
 
     pub fn quick_event(&mut self, token: u64, kind: &str, value: &str) {
-        if self.demo.is_some() || self.quick.pending {
+        if self.demo.is_some() {
             return;
+        }
+        match kind {
+            "quick-idea" => return self.offer_idea_boards(token),
+            "quick-board" => return self.save_quick_idea(token, value),
+            _ if self.quick.pending => return,
+            _ => {}
         }
         if kind == "quick-open" {
             self.quick.generation = Some(token);
@@ -188,27 +260,6 @@ impl App {
         if kind == "quick-project" && self.quick.generation == Some(token) {
             self.quick.path = (!value.is_empty()).then(|| value.to_owned());
             self.refresh_quick_options();
-            return;
-        }
-        if kind == "quick-board" && self.quick.generation == Some(token) {
-            #[derive(Deserialize)]
-            struct BoardSubmission {
-                board_id: String,
-                text: String,
-            }
-            match serde_json::from_str::<BoardSubmission>(value)
-                .map_err(anyhow::Error::from)
-                .and_then(|req| self.board_quick_capture(&req.board_id, &req.text))
-            {
-                Ok(board_name) => {
-                    self.quick.generation = None;
-                    self.toast(&format!("Saved to {board_name} backlog"), None, false);
-                    self.quick_update(token, json!({"silent": true}));
-                }
-                Err(e) => {
-                    self.quick_update(token, json!({"error": e.to_string()}));
-                }
-            }
             return;
         }
         if kind != "quick-send" || self.quick.generation != Some(token) {

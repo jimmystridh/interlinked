@@ -80,6 +80,21 @@ folder or both. Unselected folders keep the usual login. Finish or stop
 running turns before switching. Forgetting a profile removes its entry from
 the list and leaves its local data and CLI login intact.
 
+## Capture an idea
+
+Press **Control–Option–I** from any Mac app while Interlinked is running, pick
+a Board, type the idea and press **Return**. It lands at the top of the Board’s
+backlog. Inside Interlinked, **⌥⌘I** or the light bulb beside **Boards** opens
+the same thing as a dialog. **Shift–Return** inserts a line break. Change or
+disable **Capture idea (global)** in Keyboard shortcuts.
+
+You don’t need to write a title. A single short line becomes the title. So does
+a short first line followed by an empty line. Anything longer is kept whole in
+the card’s notes, and a small model writes the title a few seconds later. To
+have a title written for an existing card, click the sparkle in its title field
+or right-click the card. The model is the one chosen under
+**Settings → Suggestions and card titles**.
+
 ## Continue a session
 
 On the Mac, click the folder beside search to filter by project. Search by
@@ -639,13 +654,14 @@ Click it or press **Tab** to put it in your draft. Edit it and press **Return**
 when you’re ready to send. **Esc**, the close button or typing your own message
 dismisses the suggestion.
 
-Choose **Settings → Follow-up suggestions** in each Profile. **Luna** is the
+Choose **Settings → Suggestions and card titles** in each Profile. The choice
+also decides which model titles [captured ideas](#capture-an-idea). **Luna** is the
 default. It sends a short excerpt of recent messages to Codex on your Mac,
 including for Claude Code, Antigravity and remote Sessions. **Haiku** sends
 the excerpt to Claude instead. Both use the selected Profile’s CLI account
 and count toward usage. **Match** uses Luna for Codex, Haiku for Claude Code
 and skips other providers. **On device** uses Apple Intelligence when ready
-and keeps prediction on the Mac. **Off** disables suggestions. If a model
+and keeps prediction on the Mac. **Off** disables suggestions and written titles. If a model
 is unavailable, check this setting for its status. Interlinked never switches
 to another provider for a failed suggestion.
 
