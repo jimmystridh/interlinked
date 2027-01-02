@@ -2350,13 +2350,10 @@ mod tests {
             Update::Agents(a) => events.send(a).unwrap(),
             other => decline(other),
         });
-        timeout(
-            Duration::from_secs(5),
-            antigravity::run_with_home(req, &ui, Some(home)),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        timeout(HANG_LIMIT, antigravity::run_with_home(req, &ui, Some(home)))
+            .await
+            .unwrap()
+            .unwrap();
         let states: Vec<_> = rx.try_iter().collect();
         assert!(states.iter().any(|a| a.waiting && !a.running.is_empty()));
         assert!(states
