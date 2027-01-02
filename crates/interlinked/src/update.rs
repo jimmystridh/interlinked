@@ -7,6 +7,8 @@
 //! detached shell helper that waits for the process to exit and atomically swaps
 //! the staged bundle into place.
 
+mod local;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::process::CommandExt;
@@ -121,6 +123,13 @@ if ! codesign --verify --deep --strict "$incoming" >/dev/null 2>&1; then
   exit 1
 fi
 if [ -e "$target" ]; then
+  if ! /usr/bin/codesign -dv "$target" 2>&1 | grep -q '^Signature=adhoc$'; then
+    requirement=$(/usr/bin/codesign -d -r- "$target" 2>&1 | sed -n 's/^designated => //p')
+    [ -n "$requirement" ] && /usr/bin/codesign --verify --deep --strict -R="$requirement" "$incoming" || {
+      rm -rf "$incoming"
+      exit 1
+    }
+  fi
   mv "$target" "$previous"
 fi
 if ! mv "$incoming" "$target"; then
@@ -172,7 +181,7 @@ fn stage_bundle(source: &Path, staged: &Path) -> Result<()> {
         .context("Invalid staged bundle name")?;
     let temp = dir.join(format!(".{name}.staging-{}", Uuid::new_v4().simple()));
     ditto(source, &temp)?;
-    if let Err(err) = verify_signature(&temp) {
+    if let Err(err) = verify_replacement(&temp, source) {
         let _ = fs::remove_dir_all(&temp);
         return Err(err);
     }
@@ -202,7 +211,7 @@ fn swap_bundle(source: &Path, target: &Path) -> Result<()> {
     let incoming = parent.join(format!(".{name}.incoming-{token}"));
     let previous = parent.join(format!(".{name}.previous-{token}"));
     ditto(source, &incoming)?;
-    if let Err(err) = verify_signature(&incoming) {
+    if let Err(err) = verify_replacement(&incoming, target) {
         let _ = fs::remove_dir_all(&incoming);
         return Err(err);
     }
@@ -245,8 +254,33 @@ fn verify_replacement(source: &Path, target: &Path) -> Result<()> {
             source_id == target_id,
             "Bundle identifier mismatch: source is {source_id}, installed is {target_id}"
         );
-        if !is_adhoc_signed(target)? && is_adhoc_signed(source)? {
-            bail!("Refusing to replace a signed release with an ad-hoc build");
+        if !is_adhoc_signed(target)? {
+            if is_adhoc_signed(source)? {
+                bail!("Refusing to replace a signed release with an ad-hoc build");
+            }
+            let output = Command::new("/usr/bin/codesign")
+                .args(["-d", "-r-"])
+                .arg(target)
+                .output()?;
+            ensure!(
+                output.status.success(),
+                "Cannot inspect the installed signing identity"
+            );
+            let report = String::from_utf8_lossy(&output.stdout);
+            let requirement = report
+                .lines()
+                .find_map(|line| line.strip_prefix("designated => "))
+                .filter(|r| !r.is_empty())
+                .context("Missing installed signing requirement")?;
+            let status = Command::new("/usr/bin/codesign")
+                .args(["--verify", "--deep", "--strict"])
+                .arg(format!("-R={requirement}"))
+                .arg(source)
+                .status()?;
+            ensure!(
+                status.success(),
+                "Update does not match the installed signing identity"
+            );
         }
     }
     Ok(())
@@ -398,6 +432,23 @@ mod tests {
             stage_or_install(&data, &source, &target).unwrap(),
             Outcome::UpToDate
         );
+    }
+
+    #[test]
+    #[ignore = "requires a locally signed release bundle"]
+    fn signed_release_matches_its_own_requirement_and_rejects_adhoc() {
+        let path = std::env::var_os("INTERLINKED_SIGNED_FIXTURE").unwrap();
+        let signed = Path::new(&path);
+        verify_replacement(signed, signed).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let adhoc = make_bundle(
+            tmp.path(),
+            "Interlinked.app",
+            "dev.interlinked.desktop",
+            "development",
+        );
+        let err = verify_replacement(&adhoc, signed).unwrap_err();
+        assert!(err.to_string().contains("ad-hoc"));
     }
 
     #[test]

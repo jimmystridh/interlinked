@@ -1,5 +1,8 @@
 // clang -fobjc-arc -framework AppKit tests/menu.m -o /tmp/interlinked-menu-test
 #import "../menu.m"
+#import "../updates.m"
+
+void interlinked_local_update(__unused const char *repo, __unused const char *sha) { abort(); }
 #include <assert.h>
 
 void interlinked_menu_event(__unused uint64_t tag) { abort(); }

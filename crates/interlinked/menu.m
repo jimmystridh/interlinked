@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 
+extern void interlinked_start_updates(NSMenu *);
 extern void interlinked_menu_event(uint64_t);
 
 static NSImage *menuIcon(void) {
@@ -106,6 +107,7 @@ void interlinked_menu(bool agent, bool enabled, bool busy, bool paused, size_t r
         [owner row:@"" action:2];
         [owner.item.menu addItem:NSMenuItem.separatorItem];
         [owner row:@"Quit Completely…" action:3];
+        if (!agent) interlinked_start_updates(owner.item.menu);
     }
     NSArray<NSMenuItem *> *rows = owner.item.menu.itemArray;
     rows[0].title = busy      ? @"Updating background service…"

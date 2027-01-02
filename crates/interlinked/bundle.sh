@@ -49,11 +49,21 @@ if [[ -n $target ]]; then
   target_dir="$target_dir/$target"
 fi
 
+revision=${INTERLINKED_BUILD_REVISION:-}
+if [[ -z $revision && -e $workspace_dir/.git ]]; then
+  if [[ -z $(git -C "$workspace_dir" status --porcelain --untracked-files=normal) ]]; then
+    revision=$(git -C "$workspace_dir" rev-parse HEAD)
+  fi
+fi
 cargo build "${build_args[@]}"
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$crate_dir/Cargo.toml" | head -1)"
-app="$target_dir/$profile/bundle/$name.app"
-rm -rf "$app"
+app="${INTERLINKED_BUNDLE_DIR:-$target_dir/$profile/bundle}/$name.app"
+if [[ -n ${INTERLINKED_BUNDLE_DIR:-} ]]; then
+  [[ ! -e $app && ! -L $app ]] || { echo "Update output already exists" >&2; exit 1; }
+else
+  rm -rf "$app"
+fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$target_dir/$profile/interlinked" "$app/Contents/MacOS/"
 xcrun swiftc -O -target "$arch-apple-macosx13.0" "$crate_dir/suggest.swift" \
@@ -83,6 +93,14 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+if [[ -n $revision ]]; then
+  [[ $revision =~ ^[0-9a-f]{40}$ || $revision =~ ^[0-9a-f]{64}$ ]] || exit 1
+  plutil -insert InterlinkedRevision -string "$revision" "$app/Contents/Info.plist"
+fi
+if [[ -n ${INTERLINKED_UPDATE_FEED:-} || -n ${INTERLINKED_UPDATE_PUBLIC_KEY:-} ]]; then
+  [[ $identifier == dev.interlinked.desktop ]] || { echo "Hosted updates require a signed release" >&2; exit 1; }
+  /bin/bash "$crate_dir/sparkle.sh" "$app" "$identity" "$target_dir"
+fi
 codesign --force --sign "$identity" --identifier "$identifier.suggest" "$app/Contents/MacOS/interlinked-suggest"
 codesign --force --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"

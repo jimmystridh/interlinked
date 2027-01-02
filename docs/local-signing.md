@@ -27,15 +27,68 @@ identity prints the same fingerprint.
 crates/interlinked/bundle.sh
 ```
 
-The script signs the embedded suggestion helper first and verifies the whole
-bundle. Finish active turns and quit Interlinked with Command-Q before replacing
-the installed app. Run the following in a separate terminal.
+Run `crates/interlinked/bundle.sh --install` from a clean checkout for the
+first installation. The script signs the helper and verifies the whole bundle.
+If Interlinked is running, the verified copy waits for a full quit (⌘Q).
+Let the swap finish before reopening. Closing a window leaves the app running.
+
+## Checking for updates
+
+In the signed release, choose **Interlinked → Check for Updates…** or the
+same command in the menu bar status item. Without a hosted feed, the first
+manual check asks for a trusted Interlinked checkout. You can configure it
+before launch from the repository root.
 
 ```sh
-ditto target/release/bundle/Interlinked.app /Applications/Interlinked.app
-codesign --verify --deep --strict --verbose=2 /Applications/Interlinked.app
-open /Applications/Interlinked.app
+defaults write dev.interlinked.desktop InterlinkedUpdateRepository -string "$(git rev-parse --show-toplevel)"
 ```
+
+Local mode takes precedence over a hosted feed. It checks the **local main**
+branch when the app is active, at most once every six hours. It never fetches,
+pulls or checks out a branch. Advance local main as usual. A build on a feature
+branch will wait until main includes its commit. If the histories diverge,
+the manual check explains why no update can be installed.
+
+The prompt shows the checkout, revisions and commit subject. Choose **Remind
+Me Later**, **Skip This Version** or **Build and Install on Quit**. A manual
+check also shows skipped versions. Approval runs the selected commit’s build
+code with your account’s privileges. Only select a repository you trust.
+The updater exports that commit to a temporary directory, builds with Cargo
+and your local signing identity, and checks the bundle ID, signature and
+revision before staging. Keep the app open while it builds. A build may
+download dependencies. See `~/Library/Caches/dev.interlinked.desktop/update-build.log`
+if it fails. Dirty or unversioned builds need a clean signed installation first.
+
+To turn off scheduled local checks or remove the local override, use the
+corresponding command and relaunch. Set the first value to `NO` to re-enable.
+
+```sh
+defaults write dev.interlinked.desktop InterlinkedDisableUpdateChecks -bool YES
+defaults delete dev.interlinked.desktop InterlinkedUpdateRepository
+```
+
+### Publishing a hosted feed
+
+A release publisher can bundle [Sparkle](https://sparkle-project.org/documentation/)
+by setting all three variables below. Use the public key from Sparkle’s
+`generate_keys`, keep its private counterpart in the publisher’s Keychain and
+increase the build number on every release. The normal local build needs
+none of these settings.
+
+```sh
+INTERLINKED_UPDATE_FEED="https://updates.example.org/appcast.xml" \
+INTERLINKED_UPDATE_PUBLIC_KEY="$SPARKLE_PUBLIC_KEY" \
+INTERLINKED_BUILD_NUMBER=101 crates/interlinked/bundle.sh
+```
+
+The packaging script verifies the pinned Sparkle download and embeds its
+framework and license. Use Sparkle’s [publishing tools](https://sparkle-project.org/documentation/publishing/)
+to sign the archive and publish the appcast and archive over HTTPS. Sparkle
+checks automatically and asks before installation. No feed is provided by
+this repository. These local signing instructions do not replace Developer
+ID signing and notarization for public distribution.
+
+## Build variants
 
 Keep one installed release. Avoid launching a backup or moving a running app
 to a backup path. macOS can attribute requests from tools it started to that

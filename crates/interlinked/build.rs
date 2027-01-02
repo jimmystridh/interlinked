@@ -1,6 +1,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=native.m");
     println!("cargo:rerun-if-changed=menu.m");
+    println!("cargo:rerun-if-changed=updates.m");
     println!("cargo:rerun-if-changed=quick.m");
     println!("cargo:rerun-if-changed=preview.m");
     println!("cargo:rerun-if-changed=browser.m");
@@ -8,6 +9,7 @@ fn main() {
         cc::Build::new()
             .file("native.m")
             .file("menu.m")
+            .file("updates.m")
             .file("quick.m")
             .file("preview.m")
             .file("browser.m")
