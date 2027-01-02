@@ -399,6 +399,13 @@ pub fn session_card_bar(s: &App, k: &'static Kit) -> Option<El> {
         .iter()
         .map(|c| (c.id.clone(), c.name.clone(), c.id == card.column_id))
         .collect();
+    let other_boards_menu: Vec<(String, String)> = s
+        .boards
+        .list
+        .iter()
+        .filter(|b| b.id != board.id)
+        .map(|b| (b.id.clone(), b.name.clone()))
+        .collect();
 
     let notes_preview = card
         .notes
@@ -424,16 +431,29 @@ pub fn session_card_bar(s: &App, k: &'static Kit) -> Option<El> {
         .on_press(move |_: &mut App, tx: &mut Tx| {
             let mut menu = PopupMenu::new();
             for (cid, cname, current) in &cols_menu {
-                menu = menu.item(PopupItem::new(cid.clone(), cname.clone()).checked(*current));
+                menu = menu
+                    .item(PopupItem::new(format!("col:{cid}"), cname.clone()).checked(*current));
+            }
+            if !other_boards_menu.is_empty() {
+                let mut board_menu = PopupMenu::new();
+                for (bid, bname) in &other_boards_menu {
+                    board_menu =
+                        board_menu.item(PopupItem::new(format!("board:{bid}"), bname.clone()));
+                }
+                menu = menu.separator().submenu("Move to board", board_menu);
             }
             let target_card = card_id_col.clone();
             tx.popup_menu(
                 menu,
                 "session-card-column",
-                move |s: &mut App, picked, _| {
-                    if let Some(target_col) = picked {
-                        s.move_card_to_column(&target_card, target_col, 0);
+                move |s: &mut App, picked, _| match picked {
+                    Some(id) if id.starts_with("col:") => {
+                        s.move_card_to_column(&target_card, &id["col:".len()..], 0);
                     }
+                    Some(id) if id.starts_with("board:") => {
+                        s.move_card_to_board(&target_card, &id["board:".len()..]);
+                    }
+                    _ => {}
                 },
             );
         })
@@ -922,6 +942,13 @@ fn card_view(s: &App, board: &Board, card: &BoardCard, k: &'static Kit) -> El {
         .filter(|c| c.id != card.column_id)
         .map(|c| (c.id.clone(), c.name.clone()))
         .collect();
+    let other_boards_for_menu: Vec<(String, String)> = s
+        .boards
+        .list
+        .iter()
+        .filter(|b| b.id != board.id)
+        .map(|b| (b.id.clone(), b.name.clone()))
+        .collect();
 
     let mut meta = row().w_full().center_y().justify_between().gap(6.);
     let mut left_meta = row().center_y().gap(6.).shrink().min_w(0.);
@@ -1099,9 +1126,18 @@ fn card_view(s: &App, board: &Board, card: &BoardCard, k: &'static Kit) -> El {
             if has_issue {
                 menu = menu.item(PopupItem::new("jira", "Open in Jira"));
             }
-            let menu = menu
+            let mut menu = menu
                 .item(PopupItem::new("title", "Write title from notes").enabled(can_write_title))
-                .submenu("Move to", move_menu)
+                .submenu("Move to", move_menu);
+            if !other_boards_for_menu.is_empty() {
+                let mut board_menu = PopupMenu::new();
+                for (bid, bname) in &other_boards_for_menu {
+                    board_menu =
+                        board_menu.item(PopupItem::new(format!("board:{bid}"), bname.clone()));
+                }
+                menu = menu.submenu("Move to board", board_menu);
+            }
+            let menu = menu
                 .separator()
                 .item(PopupItem::new("delete", "Delete card"));
             let cid = card_id_ctx.clone();
@@ -1114,6 +1150,9 @@ fn card_view(s: &App, board: &Board, card: &BoardCard, k: &'static Kit) -> El {
                 Some("delete") => s.delete_card(&cid),
                 Some(other) if other.starts_with("move:") => {
                     s.move_card_to_column(&cid, &other["move:".len()..], 0);
+                }
+                Some(other) if other.starts_with("board:") => {
+                    s.move_card_to_board(&cid, &other["board:".len()..]);
                 }
                 _ => {}
             });
@@ -1822,6 +1861,54 @@ fn card_drawer(
         .build(k)
         .key("close-inspector");
 
+    let board_pill = (s.boards.list.len() > 1).then(|| {
+        let boards_menu: Vec<(String, String, bool)> = s
+            .boards
+            .list
+            .iter()
+            .map(|b| (b.id.clone(), b.name.clone(), b.id == board.id))
+            .collect();
+        let move_cid = card_id.clone();
+        let current_board_name = board.name.clone();
+        row()
+            .key("card-drawer-board")
+            .h(24.)
+            .px(8.)
+            .radius(k.radius.md)
+            .gap(5.)
+            .center_y()
+            .shrink()
+            .min_w(0.)
+            .fill(k.c.surface_base)
+            .hover_fill(k.c.surface_hover)
+            .border(1., k.c.border_weak)
+            .cursor(Cursor::Pointer)
+            .role("button")
+            .label(format!("Board: {current_board_name}"))
+            .help("Move card to another board")
+            .on_press(move |_: &mut App, tx: &mut Tx| {
+                let mut menu = PopupMenu::new();
+                for (bid, bname, current) in &boards_menu {
+                    menu = menu.item(PopupItem::new(bid.clone(), bname.clone()).checked(*current));
+                }
+                let cid = move_cid.clone();
+                tx.popup_menu(menu, "card-drawer-board", move |s: &mut App, picked, _| {
+                    if let Some(target_board) = picked {
+                        s.move_card_to_board(&cid, target_board);
+                    }
+                });
+            })
+            .child(icon(&glyphs::BOARD, 12.).color(k.c.text_muted))
+            .child(
+                text(current_board_name)
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_base)
+                    .truncate()
+                    .shrink(),
+            )
+            .child(icon(&icons::CHEVRON_DOWN, 11.).color(k.c.text_muted))
+    });
+
     let (header_pills, body_pills) = if bottom {
         (Some(col_pills), None)
     } else {
@@ -1832,7 +1919,7 @@ fn card_drawer(
         .h(40.)
         .px(14.)
         .center_y()
-        .gap(12.)
+        .gap(10.)
         .border_sides([0., 0., 1., 0.], k.c.border_weak)
         .child(
             text("Card details")
@@ -1841,6 +1928,7 @@ fn card_drawer(
                 .single_line(),
         )
         .children(jira::issue_button(card, k))
+        .children(board_pill)
         .child(row().grow(1.).min_w(0.).clip_x().children(header_pills))
         .child(row().gap(2.).center_y().child(layout_toggle).child(close));
 

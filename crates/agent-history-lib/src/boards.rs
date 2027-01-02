@@ -175,6 +175,21 @@ impl Board {
             .or_else(|| self.columns.first())
     }
 
+    /// Picks the column on this board that best matches `source` when moving a
+    /// card from another board, falling back to Backlog (or the first column).
+    pub fn matching_column(&self, source: &BoardColumn) -> Option<&BoardColumn> {
+        if source.kind != ColumnKind::Custom {
+            if let Some(col) = self.columns.iter().find(|c| c.kind == source.kind) {
+                return Some(col);
+            }
+        }
+        let wanted = source.name.trim();
+        self.columns
+            .iter()
+            .find(|c| c.name.trim().eq_ignore_ascii_case(wanted))
+            .or_else(|| self.backlog_column())
+    }
+
     pub fn cards_in_column<'a>(&'a self, column_id: &'a str) -> Vec<&'a BoardCard> {
         let mut list: Vec<&BoardCard> = self
             .cards
@@ -1004,6 +1019,18 @@ impl BoardStore {
         let Some(source_col) = current_col else {
             return Ok(());
         };
+        let target_board_id: Option<String> = tx
+            .query_row(
+                "SELECT board_id FROM board_columns WHERE id = ?1",
+                [target_column_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(target_board_id) = target_board_id else {
+            return Err(HistoryError::Unsupported(
+                "Target column no longer exists.".into(),
+            ));
+        };
 
         if source_col == target_column_id {
             let mut ids = column_card_ids(&tx, target_column_id)?;
@@ -1027,8 +1054,8 @@ impl BoardStore {
             let to = target_index.min(dst_ids.len());
             dst_ids.insert(to, card_id.to_owned());
             tx.execute(
-                "UPDATE board_cards SET column_id = ?1, updated_ms = ?2 WHERE id = ?3",
-                params![target_column_id, now_ms, card_id],
+                "UPDATE board_cards SET board_id = ?1, column_id = ?2, updated_ms = ?3 WHERE id = ?4",
+                params![&target_board_id, target_column_id, now_ms, card_id],
             )?;
             reindex_column_cards(&tx, &dst_ids)?;
         }
@@ -1877,6 +1904,74 @@ mod tests {
             )
             .unwrap();
         assert_eq!(only_card(&store).issue, Some(issue("API-1")));
+    }
+
+    #[test]
+    fn moving_a_card_to_another_board_preserves_its_links_and_images() {
+        let (_dir, store) = temp_store();
+        let first = store
+            .create_board(
+                BoardConfig {
+                    name: "First".into(),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        let second = store
+            .create_board(
+                BoardConfig {
+                    name: "Second".into(),
+                    ..Default::default()
+                },
+                2,
+            )
+            .unwrap();
+        let card = store
+            .create_card(
+                &first.id,
+                &first.columns[1].id,
+                "Migrate me",
+                "Keep these notes",
+                None,
+                true,
+                3,
+            )
+            .unwrap();
+        store
+            .set_card_worktree(
+                &card.id,
+                Some("wt-1"),
+                Some("/tmp/wt"),
+                Some("board/migrate-me"),
+                4,
+            )
+            .unwrap();
+        store
+            .attach_session(&card.id, Harness::Claude, "sess-1", true, 5)
+            .unwrap();
+        let image = store.add_card_image(&card.id, "shot.png", PNG, 6).unwrap();
+
+        let target_col = second.matching_column(&first.columns[1]).unwrap();
+        assert_eq!(target_col.kind, ColumnKind::InProgress);
+
+        store.move_card(&card.id, &target_col.id, 0, 7).unwrap();
+
+        let loaded = store.load_all().unwrap();
+        let loaded_first = loaded.iter().find(|b| b.id == first.id).unwrap();
+        let loaded_second = loaded.iter().find(|b| b.id == second.id).unwrap();
+        assert!(loaded_first.cards.is_empty());
+        assert_eq!(loaded_second.cards.len(), 1);
+        let moved = &loaded_second.cards[0];
+        assert_eq!(moved.id, card.id);
+        assert_eq!(moved.board_id, second.id);
+        assert_eq!(moved.column_id, target_col.id);
+        assert_eq!(moved.notes, "Keep these notes");
+        assert_eq!(moved.worktree_branch.as_deref(), Some("board/migrate-me"));
+        assert_eq!(moved.sessions.len(), 1);
+        assert_eq!(moved.images, [image]);
+
+        assert!(store.move_card(&card.id, "missing-col", 0, 8).is_err());
     }
 
     #[test]

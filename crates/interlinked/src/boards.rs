@@ -1792,6 +1792,69 @@ impl App {
         }
     }
 
+    pub fn move_card_to_board(&mut self, card_id: &str, target_board_id: &str) {
+        self.save_inspector_edits();
+        let Some((source_board, card)) = self.boards.find_card(card_id) else {
+            return;
+        };
+        if source_board.id == target_board_id {
+            return;
+        }
+        let Some(target_board) = self.boards.board(target_board_id) else {
+            return;
+        };
+        let target_col = source_board
+            .columns
+            .iter()
+            .find(|c| c.id == card.column_id)
+            .and_then(|src| target_board.matching_column(src))
+            .or_else(|| target_board.backlog_column());
+        let Some(target_col) = target_col else {
+            self.toast("Target board has no columns", None, true);
+            return;
+        };
+
+        let source_board_id = source_board.id.clone();
+        let target_board_name = target_board.name.clone();
+        let target_col_id = target_col.id.clone();
+        let target_col_name = target_col.name.clone();
+
+        if let Err(e) = self
+            .boards
+            .store
+            .move_card(card_id, &target_col_id, 0, self.now_ms())
+        {
+            self.toast("Couldn't move card", Some(e.to_string()), true);
+            return;
+        }
+
+        self.boards.reload();
+        if self.boards.return_card.as_deref() == Some(card_id) {
+            self.boards.return_board = Some(target_board_id.to_owned());
+        }
+        let viewing_source = self.boards.active_board.as_deref() == Some(source_board_id.as_str());
+        let inspecting_card = self
+            .boards
+            .inspector
+            .as_ref()
+            .is_some_and(|i| i.card_id == card_id);
+        if viewing_source {
+            if inspecting_card {
+                self.boards.inspector = None;
+            }
+            if self.boards.selected_card.as_deref() == Some(card_id) {
+                self.boards.selected_card = None;
+            }
+        } else if inspecting_card {
+            self.open_card_inspector(card_id, false);
+        }
+        self.toast(
+            &format!("Moved to {target_board_name}"),
+            Some(target_col_name),
+            false,
+        );
+    }
+
     pub fn delete_card(&mut self, card_id: &str) {
         if let Err(e) = self.boards.store.delete_card(card_id) {
             self.toast("Couldn't delete card", Some(e.to_string()), true);
@@ -3479,6 +3542,56 @@ mod tests {
                 ..Default::default()
             },
         }
+    }
+
+    #[test]
+    fn moving_a_card_to_another_board_updates_board_and_session_state() {
+        let mut app = demo_app(false);
+        app.seed_demo_boards();
+        let source_id = app.boards.list[0].id.clone();
+        let target_id = app.boards.list[2].id.clone();
+        let (linked_key, linked_card_id) = linked_session(&app);
+
+        // From board view: moving a card closes its drawer and clears selection on the source board.
+        app.open_board(source_id.clone());
+        let backlog_col_id = app.boards.list[0].backlog_column().unwrap().id.clone();
+        let backlog_card_id = app.boards.list[0].cards_in_column(&backlog_col_id)[0]
+            .id
+            .clone();
+        assert_ne!(backlog_card_id, linked_card_id);
+        app.open_card_inspector(&backlog_card_id, false);
+        app.boards.inspector.as_mut().unwrap().notes = TextEdit::new("Saved before move");
+        app.move_card_to_board(&backlog_card_id, &target_id);
+        assert!(app.boards.inspector.is_none());
+        assert!(app.boards.selected_card.is_none());
+        let (new_board, moved) = app.boards.find_card(&backlog_card_id).unwrap();
+        assert_eq!(new_board.id, target_id);
+        assert_eq!(moved.notes, "Saved before move");
+
+        // From session view: moving the linked card keeps its drawer open and updates return_board.
+        let linked_source_kind = app
+            .boards
+            .find_card(&linked_card_id)
+            .and_then(|(b, c)| b.columns.iter().find(|col| col.id == c.column_id))
+            .unwrap()
+            .kind;
+        app.open_card_session(&source_id, Some(&linked_card_id), &linked_key);
+        app.show_or_move_card_drawer();
+        app.move_card_to_board(&linked_card_id, &target_id);
+        assert_eq!(
+            app.boards.inspector.as_ref().map(|i| i.card_id.as_str()),
+            Some(linked_card_id.as_str())
+        );
+        assert_eq!(app.boards.return_board.as_deref(), Some(target_id.as_str()));
+        let (new_board, moved) = app.boards.find_card(&linked_card_id).unwrap();
+        assert_eq!(new_board.id, target_id);
+        let moved_kind = new_board
+            .columns
+            .iter()
+            .find(|col| col.id == moved.column_id)
+            .unwrap()
+            .kind;
+        assert_eq!(moved_kind, linked_source_kind);
     }
 
     #[test]

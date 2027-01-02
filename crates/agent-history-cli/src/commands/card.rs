@@ -84,13 +84,19 @@ pub enum CardCommand {
         append: Option<String>,
     },
 
-    /// Move a card to the top of another column
+    /// Move a card to the top of another column or board
+    #[command(group = clap::ArgGroup::new("target").required(true).multiple(true))]
     Move {
         /// Card id, or "current"
         card: String,
 
-        /// Column name, e.g. review or "In Progress"
-        column: String,
+        /// Column name, e.g. review or "In Progress" [default: matching column or backlog when changing boards]
+        #[arg(group = "target")]
+        column: Option<String>,
+
+        /// Move to another board (name or id)
+        #[arg(short, long, group = "target")]
+        board: Option<String>,
     },
 
     /// Put image files on a card (PNG, JPEG, GIF or WebP)
@@ -402,11 +408,32 @@ pub fn execute(
             stored.store.edit_card(&card.id, edit, now_ms)?;
             ("Edited", &stored.store, card.id.clone())
         }
-        CardCommand::Move { card, column } => {
+        CardCommand::Move {
+            card,
+            column,
+            board,
+        } => {
             let (stored, card) = find(card)?;
-            let column = stored.column(column)?;
-            if column.id != card.column_id {
-                stored.store.move_card(&card.id, &column.id, 0, now_ms)?;
+            let target = match board.as_deref() {
+                Some(name) => find_board(&boards, Some(name))?,
+                None => stored,
+            };
+            if target.store.path() != stored.store.path() {
+                bail!("Cannot move a card to a board in another profile");
+            }
+            let dest_col = match column.as_deref() {
+                Some(col) => target.column(col)?,
+                None => stored
+                    .board
+                    .columns
+                    .iter()
+                    .find(|c| c.id == card.column_id)
+                    .and_then(|src| target.board.matching_column(src))
+                    .or_else(|| target.board.backlog_column())
+                    .ok_or_else(|| anyhow!("{} has no columns", target.board.name))?,
+            };
+            if dest_col.id != card.column_id || target.board.id != stored.board.id {
+                stored.store.move_card(&card.id, &dest_col.id, 0, now_ms)?;
             }
             ("Moved", &stored.store, card.id.clone())
         }
@@ -661,8 +688,38 @@ mod tests {
         let without = f.card(&["detach", id, &shown.images[0].id[..8]]);
         assert!(without.images.is_empty());
         assert!(f.run(&["move", id, "nowhere"]).is_err());
+        assert!(f.run(&["move", id]).is_err());
         assert!(f.run(&["edit", id]).is_err());
         assert!(f.run(&["show", "zz"]).is_err());
+    }
+
+    #[test]
+    fn a_card_can_be_moved_to_another_board() {
+        let f = Fixture::new(&["Interlinked", "First Term"]);
+        let added = f.card(&[
+            "add",
+            "Cross-board card",
+            "-b",
+            "Interlinked",
+            "-c",
+            "in-progress",
+        ]);
+        let id = &added.card.id[..8];
+
+        // Moving to another board without a column keeps the matching column.
+        let moved = f.card(&["move", id, "-b", "First Term"]);
+        assert_eq!(moved.card.board, "First Term");
+        assert_eq!(moved.card.column, "In Progress");
+        assert!(f.titles(&["list", "-b", "Interlinked"]).is_empty());
+        assert_eq!(
+            f.titles(&["list", "-b", "First Term"]),
+            ["Cross-board card"]
+        );
+
+        // Moving with both board and column lands in the requested column.
+        let moved_back = f.card(&["move", id, "review", "-b", "Interlinked"]);
+        assert_eq!(moved_back.card.board, "Interlinked");
+        assert_eq!(moved_back.card.column, "Review");
     }
 
     #[test]

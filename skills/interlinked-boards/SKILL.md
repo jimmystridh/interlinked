@@ -37,6 +37,7 @@ ah card edit current --append - < findings.md
 ah card attach current before.png after.png
 ah card detach current <image id>
 ah card move current review
+ah card move current -b "Other Board"      # optional column; defaults to matching column or backlog
 ah card link <card> <session id>           # also unlink; --primary
 ```
 
