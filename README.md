@@ -166,7 +166,7 @@ or the front of the queue.
 
 To change the working directory of an idle, unlinked Claude Code or Codex
 session on this Mac, click the folder in the footer or choose **⋯ → Move to
-directory…**. You can also press **P** outside text fields. Click **Choose…**
+directory…**. You can also press **⌥⌘L**. Click **Choose…**
 or type an existing folder such as `~/code/project`, then click **Change
 directory**. This works even if the old folder is gone. The next message
 uses the same session ID and history in the new folder. Project files stay

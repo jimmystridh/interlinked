@@ -905,6 +905,17 @@ impl App {
         self.boards.board_for_session(key)
     }
 
+    pub fn card_relocation_target(&self, key: &SessionKey) -> Option<&str> {
+        let open = self.open.as_ref().filter(|open| &open.key == key)?;
+        let missing = open.missing_directory.as_deref()?;
+        let current = self.catalog.get(key)?.meta.path.as_deref()?;
+        if current != missing || !self.supports(key, SessionOperation::Repath) {
+            return None;
+        }
+        let (board, card) = self.boards.board_for_session(key)?;
+        Some(board.effective_folder(card).unwrap_or(""))
+    }
+
     pub fn back_to_board(&mut self) -> bool {
         if let Some((board, card)) = self.active_session_card() {
             let board_id = board.id.clone();
@@ -2985,6 +2996,74 @@ mod tests {
             .find(|c| !c.sessions.is_empty())
             .expect("a demo card with a session");
         (session_key(&card.sessions[0]), card.id.clone())
+    }
+
+    #[test]
+    fn right_click_moves_the_session_on_the_card() {
+        let mut rt = rune::App::new(crate::spec(|| demo_app(false)))
+            .headless_runtime(WINDOW, rune::Env::new(true, 1.));
+        rt.state.seed_demo_boards();
+        let (key, card) = linked_session(&rt.state);
+        rt.update(|s, _| {
+            s.open_board(s.boards.list[0].id.clone());
+            s.boards.inspector_layout = InspectorLayout::Side;
+            s.open_card_inspector(&card, false);
+        });
+        rt.frame(0.);
+        rt.settle_all();
+        rt.frame(0.);
+        let (x, y) = rt.find(&format!("card-session/{}", key.row_key())).unwrap();
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.);
+        rt.resolve_popup(Some("repath")).unwrap();
+        assert!(
+            matches!(&rt.state.dialog, Some(crate::state::Dialog::Repath {key: target, ..}) if target == &key)
+        );
+    }
+
+    #[test]
+    fn missing_worktree_offers_the_card_folder_before_moving() {
+        let mut rt = rune::App::new(crate::spec(|| demo_app(false)))
+            .headless_runtime(WINDOW, rune::Env::new(true, 1.));
+        rt.state.seed_demo_boards();
+        let (key, card) = linked_session(&rt.state);
+        let original = rt
+            .state
+            .catalog
+            .get(&key)
+            .unwrap()
+            .meta
+            .path
+            .clone()
+            .unwrap();
+        let destination = rt.state.demo.as_ref().unwrap().path().join("moved");
+        assert!(rt.state.demo_path(Path::new(&original)));
+        std::fs::rename(&original, &destination).unwrap();
+        let destination = destination.to_str().unwrap();
+        rt.update(|s, _| {
+            let board = &mut s.boards.list[0];
+            let linked = board.cards.iter_mut().find(|c| c.id == card).unwrap();
+            linked.worktree_path = None;
+            linked.folder_override = Some(destination.to_owned());
+            s.open_or_start_card(&card);
+        });
+        drain_until(&mut rt.state, |s| s.card_relocation_target(&key).is_some());
+        rt.frame(0.);
+        rt.settle_all();
+        rt.frame(0.);
+        let (x, y) = rt.find("relocate-card-session").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.);
+        let expected = rt.state.display_path(destination);
+        assert!(
+            matches!(&rt.state.dialog, Some(crate::state::Dialog::Repath {key: target, edit, ..}) if target == &key && edit.text == expected)
+        );
+        assert_eq!(
+            rt.state.catalog.get(&key).unwrap().meta.path.as_ref(),
+            Some(&original)
+        );
     }
 
     #[test]

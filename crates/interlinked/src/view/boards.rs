@@ -507,6 +507,19 @@ pub fn session_card_bar(s: &App, k: &'static Kit) -> Option<El> {
             .border_sides([0., 0., 1., 0.], k.c.border_weak)
             .child(col_pill)
             .child(card_summary)
+            .children(s.open.as_ref().and_then(|open| {
+                let key = open.key.clone();
+                s.card_relocation_target(&key)?;
+                Some(
+                    Button::new("Folder missing · Relocate…")
+                        .variant(ButtonVariant::Outline)
+                        .on_press(move |s: &mut App, tx: &mut Tx| {
+                            crate::actions::perform(s, &key, "repath", tx);
+                        })
+                        .build(k)
+                        .key("relocate-card-session"),
+                )
+            }))
             .child(view_on_board),
     )
 }
@@ -1306,6 +1319,10 @@ fn card_drawer(
 
             sessions_col = sessions_col.child(
                 row()
+                    .key(format!("card-session/{}", sk.row_key()))
+                    .on_secondary_press(move |s: &mut App, press, tx: &mut Tx| {
+                        crate::actions::open_session_menu(s, &sk, press.into(), tx);
+                    })
                     .w_full()
                     .padding(8.)
                     .gap(8.)
