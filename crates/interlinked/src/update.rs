@@ -55,7 +55,7 @@ pub fn stage_or_install(data_dir: &Path, source: &Path, target: &Path) -> Result
         let _ = fs::remove_dir_all(&staged);
         return Ok(Outcome::UpToDate);
     }
-    if target_running(target) {
+    if target.exists() && target_running(target)? {
         stage_bundle(source, &staged)?;
         Ok(Outcome::Staged(staged))
     } else {
@@ -158,18 +158,39 @@ touch "$target"
     Ok(())
 }
 
-fn target_running(target: &Path) -> bool {
+fn target_running(target: &Path) -> Result<bool> {
     let exe = target.join("Contents/MacOS/interlinked");
-    let Some(pattern) = exe.to_str() else {
-        return false;
-    };
-    Command::new("pgrep")
-        .args(["-f", pattern])
+    let processes = Command::new("/bin/ps")
+        .args(["-axww", "-o", "comm="])
+        .output()
+        .context("Cannot check running applications")?;
+    ensure!(
+        processes.status.success() && !processes.stdout.is_empty(),
+        "Cannot check running applications"
+    );
+    if executable_listed(&processes.stdout, &exe) {
+        return Ok(true);
+    }
+    // Script launchers can have the interpreter as their executable.
+    let status = Command::new("/usr/bin/pgrep")
+        .arg("-f")
+        .arg(exe)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+        .status()?;
+    match status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => bail!("Cannot check for running Interlinked workers"),
+    }
+}
+
+fn executable_listed(processes: &[u8], exe: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    processes
+        .split(|b| *b == b'\n')
+        .any(|line| line.trim_ascii() == exe.as_os_str().as_bytes())
 }
 
 fn stage_bundle(source: &Path, staged: &Path) -> Result<()> {
@@ -472,6 +493,19 @@ mod tests {
                 .unwrap()
                 .contains("v1")
         );
+    }
+
+    #[test]
+    fn process_paths_distinguish_the_installed_app_from_other_bundles() {
+        let listing = b"/bin/launchd\n  /Applications/Interlinked.app/Contents/MacOS/interlinked\n";
+        assert!(executable_listed(
+            listing,
+            Path::new("/Applications/Interlinked.app/Contents/MacOS/interlinked")
+        ));
+        assert!(!executable_listed(
+            listing,
+            Path::new("/Applications/Interlinked Debug.app/Contents/MacOS/interlinked")
+        ));
     }
 
     #[test]
