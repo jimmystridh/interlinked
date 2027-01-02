@@ -38,6 +38,8 @@ pub enum Request {
         digest: String,
         cwd: String,
         sessions: Vec<Snapshot>,
+        #[serde(default)]
+        layout: trees::Layout,
     },
     Archive {
         source: Source,
@@ -244,7 +246,12 @@ fn apply(repo: &Repo, encoded: &str, index: bool) -> Result<()> {
     repo.git(&args)?;
     Ok(())
 }
-fn unpack(history: &AgentHistory, cwd: &str, data: Vec<u8>) -> Result<String> {
+fn unpack(
+    history: &AgentHistory,
+    cwd: &str,
+    data: Vec<u8>,
+    layout: trees::Layout,
+) -> Result<String> {
     let repo = Repo::open(Path::new(cwd))?;
     let decoder = zstd::Decoder::new(data.as_slice())?;
     let Package {
@@ -292,6 +299,7 @@ fn unpack(history: &AgentHistory, cwd: &str, data: Vec<u8>) -> Result<String> {
             branch: branch.clone(),
             base: changes.head,
             cleanup: false,
+            layout,
         },
     )?
     else {
@@ -411,6 +419,7 @@ pub(super) fn execute(
             digest,
             cwd,
             sessions,
+            layout,
         } => {
             for s in &sessions {
                 crate::runner::executable(s.key.harness)?;
@@ -418,7 +427,7 @@ pub(super) fn execute(
             let path = spool(history, ticket)?;
             let bytes = file_bytes(&path, &mut { MAX })?;
             ensure!(sha(&bytes) == digest, "Transfer verification failed");
-            let cwd = unpack(history, &cwd, bytes)?;
+            let cwd = unpack(history, &cwd, bytes, layout)?;
             let keys = install(history, roots, &cwd, sessions).with_context(|| {
                 format!("Kept the original session. Code was restored at {cwd}")
             })?;
@@ -500,9 +509,21 @@ mod tests {
         fs::write(source.join("ignored"), "do not send").unwrap();
         fs::write(source.join("new.bin"), [1, 2, 0, 255]).unwrap();
         let (stale, _) = pack(source.to_str().unwrap(), before).unwrap();
-        assert!(unpack(&history, dest.to_str().unwrap(), stale).is_err());
+        assert!(unpack(
+            &history,
+            dest.to_str().unwrap(),
+            stale,
+            trees::Layout::default()
+        )
+        .is_err());
         let (package, revision) = pack(source.to_str().unwrap(), base.clone()).unwrap();
-        let path = unpack(&history, dest.to_str().unwrap(), package).unwrap();
+        let path = unpack(
+            &history,
+            dest.to_str().unwrap(),
+            package,
+            trees::Layout::default(),
+        )
+        .unwrap();
         let new = Repo::open(Path::new(&path)).unwrap();
         assert_eq!(git::head(&new).unwrap(), git::head(&s).unwrap());
         assert_eq!(new.git(&["show", ":readme"]).unwrap(), "index\n");

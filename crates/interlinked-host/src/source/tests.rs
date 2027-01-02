@@ -1,6 +1,6 @@
 use super::git::{self, Action};
 use super::review::{self, Diff};
-use super::trees::{self, Request, Response};
+use super::trees::{self, Layout, Request, Response};
 use super::{checked, Repo};
 use agent_history_lib::{AgentHistory, HistoryRoots};
 use std::fs;
@@ -234,6 +234,7 @@ fn cleanup_only_removes_clean_managed_checkouts_and_restores_the_branch() {
             branch: "work/task".into(),
             base: "HEAD".into(),
             cleanup: true,
+            layout: Layout::default(),
         },
     )
     .unwrap() else {
@@ -273,4 +274,135 @@ fn cleanup_only_removes_clean_managed_checkouts_and_restores_the_branch() {
         git::status(&Repo::open(root).unwrap()).unwrap().branch,
         t.branch
     );
+}
+
+fn wtm_project() -> (tempfile::TempDir, Repo, AgentHistory) {
+    let (home, repo, history) = project();
+    repo.git(&["update-ref", "refs/remotes/origin/next", "HEAD"])
+        .unwrap();
+    repo.git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://example.invalid/team/shop.api.git",
+    ])
+    .unwrap();
+    fs::write(repo.root.join("later.txt"), "only on trunk\n").unwrap();
+    apply(&repo, Action::Stage(None));
+    apply(&repo, Action::Commit("later".into()));
+    let config = home.path().join(".config/wtm");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config"),
+        format!(
+            ":worktrees_root:{}\nshop.api:base_branch:next\n",
+            home.path().join("trees").display()
+        ),
+    )
+    .unwrap();
+    (home, repo, history)
+}
+
+fn create_like_wtm(
+    home: &Path,
+    repo: &Repo,
+    history: &AgentHistory,
+    branch: &str,
+    base: &str,
+) -> anyhow::Result<trees::Tree> {
+    let request = Request::Create {
+        branch: branch.into(),
+        base: base.into(),
+        cleanup: true,
+        layout: Layout::Wtm,
+    };
+    match trees::execute_for(home, repo, history, request)? {
+        Response::Created(tree) => Ok(tree),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn listed(repo: &Repo, history: &AgentHistory) -> Vec<String> {
+    let Response::List(trees) = trees::execute(repo, history, Request::List).unwrap() else {
+        panic!()
+    };
+    trees.into_iter().map(|tree| tree.path).collect()
+}
+
+#[test]
+fn wtm_layout_uses_its_folder_and_base_branch() {
+    let (home, repo, history) = wtm_project();
+    let tree = create_like_wtm(home.path(), &repo, &history, "board/new-idea", "").unwrap();
+    let path = home.path().join("trees/shop.api/board-new-idea");
+    assert_eq!(Path::new(&tree.path), path);
+    assert_eq!(tree.branch, "board/new-idea");
+    assert!(path.join("a [1].txt").exists());
+    assert!(!path.join("later.txt").exists(), "starts from origin/next");
+    assert_eq!(listed(&repo, &history), std::slice::from_ref(&tree.path));
+
+    let exact = create_like_wtm(home.path(), &repo, &history, "from-here", "HEAD").unwrap();
+    assert!(Path::new(&exact.path).join("later.txt").exists());
+
+    trees::archived(&history, &tree.path);
+    assert!(!path.exists());
+    trees::restoring(&history, &tree.path).unwrap();
+    assert!(path.join("a [1].txt").exists());
+    trees::archived(&history, &tree.path);
+    assert!(!path.exists(), "a restored checkout is still ours");
+}
+
+#[test]
+fn wtm_layout_never_takes_over_an_existing_branch_or_folder() {
+    let (home, repo, history) = wtm_project();
+    repo.git(&["branch", "precious"]).unwrap();
+    let before = repo.git(&["rev-parse", "precious"]).unwrap();
+    assert!(create_like_wtm(home.path(), &repo, &history, "precious", "").is_err());
+    assert_eq!(repo.git(&["rev-parse", "precious"]).unwrap(), before);
+
+    let path = home.path().join("trees/shop.api/by-hand");
+    let by_hand = |branch: &str| {
+        repo.git(&["worktree", "add", "-b", branch, path.to_str().unwrap()])
+            .unwrap();
+    };
+    by_hand("first");
+    assert!(create_like_wtm(home.path(), &repo, &history, "by-hand", "").is_err());
+    trees::archived(&history, path.to_str().unwrap());
+    assert!(path.exists() && listed(&repo, &history).is_empty());
+
+    repo.git(&["worktree", "remove", path.to_str().unwrap()])
+        .unwrap();
+    let ours = create_like_wtm(home.path(), &repo, &history, "by-hand", "").unwrap();
+    repo.git(&["worktree", "remove", &ours.path]).unwrap();
+    repo.git(&["worktree", "add", &ours.path, &ours.branch])
+        .unwrap();
+    trees::archived(&history, &ours.path);
+    assert!(path.exists(), "recreated by someone else");
+    assert!(listed(&repo, &history).is_empty());
+}
+
+#[test]
+fn wtm_layout_finds_the_main_branch_and_prefixes_new_ones() {
+    let (home, repo, history) = wtm_project();
+    fs::write(
+        home.path().join(".config/wtm/config.toml"),
+        format!(
+            "default_worktrees_root = {:?}\n[repos.\"shop.api\"]\nprefix_branch = true\n",
+            home.path().join("trees")
+        ),
+    )
+    .unwrap();
+    let plain = create_like_wtm(home.path(), &repo, &history, "no-main", "").unwrap();
+    assert_eq!(plain.branch, "no-main");
+    assert!(Path::new(&plain.path).join("later.txt").exists());
+
+    repo.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/next",
+    ])
+    .unwrap();
+    let prefixed = create_like_wtm(home.path(), &repo, &history, "fix/login", "").unwrap();
+    assert_eq!(prefixed.branch, "next-fix/login");
+    assert!(prefixed.path.ends_with("next-fix-login"));
+    assert!(!Path::new(&prefixed.path).join("later.txt").exists());
 }

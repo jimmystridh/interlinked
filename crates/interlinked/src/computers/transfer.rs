@@ -4,6 +4,7 @@ use std::thread;
 use agent_history_lib::{Harness, HistoryRoots, SessionOperation};
 use anyhow::{bail, ensure, Context, Result};
 use interlinked_host::protocol::{Event, Request};
+use interlinked_host::source::trees::Layout;
 use interlinked_host::transfer::code::{self, Request as Code, Response as Reply};
 use interlinked_host::transfer::{self, Folders, Operation, Response, Source};
 use rune::TextEdit;
@@ -326,6 +327,7 @@ pub struct Plan {
     cwd: String,
     moving: bool,
     code: bool,
+    layout: Layout,
 }
 
 pub struct Receipt {
@@ -357,6 +359,7 @@ impl Plan {
             cwd,
             moving: edit.moving,
             code: edit.code,
+            layout: s.worktree_layout,
         })
     }
 
@@ -416,6 +419,7 @@ impl Plan {
                     digest,
                     cwd: self.cwd.clone(),
                     sessions,
+                    layout: self.layout,
                 },
             )?
             else {
