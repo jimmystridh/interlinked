@@ -1,5 +1,6 @@
 //! The search palette, dialogs, find bar and toasts.
 
+use interlinked_host::source::trees::Layout;
 use rune::{col, row, text, Cursor, El, Key, KeyEvent, Tx};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Dialog as KitDialog, Kit, Progress,
@@ -745,6 +746,46 @@ fn settings_dialog(
                 .on_press(App::manage_scratch)
                 .build(k)
                 .key("manage-scratch"),
+        )
+        .child(section("Git worktrees"))
+        .child(
+            row()
+                .w_full()
+                .gap(16.0)
+                .center_y()
+                .justify_between()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text("Use the wtm worktree model")
+                                .font(k.ty.ui)
+                                .color(k.c.text_base),
+                        )
+                        .child(
+                            text(match s.worktree_layout {
+                                Layout::Interlinked => {
+                                    "New worktrees go in Interlinked's data folder, from the current commit."
+                                }
+                                Layout::Wtm => {
+                                    "New worktrees go in wtm's folders and start from its base branch."
+                                }
+                            })
+                            .font(k.ty.small)
+                            .color(k.c.text_faint)
+                            .wrap(),
+                        ),
+                )
+                .child(
+                    Switch::new(s.worktree_layout == Layout::Wtm)
+                        .label("Use the wtm worktree model")
+                        .hide_label()
+                        .on_toggle(App::toggle_wtm_worktrees)
+                        .build(k)
+                        .key("settings-wtm-worktrees"),
+                ),
         )
         .child(section("Suggestions and card titles"))
         .child(suggestions)

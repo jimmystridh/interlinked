@@ -63,6 +63,18 @@ pub fn project_folder(cwd: &str) -> &str {
         .unwrap_or(cwd)
 }
 
+pub fn is_valid_remote_path(os: &str, path: &str) -> bool {
+    if os == "windows" {
+        path.starts_with(r"\\")
+            || matches!(
+                path.as_bytes(),
+                [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\' | b'/', ..]
+            )
+    } else {
+        path.starts_with('/')
+    }
+}
+
 type Snapshot = (Arc<Transcript>, Option<Blocker>);
 type Cache = Arc<Mutex<Option<(Option<Instant>, Snapshot)>>>;
 
@@ -1056,24 +1068,62 @@ impl App {
         self.hide_offline_sessions();
     }
 
+    /// Finds the most recently used folder on `dest` (or This Mac when `None`)
+    /// whose project folder name matches `reference_path`.
+    pub fn matching_folder_on(&self, reference_path: &str, dest: Option<&str>) -> Option<String> {
+        let needle = project_folder(split(reference_path).map_or(reference_path, |(_, cwd)| cwd));
+        if needle.is_empty() {
+            return None;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut matches: Vec<(&str, i64)> = self
+            .catalog
+            .entries()
+            .filter_map(|entry| {
+                let path = entry.meta.path.as_deref()?;
+                let cwd = match (split(path), dest) {
+                    (Some((host, cwd)), Some(target)) if host == target => cwd,
+                    (None, None) => path,
+                    _ => return None,
+                };
+                (!cwd.is_empty()
+                    && project_folder(cwd).eq_ignore_ascii_case(needle)
+                    && seen.insert(cwd))
+                .then_some((cwd, entry.activity_ms))
+            })
+            .collect();
+        matches.sort_by_key(|(_, time)| std::cmp::Reverse(*time));
+        matches.first().map(|(cwd, _)| (*cwd).to_owned())
+    }
+
     pub fn new_on(&mut self, name: Option<String>) {
+        let current_path = match &self.panel {
+            Some(Panel::New { path, .. }) => path.text.trim().to_owned(),
+            _ => String::new(),
+        };
+        let matched = (!current_path.is_empty())
+            .then(|| self.matching_folder_on(&current_path, name.as_deref()))
+            .flatten();
         let (path, harness) = name
             .as_deref()
             .and_then(|n| self.computers.hosts.get(n))
             .map(|c| {
-                let cwd = self
-                    .selected_entry()
-                    .and_then(|e| e.meta.path.as_deref())
-                    .and_then(split)
-                    .filter(|(n, _)| *n == c.host.destination)
-                    .map(|(_, cwd)| cwd)
+                let cwd = matched
+                    .as_deref()
+                    .or_else(|| {
+                        self.selected_entry()
+                            .and_then(|e| e.meta.path.as_deref())
+                            .and_then(split)
+                            .filter(|(n, _)| *n == c.host.destination)
+                            .map(|(_, cwd)| cwd)
+                    })
                     .unwrap_or(&c.home);
                 (
                     cwd.to_string(),
                     c.providers.first().copied().unwrap_or(Harness::Codex),
                 )
             })
-            .unwrap_or_else(|| (String::new(), Harness::Codex));
+            .unwrap_or_else(|| (matched.unwrap_or_default(), Harness::Codex));
         self.computers.new_on = name;
         let mut path = TextEdit::new(path);
         path.focused = true;

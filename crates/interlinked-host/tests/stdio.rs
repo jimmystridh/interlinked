@@ -885,12 +885,17 @@ fn code_and_conversation_arrive_together_at_the_verified_worktree() {
             digest,
             cwd: cwd.clone(),
             sessions,
+            layout: interlinked_host::source::trees::Layout::Wtm,
         },
     )
     else {
         panic!()
     };
-    assert_ne!(worktree, cwd);
+    assert!(
+        Path::new(&worktree)
+            .starts_with(remote.canonicalize().unwrap().join("code/worktrees/repo")),
+        "{worktree}"
+    );
     assert_eq!(
         fs::read_to_string(Path::new(&worktree).join("new.txt")).unwrap(),
         "unpublished"

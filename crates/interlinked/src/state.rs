@@ -9,6 +9,7 @@ use agent_history_lib::{
     LabelBook, Part, SearchHit, SemanticSearch, SessionOperation, SessionScope, Settings,
     TailChange, Transcript,
 };
+use interlinked_host::source::trees::Layout;
 use rune::TextEdit;
 use rune_kit::shell::PaneState;
 use serde_json::{json, Map, Value};
@@ -275,6 +276,7 @@ pub struct App {
     pub commands: Option<crate::shortcuts::Commands>,
     pub compact: bool,
     pub show_labels: bool,
+    pub worktree_layout: Layout,
     pub selected: Option<SessionKey>,
     pub open: Option<OpenSession>,
     pub pictures: crate::visual::Pictures,
@@ -487,6 +489,7 @@ impl App {
                 .get("show_labels")
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
+            worktree_layout: Layout::from_setting(&text("worktree_layout")),
             selected: None,
             open: None,
             pictures: Default::default(),
@@ -643,6 +646,10 @@ impl App {
             }
             Message::BoardWorktree(event) => {
                 self.board_worktree_created(*event);
+                true
+            }
+            Message::BoardScratch(event) => {
+                self.board_scratch_created(*event);
                 true
             }
             Message::BoardsChanged => {
@@ -2503,6 +2510,7 @@ impl App {
         let labels_open = self.labels_open;
         let compact = self.compact;
         let show_labels = self.show_labels;
+        let worktree_layout = self.worktree_layout.setting();
         let card_drawer = self.boards.inspector_layout.setting();
         let card_drawer_height = self.boards.drawer_height;
         let card_drawer_width = self.boards.side_width;
@@ -2522,6 +2530,7 @@ impl App {
                     section.insert("labels_open".into(), json!(labels_open));
                     section.insert("compact".into(), json!(compact));
                     section.insert("show_labels".into(), json!(show_labels));
+                    section.insert("worktree_layout".into(), json!(worktree_layout));
                     section.insert("card_drawer".into(), json!(card_drawer));
                     section.insert("card_drawer_height".into(), json!(card_drawer_height));
                     section.insert("card_drawer_width".into(), json!(card_drawer_width));
@@ -2567,6 +2576,14 @@ impl App {
 
     pub fn toggle_tool_output_search(&mut self) {
         self.search_tool_output = !self.search_tool_output;
+        self.save_view_settings();
+    }
+
+    pub fn toggle_wtm_worktrees(&mut self) {
+        self.worktree_layout = match self.worktree_layout {
+            Layout::Interlinked => Layout::Wtm,
+            Layout::Wtm => Layout::Interlinked,
+        };
         self.save_view_settings();
     }
 
