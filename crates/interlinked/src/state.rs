@@ -645,6 +645,10 @@ impl App {
                 self.board_worktree_created(*event);
                 true
             }
+            Message::BoardScratch(event) => {
+                self.board_scratch_created(*event);
+                true
+            }
             Message::BoardsChanged => {
                 self.boards.reload();
                 true

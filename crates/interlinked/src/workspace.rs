@@ -536,16 +536,7 @@ impl App {
                 );
                 return;
             }
-            let absolute = if host.os == "windows" {
-                path.starts_with(r"\\")
-                    || matches!(
-                        path.as_bytes(),
-                        [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\' | b'/', ..]
-                    )
-            } else {
-                path.starts_with('/')
-            };
-            if !absolute {
+            if !crate::computers::is_valid_remote_path(&host.os, &path) {
                 self.toast(
                     "Enter an absolute folder on the remote computer",
                     None,
@@ -794,12 +785,20 @@ impl App {
         self.filter = None;
         self.label_filter.names.clear();
         let entry = record.entry().unwrap();
+        let mut filter_changed = false;
+        if !self.computers.matches_filter(&key) {
+            self.computers.filter = None;
+            filter_changed = true;
+        }
         if self
             .project_filter
             .as_deref()
             .is_some_and(|project| entry.project_key() != project)
         {
             self.project_filter = None;
+            filter_changed = true;
+        }
+        if filter_changed {
             self.save_view_settings();
         }
         self.catalog.insert_local(entry);

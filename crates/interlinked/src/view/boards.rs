@@ -14,8 +14,8 @@ use rune_kit::{
 use rune_theme_opencode::icons;
 
 use crate::boards::{
-    branch_slug, is_git_repo, session_key, CardInspector, CardLiveState, InspectorLayout,
-    COLUMN_GAP, COLUMN_WIDTH, IMAGE_EXTENSIONS,
+    branch_slug, is_git_repo, location_for, session_key, CardInspector, CardLiveState,
+    InspectorLayout, COLUMN_GAP, COLUMN_WIDTH, IMAGE_EXTENSIONS,
 };
 use crate::models::PROVIDERS;
 use crate::shortcuts::{with_hint, Command};
@@ -35,13 +35,40 @@ fn amber_accent(k: &Kit) -> rune::Color {
 }
 
 fn short_folder(path: &str) -> String {
-    let trimmed = path.trim_end_matches('/');
+    if let Some(title) = crate::computers::project_title(path) {
+        return title;
+    }
+    let trimmed = path.trim_end_matches(['/', '\\']);
     trimmed
-        .rsplit('/')
+        .rsplit(['/', '\\'])
         .next()
         .filter(|s| !s.is_empty())
         .unwrap_or(trimmed)
         .to_owned()
+}
+
+fn display_folder(path: &str) -> String {
+    if let Some((host, cwd)) = crate::computers::split(path) {
+        format!("{host} · {cwd}")
+    } else {
+        path.to_owned()
+    }
+}
+
+fn computer_choices(s: &App, selected: Option<&str>) -> Vec<String> {
+    let mut names: Vec<String> = s
+        .computers
+        .hosts
+        .iter()
+        .filter(|(_, c)| c.online() || c.host.enabled)
+        .map(|(name, _)| name.clone())
+        .collect();
+    if let Some(cur) = selected {
+        if !names.iter().any(|n| n == cur) {
+            names.push(cur.to_owned());
+        }
+    }
+    names
 }
 
 /// Pinned collapsible "Boards" section at the top of the sidebar.
@@ -231,13 +258,24 @@ pub fn sidebar_section(s: &App, k: &'static Kit) -> Option<El> {
 pub fn toolbar_leading(board: &Board, k: &'static Kit) -> El {
     let folder_hint = if let Some(def) = board.default_folder.as_deref() {
         let extra = board.folders.len().saturating_sub(1);
-        if extra > 0 {
+        let base = if extra > 0 {
             format!("{} (+{extra})", short_folder(def))
         } else {
             short_folder(def)
+        };
+        if let Some(comp) = board.default_computer.as_deref() {
+            if crate::computers::split(def).map(|(h, _)| h) != Some(comp) {
+                format!("{comp} · {base}")
+            } else {
+                base
+            }
+        } else {
+            base
         }
     } else if !board.folders.is_empty() {
         format!("{} folders", board.folders.len())
+    } else if let Some(comp) = board.default_computer.as_deref() {
+        format!("{comp} · Scratch workspace")
     } else {
         "Scratch workspace".into()
     };
@@ -1341,10 +1379,12 @@ fn card_drawer(
 
     // Start quick-launch section
     let start_section = insp.start_open.then(|| {
+        let current_location =
+            location_for(insp.start_computer.as_deref(), &insp.start_folder.text);
         let mut folder_chips = row().w_full().wrap().gap(5.);
         for folder in &board.folders {
             let f = folder.clone();
-            let active = insp.start_folder.text.trim() == folder;
+            let active = current_location == *folder;
             folder_chips = folder_chips.child(
                 row()
                     .h(22.)
@@ -1359,13 +1399,8 @@ fn card_drawer(
                     .hover_fill(k.c.surface_hover)
                     .cursor(Cursor::Pointer)
                     .role("button")
-                    .label(folder.clone())
-                    .on_press(move |s: &mut App| {
-                        if let Some(i) = s.boards.inspector.as_mut() {
-                            i.start_folder = TextEdit::new(&f);
-                            i.start_use_worktree = is_git_repo(&f);
-                        }
-                    })
+                    .label(display_folder(folder))
+                    .on_press(move |s: &mut App| s.set_card_start_folder(&f))
                     .child(
                         text(short_folder(folder))
                             .font(k.ty.small)
@@ -1374,16 +1409,83 @@ fn card_drawer(
             );
         }
 
-        let target_is_git = is_git_repo(&insp.start_folder.text);
+        let remote_host = insp
+            .start_computer
+            .as_deref()
+            .and_then(|name| s.computers.hosts.get(name));
+        let remote_offline = insp.start_computer.is_some()
+            && !remote_host.is_some_and(|c| c.online());
+        let target_is_remote = insp.start_computer.is_some();
+        let target_can_worktree = if target_is_remote {
+            !insp.start_folder.text.trim().is_empty()
+        } else {
+            is_git_repo(&insp.start_folder.text)
+        };
         let has_existing_wt = card
             .worktree_path
             .as_deref()
             .is_some_and(|p| !p.trim().is_empty());
+        let existing_wt_computer = card
+            .worktree_path
+            .as_deref()
+            .and_then(crate::computers::split)
+            .map(|(host, _)| host);
+
+        let computers = computer_choices(s, insp.start_computer.as_deref());
+        let computer_row = (!computers.is_empty()).then(|| {
+            let mut btns = row().gap(5.).wrap().child(
+                Button::new("This Mac")
+                    .variant(if insp.start_computer.is_none() {
+                        ButtonVariant::Submit
+                    } else {
+                        ButtonVariant::Outline
+                    })
+                    .on_press(|s: &mut App| s.set_card_start_computer(None))
+                    .build(k)
+                    .key("card-start-computer-local"),
+            );
+            for name in computers {
+                let active = insp.start_computer.as_deref() == Some(name.as_str());
+                let online = s
+                    .computers
+                    .hosts
+                    .get(&name)
+                    .is_some_and(|c| c.online());
+                let label = if online {
+                    name.clone()
+                } else {
+                    format!("{name} (offline)")
+                };
+                let target = name.clone();
+                btns = btns.child(
+                    Button::new(label)
+                        .variant(if active {
+                            ButtonVariant::Submit
+                        } else {
+                            ButtonVariant::Outline
+                        })
+                        .on_press(move |s: &mut App| s.set_card_start_computer(Some(target.clone())))
+                        .build(k)
+                        .key(format!("card-start-computer/{name}")),
+                );
+            }
+            col()
+                .w_full()
+                .gap(4.)
+                .child(
+                    text("Computer")
+                        .font(k.ty.small_medium)
+                        .color(k.c.text_muted),
+                )
+                .child(btns)
+        });
 
         let mut harness_row = row().gap(6.).wrap();
         for h in PROVIDERS {
+            let unavailable = remote_host.is_some_and(|c| !c.providers.contains(&h));
             harness_row = harness_row.child(
                 Button::new(h.label())
+                    .disabled(unavailable)
                     .variant(if insp.start_harness == h {
                         ButtonVariant::Submit
                     } else {
@@ -1399,6 +1501,11 @@ fn card_drawer(
         }
 
         let busy = insp.starting.is_some();
+        let folder_placeholder = if remote_host.is_some_and(|c| c.os == "windows") {
+            r"C:\Users\Sam\code\project (empty = Scratch workspace)"
+        } else {
+            "Folder path (empty = Scratch workspace)"
+        };
 
         col()
             .key("inspector-start-box")
@@ -1418,11 +1525,18 @@ fn card_drawer(
                 .color(k.c.text_base),
             )
             .children(has_existing_wt.then(|| {
-                Switch::new(insp.start_reuse_worktree)
-                    .label(format!(
+                let wt_label = match existing_wt_computer {
+                    Some(host) => format!(
+                        "Reuse card worktree on {host} ({})",
+                        card.worktree_branch.as_deref().unwrap_or("worktree")
+                    ),
+                    None => format!(
                         "Reuse card worktree ({})",
                         card.worktree_branch.as_deref().unwrap_or("worktree")
-                    ))
+                    ),
+                };
+                Switch::new(insp.start_reuse_worktree)
+                    .label(wt_label)
                     .on_toggle(|s: &mut App| {
                         if let Some(i) = s.boards.inspector.as_mut() {
                             i.start_reuse_worktree = !i.start_reuse_worktree;
@@ -1434,6 +1548,12 @@ fn card_drawer(
                 col()
                     .w_full()
                     .gap(6.)
+                    .children(computer_row)
+                    .children(remote_offline.then(|| {
+                        text("This computer is offline. Connect to it in Settings → Computers first.")
+                            .font(k.ty.small)
+                            .color(k.c.danger.fg)
+                    }))
                     .children((!board.folders.is_empty()).then_some(folder_chips))
                     .child(
                         row()
@@ -1443,21 +1563,25 @@ fn card_drawer(
                             .child(
                                 col().grow(1.).min_w(0.).child(
                                     TextInput::new(&insp.start_folder)
-                                        .placeholder("Folder path (empty = Scratch workspace)")
+                                        .placeholder(folder_placeholder)
                                         .width(None)
                                         .on_edit_opt(|s: &mut App| {
                                             s.boards.inspector.as_mut().map(|i| &mut i.start_folder)
                                         })
                                         .on_change(|s: &mut App, _| {
                                             if let Some(i) = s.boards.inspector.as_mut() {
-                                                i.start_use_worktree =
-                                                    is_git_repo(&i.start_folder.text);
+                                                i.start_use_worktree = if i.start_computer.is_some()
+                                                {
+                                                    !i.start_folder.text.trim().is_empty()
+                                                } else {
+                                                    is_git_repo(&i.start_folder.text)
+                                                };
                                             }
                                         })
                                         .build(k),
                                 ),
                             )
-                            .child(
+                            .children((!target_is_remote).then(|| {
                                 Button::new("Choose…")
                                     .variant(ButtonVariant::Outline)
                                     .disabled(s.demo.is_some())
@@ -1490,17 +1614,17 @@ fn card_drawer(
                                             },
                                         );
                                     })
-                                    .build(k),
-                            ),
+                                    .build(k)
+                            })),
                     )
                     .child(
                         col()
                             .w_full()
                             .gap(2.)
                             .child(
-                                Switch::new(insp.start_use_worktree && target_is_git)
+                                Switch::new(insp.start_use_worktree && target_can_worktree)
                                     .label("Use new Git worktree")
-                                    .disabled(!target_is_git)
+                                    .disabled(!target_can_worktree)
                                     .on_toggle(|s: &mut App| {
                                         if let Some(i) = s.boards.inspector.as_mut() {
                                             i.start_use_worktree = !i.start_use_worktree;
@@ -1508,13 +1632,13 @@ fn card_drawer(
                                     })
                                     .build(k),
                             )
-                            .children((!target_is_git).then(|| {
+                            .children((!target_can_worktree && !target_is_remote).then(|| {
                                 text("Target folder is not a Git repository")
                                     .font(k.ty.small)
                                     .color(k.c.text_faint)
                             })),
                     )
-                    .children((insp.start_use_worktree && target_is_git).then(|| {
+                    .children((insp.start_use_worktree && target_can_worktree).then(|| {
                         TextInput::new(&insp.start_branch)
                             .label("Branch")
                             .placeholder(branch_slug(&card.title))
@@ -1949,7 +2073,7 @@ fn board_editor_dialog(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                     .radius(k.radius.md)
                     .fill(k.c.surface_base)
                     .child(
-                        text(folder.clone())
+                        text(display_folder(folder))
                             .font(k.ty.small)
                             .color(k.c.text_base)
                             .truncate()
@@ -1964,9 +2088,7 @@ fn board_editor_dialog(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                         Button::new("Set default")
                             .variant(ButtonVariant::Outline)
                             .on_press(move |s: &mut App| {
-                                if let Some(ed) = s.boards.editor.as_mut() {
-                                    ed.default_folder = Some(f_def.clone());
-                                }
+                                s.editor_set_default_folder(f_def.clone());
                             })
                             .build(k)
                     })
@@ -1981,6 +2103,87 @@ fn board_editor_dialog(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
             );
         }
     }
+
+    let computers = computer_choices(s, ed.default_computer.as_deref());
+    let default_computer_section = (!computers.is_empty()).then(|| {
+        let mut comp_row = row().gap(6.).wrap().child(
+            Button::new("This Mac")
+                .variant(if ed.default_computer.is_none() {
+                    ButtonVariant::Submit
+                } else {
+                    ButtonVariant::Outline
+                })
+                .on_press(|s: &mut App| s.editor_set_default_computer(None))
+                .build(k),
+        );
+        for name in &computers {
+            let target = name.clone();
+            comp_row = comp_row.child(
+                Button::new(name.clone())
+                    .variant(if ed.default_computer.as_deref() == Some(name.as_str()) {
+                        ButtonVariant::Submit
+                    } else {
+                        ButtonVariant::Outline
+                    })
+                    .on_press(move |s: &mut App| {
+                        s.editor_set_default_computer(Some(target.clone()));
+                    })
+                    .build(k),
+            );
+        }
+        col()
+            .w_full()
+            .gap(6.)
+            .child(
+                text("Default computer")
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_muted),
+            )
+            .child(comp_row)
+    });
+
+    let folder_computer_row = (!computers.is_empty()).then(|| {
+        let mut row_el = row().gap(5.).wrap().child(
+            Button::new("This Mac")
+                .variant(if ed.new_folder_computer.is_none() {
+                    ButtonVariant::Submit
+                } else {
+                    ButtonVariant::Outline
+                })
+                .on_press(|s: &mut App| {
+                    if let Some(ed) = s.boards.editor.as_mut() {
+                        ed.new_folder_computer = None;
+                    }
+                })
+                .build(k),
+        );
+        for name in &computers {
+            let target = name.clone();
+            row_el = row_el.child(
+                Button::new(name.clone())
+                    .variant(
+                        if ed.new_folder_computer.as_deref() == Some(name.as_str()) {
+                            ButtonVariant::Submit
+                        } else {
+                            ButtonVariant::Outline
+                        },
+                    )
+                    .on_press(move |s: &mut App| {
+                        if let Some(ed) = s.boards.editor.as_mut() {
+                            ed.new_folder_computer = Some(target.clone());
+                        }
+                    })
+                    .build(k),
+            );
+        }
+        row_el
+    });
+    let new_folder_placeholder = ed
+        .new_folder_computer
+        .as_deref()
+        .and_then(|name| s.computers.hosts.get(name))
+        .filter(|c| c.os == "windows")
+        .map_or("/path/to/repo-or-folder", |_| r"C:\Users\Sam\code\project");
 
     let mut harness_row = row().gap(6.).wrap().child(
         Button::new("Auto")
@@ -2026,6 +2229,7 @@ fn board_editor_dialog(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                 .build(k)
                 .key("board-editor-name"),
         )
+        .children(default_computer_section)
         .child(
             col()
                 .w_full()
@@ -2036,6 +2240,7 @@ fn board_editor_dialog(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                         .color(k.c.text_muted),
                 )
                 .child(folder_rows)
+                .children(folder_computer_row)
                 .child(
                     row()
                         .w_full()
@@ -2043,7 +2248,7 @@ fn board_editor_dialog(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                         .center_y()
                         .child(
                             TextInput::new(&ed.new_folder)
-                                .placeholder("/path/to/repo-or-folder")
+                                .placeholder(new_folder_placeholder)
                                 .width(None)
                                 .on_edit_opt(|s: &mut App| {
                                     s.boards.editor.as_mut().map(|e| &mut e.new_folder)
@@ -2074,7 +2279,7 @@ fn board_editor_dialog(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                                 })
                                 .build(k),
                         )
-                        .child(
+                        .children(ed.new_folder_computer.is_none().then(|| {
                             Button::new("Choose…")
                                 .variant(ButtonVariant::Outline)
                                 .disabled(s.demo.is_some())
@@ -2093,8 +2298,8 @@ fn board_editor_dialog(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
                                         },
                                     );
                                 })
-                                .build(k),
-                        ),
+                                .build(k)
+                        })),
                 ),
         )
         .child(
