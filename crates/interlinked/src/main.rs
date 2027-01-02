@@ -356,8 +356,14 @@ fn main() {
         traffic_lights: Some((16.0, 25.0)),
         drag_regions: true,
     };
-    rune::App::new(spec(init))
-        .chrome(chrome)
+    let app = rune::App::new(spec(init));
+    #[cfg(target_os = "macos")]
+    let app = if _desktop.is_some() {
+        update::with_menu(app)
+    } else {
+        app
+    };
+    app.chrome(chrome)
         .keep_running()
         .on_ready(native::ready)
         .on_close_request(service::close)

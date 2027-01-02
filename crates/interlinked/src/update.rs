@@ -18,6 +18,23 @@ use std::process::{Command, Stdio};
 use anyhow::{bail, ensure, Context, Result};
 use uuid::Uuid;
 
+extern "C" {
+    fn interlinked_updates_supported() -> bool;
+    fn interlinked_check_for_updates();
+}
+
+pub fn with_menu(app: rune::App<crate::state::App>) -> rune::App<crate::state::App> {
+    if !unsafe { interlinked_updates_supported() } {
+        return app;
+    }
+    app.menu_item(
+        rune::MenuItem::new("Check for Updates…", |_, _| unsafe {
+            interlinked_check_for_updates();
+        })
+        .id("check-for-updates"),
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Installed,

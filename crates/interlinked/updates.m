@@ -11,7 +11,6 @@ extern void interlinked_local_update(const char *repository, const char *approve
 @interface InterlinkedUpdates : NSObject
 @property(copy) NSString *repository;
 @property(strong) id<InterlinkedSparkleController> sparkle;
-@property(strong) NSMenuItem *appItem;
 @property(strong) NSMenuItem *statusItem;
 @property BOOL hosted;
 @property BOOL busy;
@@ -24,10 +23,8 @@ static InterlinkedUpdates *updates;
 @implementation InterlinkedUpdates
 - (void)setProgress:(NSString *)title {
     self.busy = title != nil;
-    for (NSMenuItem *item in @[self.appItem, self.statusItem]) {
-        item.title = title ?: @"Check for Updates…";
-        item.enabled = !self.busy;
-    }
+    self.statusItem.title = title ?: @"Check for Updates…";
+    self.statusItem.enabled = !self.busy;
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
@@ -125,9 +122,15 @@ void interlinked_update_result(const char *revision, const char *message, bool f
     }
 }
 
-void interlinked_start_updates(NSMenu *statusMenu) {
+bool interlinked_updates_supported(void) {
+    @autoreleasepool {
+        return [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"dev.interlinked.desktop"];
+    }
+}
+
+static void ensureUpdater(void) {
+    if (updates || !interlinked_updates_supported()) return;
     NSBundle *bundle = NSBundle.mainBundle;
-    if (updates || ![bundle.bundleIdentifier isEqualToString:@"dev.interlinked.desktop"]) return;
     updates = [InterlinkedUpdates new];
     updates.repository = [NSUserDefaults.standardUserDefaults stringForKey:@"InterlinkedUpdateRepository"];
     if (!updates.repository.length && [bundle objectForInfoDictionaryKey:@"SUFeedURL"]) {
@@ -136,21 +139,38 @@ void interlinked_start_updates(NSMenu *statusMenu) {
         Class controller = [framework classNamed:@"SPUStandardUpdaterController"];
         updates.sparkle = [(id<InterlinkedSparkleController>)[controller alloc] initWithUpdaterDelegate:nil userDriverDelegate:nil];
     }
-    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"Check for Updates…" action:@selector(check:) keyEquivalent:@""];
-    item.target = updates;
-    updates.appItem = item;
-    updates.statusItem = [item copy];
-    updates.statusItem.target = updates;
-    NSMenu *appMenu = NSApp.mainMenu.itemArray.firstObject.submenu;
-    [appMenu insertItem:item atIndex:MIN(1, appMenu.numberOfItems)];
-    [statusMenu addItem:NSMenuItem.separatorItem];
-    [statusMenu addItem:updates.statusItem];
     if (!updates.hosted) {
         [NSTimer scheduledTimerWithTimeInterval:60 repeats:YES block:^(__unused NSTimer *timer) {
             [updates scheduledCheck];
         }];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
             [updates scheduledCheck];
+        });
+    }
+}
+
+void interlinked_check_for_updates(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        ensureUpdater();
+        [updates check:NSApp];
+    });
+}
+
+void interlinked_start_updates(NSMenu *statusMenu) {
+    ensureUpdater();
+    if (!updates || updates.statusItem) return;
+    [statusMenu addItem:NSMenuItem.separatorItem];
+    updates.statusItem = [statusMenu addItemWithTitle:@"Check for Updates…"
+                                              action:@selector(check:)
+                                       keyEquivalent:@""];
+    updates.statusItem.target = updates;
+    if (getenv("INTERLINKED_TRACE_STARTUP")) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            NSMenu *menu = NSApp.mainMenu.itemArray.firstObject.submenu;
+            NSInteger index = [menu indexOfItemWithTitle:@"Check for Updates…"];
+            NSMenuItem *item = [menu itemWithTitle:@"Check for Updates…"];
+            fprintf(stderr, "Check for Updates: app index=%ld visible=%d enabled=%d status=%d\n",
+                    (long)index, item != nil && !item.hidden, item.enabled, updates.statusItem.menu == statusMenu);
         });
     }
 }
