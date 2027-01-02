@@ -557,6 +557,31 @@ fn phone_and_desktop_share_pending_steering_and_validate_the_target_turn() {
 }
 
 #[test]
+fn a_phone_resumes_an_interrupted_turn_ahead_of_the_queue() {
+    for kind in ["interrupted-run.resume", "queue.resume"] {
+        let mut app = fixture();
+        let key = app.selected.clone().unwrap();
+        let message = |text: &str| crate::workspace::Draft {
+            text: text.into(),
+            ..Default::default()
+        };
+        let c = app.composers.get_mut(&key).unwrap();
+        c.paused = true;
+        c.record.interrupted = Some(message("Fix the tests"));
+        c.record.queue.push_back(message("Then commit"));
+        let row = bridge::row(&app, app.selected_entry().unwrap());
+        assert_eq!(row.status(), "interrupted");
+        assert_eq!(row.interrupted.as_deref(), Some("Fix the tests"));
+        let cmd = json!({"type":kind,"threadId":row.id,"commandId":"resume"});
+        bridge::execute(&mut app, &cmd, [3; 32]).unwrap();
+        let c = &app.composers[&key];
+        assert_eq!(c.record.active.as_ref().unwrap().text, "resume");
+        assert_eq!(c.record.queue[0].text, "Then commit");
+        assert!(c.record.interrupted.is_none());
+    }
+}
+
+#[test]
 fn a_phone_send_reports_the_busy_harness_and_preserves_the_local_draft() {
     let mut app = fixture();
     let key = app.selected.clone().unwrap();

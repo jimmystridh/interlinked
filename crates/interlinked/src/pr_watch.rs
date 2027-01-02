@@ -283,6 +283,7 @@ impl App {
             && c.record.queue.is_empty()
             && c.record.linking.is_none()
             && c.record.active.is_none()
+            && c.record.interrupted.is_none()
             && c.record.job.is_none()
             && matches!(c.record.mode, Mode::Supervised | Mode::ReadOnly)
             && !c

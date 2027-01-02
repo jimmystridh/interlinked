@@ -57,6 +57,7 @@ crates/interlinked/src/
   catalog.rs    Sidebar ordering and grouping (Projects / Recent / Starred)
   visual.rs        Reply charts, diagrams and local image previews
   goal.rs          Session objectives and turn budgets
+  interruption.rs  Turns that ended with their process, and the offer to resume
   service.rs       Window lifetime and background preferences
   jira.rs          Jira Cloud search, issue context, comments and transitions
   native.rs        Notifications and speech via the native.m macOS bridge

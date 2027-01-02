@@ -122,6 +122,8 @@ pub struct Record {
     pub accepted: Option<Draft>,
     pub parent_replied: bool,
     pub active: Option<Draft>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interrupted: Option<Draft>,
     pub job: Option<uuid::Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_worker_job: Option<uuid::Uuid>,
@@ -999,25 +1001,24 @@ impl Composer {
         if let Some(goal) = &mut record.goal {
             goal.finish("", true);
         }
-        let mut recovered = record.finish_steering(false);
-        if let Some(issued) = record.accepted.take() {
-            record.queue.push_front(issued);
-            recovered = true;
-        }
-        if let Some(msg) = record.active.take().filter(|_| !record.parent_replied) {
-            record.queue.push_front(msg);
-            recovered = true;
-        }
-        Self {
+        record.interrupt();
+        let unconfirmed = record.finish_steering(false);
+        let unsent = record.active.take().filter(|_| !record.parent_replied);
+        let mut composer = Self {
             choice: record.choice.clone().or(choice),
             draft: TextEdit::new(&record.draft.text),
-            paused: !record.queue.is_empty(),
-            error: recovered.then(|| {
+            error: (unconfirmed || unsent.is_some()).then(|| {
                 "Interrupted send recovered. Review the transcript before sending again.".into()
             }),
             record,
             ..Default::default()
+        };
+        if let Some(prompt) = unsent {
+            composer.hand_back(prompt);
+            composer.draft.focused = false;
         }
+        composer.paused = !composer.record.queue.is_empty();
+        composer
     }
 }
 
@@ -1349,8 +1350,8 @@ mod tests {
         s.send_prompt(&key);
         let c = Composer::restore(s.composers[&key].record.clone(), None);
         assert_eq!(c.record.stashes[0].text, "new");
-        assert_eq!(c.record.queue[0].files, vec![path]);
-        assert!(c.paused && c.error.is_some());
+        assert_eq!(c.record.draft.files, vec![path]);
+        assert!(!c.running() && c.error.is_some());
     }
     #[test]
     fn side_and_delegate_are_separate_conversations_with_explicit_return() {

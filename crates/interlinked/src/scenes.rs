@@ -555,6 +555,20 @@ pub const SCENES: &[Scene] = &[
         });
         s.panel = Some(crate::workspace::Panel::Queue);
     }),
+    ("interrupted", |s| {
+        open(s, "Fix flaky webhook");
+        let key = s.selected.clone().unwrap();
+        let c = s.composers.get_mut(&key).unwrap();
+        c.paused = true;
+        c.record.interrupted = Some(crate::workspace::Draft {
+            text: "Run the webhook suite twice and fix whatever still fails.".into(),
+            ..Default::default()
+        });
+        c.record.queue.push_back(crate::workspace::Draft {
+            text: "Then open a pull request.".into(),
+            ..Default::default()
+        });
+    }),
     ("worker-waiting", |s| worker(s, false, false)),
     ("running-subagents", |s| {
         s.agent_pane.set_open(true);

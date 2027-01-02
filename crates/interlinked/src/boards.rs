@@ -879,6 +879,9 @@ impl App {
             let short = if status.is_empty() { "Running" } else { status };
             return CardLiveState::Running(short.to_owned());
         }
+        if self.interrupted(key) {
+            return CardLiveState::NeedsInput("Interrupted".into());
+        }
         if let Some((_, owner)) = self.owner(key) {
             return match owner.activity {
                 Activity::Waiting => CardLiveState::NeedsInput("Input needed".into()),

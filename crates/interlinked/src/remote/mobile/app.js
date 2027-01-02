@@ -243,7 +243,8 @@ const terminal = new TerminalView(link, back);
 
 const FILTERS = {
   All: (session) => !isAsleep(session),
-  "Needs input": (session) => ["waiting", "failed"].includes(session.status),
+  "Needs input": (session) =>
+    ["waiting", "interrupted", "failed"].includes(session.status),
   Running: (session) => ["waiting", "running"].includes(session.status),
   Unread: (session) => isUnread(session) && !isAsleep(session),
   Starred: (session) => session.pinnedAt,
@@ -295,6 +296,7 @@ function createRow(session, archived) {
   const state = {
     waiting: "Needs input",
     running: "Working",
+    interrupted: "Interrupted",
     failed: "Failed",
   }[status];
   const face = el(
@@ -560,6 +562,7 @@ function subscribe() {
       show(first && !feed.children.length);
       showQueue(
         snapshot.projection.runs.filter((run) => run.status === "queued"),
+        snapshot.interrupted,
       );
       showWork(snapshot.work);
       sharedDraft = snapshot.draft?.trim() ? snapshot.draft : "";
@@ -577,6 +580,7 @@ function updateHeader() {
   const state = {
     waiting: "Needs input",
     running: "Working…",
+    interrupted: "Interrupted",
     failed: "Failed",
   }[session.status];
   $("title").textContent = session.title;
@@ -1154,8 +1158,22 @@ $("voice").onclick = guard(async () => {
   $("voice").setAttribute("aria-pressed", "true");
 });
 
-function showQueue(runs) {
+function interruptedRow(prompt) {
+  return el(
+    "div",
+    { class: "waiting-row" },
+    el("span", {}, "Resume session? Interrupted during “" + prompt + "”"),
+    button("Dismiss", () => command("interrupted-run.dismiss")),
+    button("Resume", () => command("interrupted-run.resume"), {
+      class: "primary",
+    }),
+  );
+}
+
+function showQueue(runs, interrupted) {
+  const offer = interrupted != null;
   $("queue").replaceChildren(
+    ...(offer ? [interruptedRow(interrupted)] : []),
     ...runs.map((run) =>
       el(
         "div",
@@ -1165,7 +1183,9 @@ function showQueue(runs) {
           {},
           (run.queueHeld ? "Paused: " : "Next: ") + (run.text || "Attachment"),
         ),
-        run.queueHeld && button("Resume", () => command("queue.resume")),
+        run.queueHeld &&
+          !offer &&
+          button("Resume", () => command("queue.resume")),
         iconButton("more", "Queued message actions", () => queued(run)),
       ),
     ),

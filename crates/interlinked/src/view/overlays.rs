@@ -1136,7 +1136,7 @@ pub fn toasts(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
             || toast.session.as_ref().is_some_and(|key| {
                 s.composers
                     .get(key)
-                    .is_some_and(|c| !c.approvals.is_empty())
+                    .is_some_and(|c| !c.approvals.is_empty() || c.record.interrupted.is_some())
             }) {
             &icons::WARNING
         } else {

@@ -762,14 +762,17 @@ fn queue(s: &App, k: &'static Kit, key: &SessionKey) -> El {
             "Pause queue"
         },
         move |s| {
-            if let Some(c) = s.composers.get_mut(&id) {
-                c.paused = !paused;
+            if paused {
+                s.resume_queue(&id);
+            } else if let Some(c) = s.composers.get_mut(&id) {
+                c.paused = true;
             }
-            s.drain_queues();
         },
     );
     let help = if can_steer {
         "Steer sends a queued message to the running turn now. Other messages keep their order."
+    } else if c.record.interrupted.is_some() {
+        "Resuming the queue continues the interrupted turn first. Queued messages follow in order."
     } else {
         "Queued messages use the model and permissions selected when they run. Editing a message saves any current draft below."
     };

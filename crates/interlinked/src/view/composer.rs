@@ -14,7 +14,7 @@ use super::{
     panels::{action, context_label},
     transcript::{self, COLUMN_WIDTH},
 };
-use crate::workspace::{Mode, Panel};
+use crate::workspace::{Draft, Mode, Panel};
 use rune_theme_opencode::icons;
 
 fn centered(content: El) -> El {
@@ -23,6 +23,47 @@ fn centered(content: El) -> El {
         .justify_center()
         .px(24.0)
         .child(col().w_full().max_w(COLUMN_WIDTH).child(content))
+}
+
+fn interrupted(k: &'static Kit, key: &SessionKey, prompt: &Draft, ready: bool) -> El {
+    let resume = key.clone();
+    let dismiss = key.clone();
+    row()
+        .key("session-interrupted")
+        .w_full()
+        .center_y()
+        .gap(7.)
+        .child(rune::icon(&icons::CIRCLE_EXCLAMATION, 16.).color(k.c.warning.icon))
+        .child(
+            text("Resume session?")
+                .font(k.ty.small_medium)
+                .color(k.c.text_base),
+        )
+        .child(
+            text(format!(
+                "Interrupted during “{}”",
+                crate::catalog::single_line(&prompt.display(), crate::catalog::TITLE_CHARS)
+            ))
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .grow(1.)
+            .min_w(0.)
+            .truncate(),
+        )
+        .child(
+            action(k, "Dismiss", move |s| s.dismiss_interrupted(&dismiss))
+                .key("dismiss-interrupted"),
+        )
+        .child(
+            Button::new("Resume")
+                .control_size(ControlSize::Small)
+                .disabled(!ready)
+                .on_press(move |s: &mut App| {
+                    s.resume_interrupted(&resume);
+                })
+                .build(k)
+                .key("resume-interrupted"),
+        )
 }
 
 pub fn view(s: &App, k: &'static Kit, window_h: f32) -> El {
@@ -220,6 +261,14 @@ pub fn view(s: &App, k: &'static Kit, window_h: f32) -> El {
             banner = banner.child(action(k, "Pause", move |s| s.pause_goal(&key)));
         }
         body = body.child(banner);
+    }
+    if let Some(prompt) = &c.record.interrupted {
+        body = body.child(interrupted(
+            k,
+            key,
+            prompt,
+            c.can_resume() && blocker.is_none(),
+        ));
     }
     if let Some(busy) = blocker {
         let target = s

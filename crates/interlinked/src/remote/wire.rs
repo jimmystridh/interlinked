@@ -147,6 +147,8 @@ impl Row {
             Some(agent_history_lib::Activity::Working | agent_history_lib::Activity::Interlinked)
         ) {
             "running"
+        } else if self.interrupted.is_some() {
+            "interrupted"
         } else if self.error.is_some() {
             "failed"
         } else {
@@ -645,7 +647,7 @@ pub fn thread(
         items.push(request);
     }
     Ok(
-        json!({"historyCursor":next,"draft":info.draft,"work":work(&info),
+        json!({"historyCursor":next,"draft":info.draft,"interrupted":info.interrupted,"work":work(&info),
         "projection":{"thread":info.base(),"runs":runs,"turnItems":items}}),
     )
 }

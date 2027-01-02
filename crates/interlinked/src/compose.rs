@@ -662,6 +662,9 @@ impl App {
                 return;
             }
             c.pending = None;
+            if let Some(prompt) = c.record.interrupted.take() {
+                c.hand_back(prompt);
+            }
             self.save_draft(key);
         }
         if let Some(c) = self.composers.get_mut(key) {
