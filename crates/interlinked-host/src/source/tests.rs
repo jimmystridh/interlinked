@@ -276,6 +276,41 @@ fn cleanup_only_removes_clean_managed_checkouts_and_restores_the_branch() {
     );
 }
 
+#[test]
+fn a_card_can_discard_its_worktree_before_or_after_archiving_removed_it() {
+    let (_dir, repo, history) = project();
+    let create = |branch: &str| {
+        let request = Request::Create {
+            branch: branch.into(),
+            base: String::new(),
+            cleanup: true,
+            layout: Layout::default(),
+        };
+        match trees::execute(&repo, &history, request).unwrap() {
+            Response::Created(tree) => tree,
+            other => panic!("{other:?}"),
+        }
+    };
+
+    let archived = create("card/archived");
+    trees::archived(&history, &archived.path);
+    assert!(!Path::new(&archived.path).exists());
+    trees::discard(&history, archived.id).unwrap();
+
+    let drafted = create("card/drafted");
+    let path = Path::new(&drafted.path);
+    let inside = Repo::open(path).unwrap();
+    assert!(trees::execute(&inside, &history, Request::Remove { id: drafted.id }).is_err());
+    fs::write(path.join("unsaved.txt"), "keep me").unwrap();
+    assert!(trees::discard(&history, drafted.id).is_err());
+    assert!(path.join("unsaved.txt").exists());
+    fs::remove_file(path.join("unsaved.txt")).unwrap();
+    trees::discard(&history, drafted.id).unwrap();
+    assert!(!path.exists());
+    repo.git(&["rev-parse", "--verify", "card/drafted"])
+        .unwrap();
+}
+
 fn wtm_project() -> (tempfile::TempDir, Repo, AgentHistory) {
     let (home, repo, history) = project();
     repo.git(&["update-ref", "refs/remotes/origin/next", "HEAD"])
