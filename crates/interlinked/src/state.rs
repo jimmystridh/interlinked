@@ -803,6 +803,7 @@ impl App {
                 true
             }
             Message::FollowUp(id, result) => self.receive_suggestion(id, result),
+            Message::CardTitle(written) => self.card_title_written(written),
             Message::DeviceModel(profile, status) => {
                 if profile == self.service.profile
                     && self.followups.model == crate::followup::Model::OnDevice

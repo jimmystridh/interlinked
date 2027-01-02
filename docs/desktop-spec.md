@@ -108,6 +108,25 @@ After that, cards move only when the user moves them. A Session linked to a
 card shows a card bar above its Transcript. ⌥⌘B returns to the board with that
 card selected.
 
+⌥⌘I, and the light bulb in the sidebar's Boards header, open Capture idea: a
+Board picker and one text field. ⌃⌥I opens the same as a floating panel over any
+app while Interlinked runs. Return saves to the top of the backlog. The picker
+starts on the Board in view, else the one the open Session belongs to by card or
+folder, else the last one opened. The floating panel keeps its draft when hidden
+and its Board between ideas. Without a Board, both open the Board editor.
+
+An idea is saved before any model runs. A line of up to 72 characters that stands
+alone, or is followed by an empty line, is the title. Anything else goes whole
+into the notes under a shortened first line, shown faint until the model chosen
+in Settings → Suggestions and card titles has written a title. The backlog's own
+idea field and Quick prompt's Backlog choices work the same way. The drawer's
+title field and the card's context menu can write a title from the notes at any
+time. A card renamed meanwhile keeps its name. In the drawer, undo brings the old
+title back. When the title was the whole idea, it moves to the notes. Failures
+leave the card as it was. With Off, the first line is always the title. Match
+follows the card's primary Session, then the Board's default agent, then Codex.
+The model receives up to 4,000 characters of the notes, never the images.
+
 Card details open in a drawer docked below or beside the board or the
 Session, never over it. ⌥⌘C opens the drawer, and moves it to the other edge
 when it is open. So does the button in its header. The edge and the size for
@@ -319,7 +338,7 @@ children finish. Finishing the worker cannot repeat the same suggestion.
 Existing drafts, buffers, queued work and pending requests take precedence.
 Opening history or replaying a saved job never starts a prediction.
 
-Settings → Follow-up suggestions is per Profile. Luna (the default) uses
+Settings → Suggestions and card titles is per Profile. Luna (the default) uses
 `gpt-6-luna` with low effort through ephemeral, read-only Codex exec.
 Haiku uses Claude Code in print mode with tools and Session persistence
 disabled. Both use the Mac Profile’s account even for other Harnesses
