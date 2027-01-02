@@ -93,6 +93,20 @@ pub const SCENES: &[Scene] = &[
         s.show_or_move_card_drawer();
         load_card_thumbnails(s);
     }),
+    ("board-new", |s| {
+        s.seed_demo_boards();
+        s.open_board_editor(None);
+    }),
+    ("board-capture", |s| {
+        s.seed_demo_boards();
+        s.open_quick_capture();
+    }),
+    ("board-link-session", |s| {
+        s.seed_demo_boards();
+        open(s, "Retry billing client");
+        let key = s.selected.clone().unwrap();
+        s.open_link_session_picker(key);
+    }),
     ("source-control", source_control),
     ("code-review", crate::code_review::demo),
     ("command-palette", |s| {
