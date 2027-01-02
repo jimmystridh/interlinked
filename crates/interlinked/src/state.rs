@@ -236,6 +236,7 @@ pub struct App {
     pub watches: crate::pr_watch::Watches,
     pub quick: crate::quick::State,
     pub scratch: crate::scratch::State,
+    pub lab: Option<crate::lab::Lab>,
     pub snoozes: crate::snooze::Snoozes,
     pub workers: Workers,
     pub roots: HistoryRoots,
@@ -455,6 +456,7 @@ impl App {
             watches: Default::default(),
             quick: Default::default(),
             scratch: crate::scratch::State::load(&settings),
+            lab: None,
             snoozes: crate::snooze::Snoozes::load(
                 &settings,
                 fixed_now_ms.unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
@@ -748,6 +750,11 @@ impl App {
             }
             Message::ProjectFolder(id, result) => {
                 self.checked_folder(id, result);
+                true
+            }
+            Message::Lab(found) => self.found_lab(found),
+            Message::LabCreated(id, result) => {
+                self.lab_created(id, result);
                 true
             }
             Message::RepathChecked(id, result) => {

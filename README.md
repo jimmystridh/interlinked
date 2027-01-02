@@ -224,6 +224,9 @@ to isolate a new session and `/pr` to review pull requests and watch CI.
 **New session → New worktree…** starts a draft on its own branch. If you manage
 worktrees with `wtm`, turn on **Settings → Git worktrees** to
 [use its folders and base branches](docs/source-control.md#use-the-wtm-worktree-model).
+**New session → New lab project…** names a new project and has your
+[`lab`](https://github.com/jimmystridh/lab) command create its dated folder.
+The button appears when `lab` is installed on this Mac.
 See [source control](docs/source-control.md) for cleanup, conflict resolution,
 stacked pull requests and GitHub CLI setup.
 

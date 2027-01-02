@@ -227,6 +227,12 @@ pub enum Panel {
         dest: Option<String>,
         id: u64,
     },
+    CreatingLab {
+        name: String,
+        folder: String,
+        harness: Harness,
+        id: u64,
+    },
     Source(Box<crate::source::Window>),
     Rewind(Box<crate::rewind::Editor>),
     Goal(crate::goal::Editor),
@@ -246,6 +252,8 @@ pub enum Panel {
         preview: FolderPreview,
         path: TextEdit,
         harness: Harness,
+        /// The name of the lab to create instead of using `path`.
+        lab: Option<Box<TextEdit>>,
     },
     Permissions(bool),
     PermissionDefaults(bool),
@@ -470,8 +478,10 @@ impl App {
         self.panel = Some(Panel::New {
             path,
             harness,
+            lab: None,
             preview: FolderPreview::Ready,
         });
+        self.find_lab();
         self.folder_changed();
     }
 
@@ -500,6 +510,7 @@ impl App {
             path,
             harness,
             preview: FolderPreview::Waiting(at),
+            ..
         }) = &self.panel
         else {
             return None;
@@ -519,9 +530,16 @@ impl App {
     }
 
     pub fn start_new(&mut self) {
-        let Some(Panel::New { path, harness, .. }) = &self.panel else {
+        let Some(Panel::New {
+            path, harness, lab, ..
+        }) = &self.panel
+        else {
             return;
         };
+        if lab.is_some() {
+            self.create_lab();
+            return;
+        }
         let path = path.text.trim().to_owned();
         if let Some(dest) = &self.computers.new_on {
             let Some(host) = self.computers.hosts.get(dest).filter(|c| c.online()) else {
@@ -621,6 +639,7 @@ impl App {
         self.panel = Some(Panel::New {
             path,
             harness: *harness,
+            lab: None,
             preview: FolderPreview::Notice(message),
         });
     }
@@ -678,16 +697,20 @@ impl App {
         } else {
             path.clone()
         };
+        let project = self.scratch.project_token.take() == Some(token);
+        self.draft_in(location.clone(), harness);
+        if project {
+            self.mark_scratch(location, None);
+        }
+    }
+
+    pub(crate) fn draft_in(&mut self, location: String, harness: Harness) {
         let choice = self
             .models
             .default_choice(self.project_folder(&location))
             .filter(|c| c.id.harness == harness)
             .unwrap_or_else(|| Choice::default_for(harness));
-        let project = self.scratch.project_token.take() == Some(token);
-        self.create_local(location.clone(), choice, None, None, None, String::new());
-        if project {
-            self.mark_scratch(location, None);
-        }
+        self.create_local(location, choice, None, None, None, String::new());
     }
 
     pub fn demo_path(&self, path: &Path) -> bool {
@@ -1049,6 +1072,7 @@ mod tests {
         s.panel = Some(Panel::New {
             path: TextEdit::new(folder.to_str().unwrap()),
             harness: Harness::Codex,
+            lab: None,
             preview: FolderPreview::Waiting(
                 std::time::Instant::now() - std::time::Duration::from_secs(1),
             ),
@@ -1075,6 +1099,7 @@ mod tests {
         s.panel = Some(Panel::New {
             path: TextEdit::new(file.join("nested").to_str().unwrap()),
             harness: Harness::Codex,
+            lab: None,
             preview: FolderPreview::Ready,
         });
         s.start_new();

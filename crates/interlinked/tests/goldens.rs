@@ -158,6 +158,7 @@ mod scenes_match_their_goldens {
     scene!(streaming, "streaming");
     scene!(scratch, "scratch");
     scene!(new_session, "new-session");
+    scene!(new_lab, "new-lab");
     scene!(permissions, "permissions");
     scene!(related, "related");
     scene!(manage, "manage");

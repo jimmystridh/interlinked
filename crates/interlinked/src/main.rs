@@ -36,6 +36,7 @@ mod handoff;
 mod ideas;
 mod interruption;
 mod jira;
+mod lab;
 mod labeling;
 mod links;
 mod mcp;

@@ -1130,8 +1130,12 @@ impl App {
         self.panel = Some(Panel::New {
             path,
             harness,
+            lab: None,
             preview: crate::workspace::FolderPreview::Ready,
         });
+        if self.computers.new_on.is_none() {
+            self.find_lab();
+        }
         self.folder_changed();
     }
 }
