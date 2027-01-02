@@ -5,6 +5,7 @@ mod github;
 
 use super::*;
 use crate::source::{Field, Tab, Window};
+use interlinked_host::source::trees::Layout;
 use interlinked_host::source::{git, pulls, review, trees, Request};
 use rune_kit::TextArea;
 
@@ -223,12 +224,23 @@ pub fn view(s: &App, w: &Window, k: &'static Kit, layer: &mut Vec<El>) {
 }
 
 fn worktrees(w: &Window, k: &'static Kit) -> El {
+    let (base, place) = match w.layout {
+        Layout::Interlinked => (
+            "Starting revision",
+            "The checkout goes in Interlinked's data folder.",
+        ),
+        Layout::Wtm => (
+            "wtm's base branch",
+            "The checkout goes in wtm's worktree folder for this repository.",
+        ),
+    };
     let create = card(k)
         .child(title(k, "Start an isolated session"))
         .child(note(k, "New branch"))
         .child(line().child(input(w, k, Field::Tree, "Branch name")))
         .child(note(k, "Start from a branch or commit"))
-        .child(line().child(input(w, k, Field::TreeBase, "Starting revision")))
+        .child(line().child(input(w, k, Field::TreeBase, base)))
+        .child(note(k, place))
         .child(nav(
             k,
             if w.cleanup {
@@ -250,6 +262,7 @@ fn worktrees(w: &Window, k: &'static Kit) -> El {
                         branch: w.value(Field::Tree).trim().into(),
                         base: w.value(Field::TreeBase).trim().into(),
                         cleanup: w.cleanup,
+                        layout: w.layout,
                     }));
                 }
             })

@@ -12,6 +12,11 @@ thread. Unsent inline review comments go to the composer. Publishing to
 GitHub requires a separate confirmation. Managed worktree cleanup follows
 successful archive of the full linked Session group and retains the branch.
 Restoring the group first recovers a missing managed checkout.
+New worktrees go in the data directory, or where `wtm new` would put them when
+Settings › Git worktrees is on (`desktop.worktree_layout`: `interlinked` or
+`wtm`). The choice travels with the request and the host reads wtm's
+configuration on its own computer. See
+[the wtm model](source-control.md#use-the-wtm-worktree-model).
 
 ## Scope
 
@@ -50,7 +55,7 @@ when the new directory is absent. Profiles retain their paired phones. The Jira 
 - Startup uses a private, disposable `catalog-v1.json` in the profile data directory. It stores local Claude Code and Droid file metadata, plus JSONL sidebar previews with at most 120 characters of title or first prompt and the activity time. The desktop app and background service rediscover files and check their size and modification time before reuse. A missing or unreadable cache triggers a fresh scan. Search reuses the first live listing and adds the archive separately.
 - A slow Git lookup cannot block the session list or search. Live and archived Sessions share four background workers that check each Working directory once. The catalog waits up to 40 ms total for new lookups. Until the repository is known, the sidebar groups a Session by its recorded Working directory. A late result updates the grouping on refresh without reopening the Session.
 - To diagnose startup, launch with `INTERLINKED_TRACE_STARTUP=1`. The app reports the first window, catalog, transcript and content row to stderr. The trace includes counts and omits paths, titles and message text.
-- Settings window (⌘,): Harness commands, terminal, theme (system/light/dark), search-tool-output default, index status + rebuild, Semantic search (turn on, rebuild, remove).
+- Settings window (⌘,): Harness commands, terminal, theme (system/light/dark), search-tool-output default, the wtm worktree model, index status + rebuild, Semantic search (turn on, rebuild, remove).
 
 ## Window layout
 

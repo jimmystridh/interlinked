@@ -1,3 +1,4 @@
+use super::wtm::{self, Placement};
 use super::{git, Repo};
 use agent_history_lib::AgentHistory;
 use anyhow::{ensure, Context, Result};
@@ -6,6 +7,32 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+/// Where a new worktree goes, and what it starts from when no base is given.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Layout {
+    /// Interlinked's data directory, from the current commit.
+    #[default]
+    Interlinked,
+    /// The folder and base branch `wtm new` would use on the same computer.
+    Wtm,
+}
+
+impl Layout {
+    pub fn setting(self) -> &'static str {
+        match self {
+            Self::Interlinked => "interlinked",
+            Self::Wtm => "wtm",
+        }
+    }
+
+    pub fn from_setting(value: &str) -> Self {
+        [Self::Interlinked, Self::Wtm]
+            .into_iter()
+            .find(|layout| layout.setting() == value)
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Request {
     List,
@@ -13,6 +40,8 @@ pub enum Request {
         branch: String,
         base: String,
         cleanup: bool,
+        #[serde(default)]
+        layout: Layout,
     },
     Remove {
         id: Uuid,
@@ -72,22 +101,60 @@ fn load(history: &AgentHistory, id: Uuid) -> Result<Tree> {
     let folder = directory(history);
     let meta: Tree = serde_json::from_slice(&fs::read(folder.join(format!("{id}.json")))?)?;
     ensure!(
-        meta.id == id && Path::new(&meta.path) == folder.join(id.to_string()),
+        meta.id == id && Path::new(&meta.path).is_absolute(),
         "Unknown worktree"
     );
     Ok(meta)
 }
 
+fn saved(history: &AgentHistory) -> Result<Vec<Tree>> {
+    let folder = directory(history);
+    let mut trees = Vec::new();
+    if folder.try_exists()? {
+        for entry in fs::read_dir(folder)? {
+            let name = entry?.file_name();
+            let id = name
+                .to_str()
+                .and_then(|name| name.strip_suffix(".json"))
+                .and_then(|id| id.parse().ok());
+            trees.extend(id.and_then(|id| load(history, id).ok()));
+        }
+    }
+    Ok(trees)
+}
+
 fn owned(history: &AgentHistory, path: &str) -> Option<Tree> {
-    let id = Path::new(path).file_name()?.to_str()?.parse().ok()?;
-    let tree = load(history, id).ok()?;
-    (Path::new(path) == Path::new(&tree.path)).then_some(tree)
+    saved(history)
+        .ok()?
+        .into_iter()
+        .find(|tree| Path::new(path) == Path::new(&tree.path))
+}
+
+/// Git deletes this file with the worktree. A later worktree in the same
+/// folder, made by the user or another tool, is therefore never ours.
+fn marker(checkout: &Repo) -> Result<PathBuf> {
+    let private = checkout.git(&["rev-parse", "--absolute-git-dir"])?;
+    Ok(Path::new(private.trim_end_matches(['\r', '\n'])).join("interlinked-worktree"))
+}
+
+fn mark(tree: &Tree) -> Result<()> {
+    let checkout = Repo::open(Path::new(&tree.path))?;
+    Ok(fs::write(marker(&checkout)?, tree.id.to_string())?)
+}
+
+fn created_here(history: &AgentHistory, tree: &Tree) -> bool {
+    let path = Path::new(&tree.path);
+    path == directory(history).join(tree.id.to_string())
+        || Repo::open(path)
+            .and_then(|checkout| marker(&checkout))
+            .and_then(|file| Ok(fs::read_to_string(file)?))
+            .is_ok_and(|id| id == tree.id.to_string())
 }
 
 fn remove(history: &AgentHistory, tree: &Tree) -> Result<()> {
     let path = Path::new(&tree.path);
     ensure!(
-        !path.is_symlink() && path.join(".git").is_file(),
+        !path.is_symlink() && path.join(".git").is_file() && created_here(history, tree),
         "Not a managed worktree"
     );
     let repo = Repo::open(path)?;
@@ -157,29 +224,24 @@ fn remove(history: &AgentHistory, tree: &Tree) -> Result<()> {
 }
 
 pub fn execute(repo: &Repo, history: &AgentHistory, request: Request) -> Result<Response> {
+    let home = dirs::home_dir().context("Missing home directory")?;
+    execute_for(&home, repo, history, request)
+}
+
+pub(super) fn execute_for(
+    home: &Path,
+    repo: &Repo,
+    history: &AgentHistory,
+    request: Request,
+) -> Result<Response> {
     let main = main_path(repo)?;
     let folder = directory(history);
     match request {
         Request::List => {
-            let mut list = Vec::new();
-            if folder.try_exists()? {
-                for entry in fs::read_dir(folder)? {
-                    let entry = entry?;
-                    let Some(id) = entry
-                        .file_name()
-                        .to_str()
-                        .and_then(|s| s.strip_suffix(".json"))
-                        .and_then(|s| s.parse().ok())
-                    else {
-                        continue;
-                    };
-                    if let Ok(t) = load(history, id) {
-                        if t.main == main && Path::new(&t.path).is_dir() {
-                            list.push(t);
-                        }
-                    }
-                }
-            }
+            let mut list = saved(history)?;
+            list.retain(|t| {
+                t.main == main && Path::new(&t.path).is_dir() && created_here(history, t)
+            });
             list.sort_by(|x, y| x.branch.cmp(&y.branch));
             Ok(Response::List(list))
         }
@@ -187,32 +249,42 @@ pub fn execute(repo: &Repo, history: &AgentHistory, request: Request) -> Result<
             branch,
             base,
             cleanup,
+            layout,
         } => {
-            git::branch(repo, &branch)?;
-            let base = if base.is_empty() {
-                "HEAD"
-            } else {
-                base.as_str()
+            let id = Uuid::new_v4();
+            let Placement { path, branch, base } = match layout {
+                Layout::Interlinked => Placement {
+                    path: folder.join(id.to_string()),
+                    branch,
+                    base: if base.is_empty() { "HEAD".into() } else { base },
+                },
+                Layout::Wtm => wtm::place(repo, home, &main, &branch, &base)?,
             };
+            git::branch(repo, &branch)?;
             let oid = repo.git(&[
                 "rev-parse",
                 "--verify",
                 "--end-of-options",
                 &format!("{base}^{{commit}}"),
             ])?;
-            let id = Uuid::new_v4();
+            let parent = path.parent().context("Invalid worktree folder")?;
             fs::create_dir_all(&folder)?;
+            fs::create_dir_all(parent)?;
             ensure!(
-                !folder
+                !parent
                     .canonicalize()?
                     .starts_with(repo.root.canonicalize()?),
-                "Choose a repository outside the app's worktree storage"
+                "Choose a repository that doesn't contain the worktree folder"
             );
-            let path = folder.join(id.to_string()).display().to_string();
+            ensure!(
+                path.symlink_metadata().is_err(),
+                "{} already exists. Choose another branch name.",
+                path.display()
+            );
             let tree = Tree {
                 id,
                 main,
-                path,
+                path: path.display().to_string(),
                 branch,
                 cleanup,
             };
@@ -233,6 +305,12 @@ pub fn execute(repo: &Repo, history: &AgentHistory, request: Request) -> Result<
                     let _ = fs::remove_file(manifest);
                 }
                 return Err(e);
+            }
+            mark(&tree)?;
+            for replaced in saved(history)? {
+                if replaced.path == tree.path && replaced.id != id {
+                    fs::remove_file(folder.join(format!("{}.json", replaced.id)))?;
+                }
             }
             Ok(Response::Created(tree))
         }
@@ -269,6 +347,7 @@ pub(crate) fn restoring(history: &AgentHistory, path: &str) -> Result<()> {
             &format!("refs/heads/{}", tree.branch),
         ])?;
         main.git(&["worktree", "add", "--", &tree.path, &tree.branch])?;
+        mark(&tree)?;
     }
     Ok(())
 }

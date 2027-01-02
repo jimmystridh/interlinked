@@ -1630,14 +1630,16 @@ impl App {
             }
             let history = self.workers.history.clone();
             let out = self.workers.outbox();
+            let layout = self.worktree_layout;
             std::thread::spawn(move || {
                 let res = source::execute(
                     &history,
                     &target_folder,
                     Request::Trees(trees::Request::Create {
                         branch,
-                        base: "HEAD".into(),
+                        base: String::new(),
                         cleanup: true,
+                        layout,
                     }),
                 )
                 .and_then(|resp| match resp {

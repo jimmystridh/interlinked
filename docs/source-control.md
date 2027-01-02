@@ -25,7 +25,23 @@ In **New session**, choose a computer, provider and project folder, then **New w
 
 Turn on **Clean up on archive** to remove the checkout after the last live session is archived. The branch is kept. Restoring the session checks out the saved branch at its current tip in the original folder. If another checkout is using that branch, free it before restoring.
 
-Cleanup skips modified, untracked and ignored files, changed branches, live sessions, drafts and unfinished Git operations. To retry, open **Worktrees** in a different checkout of the same repository and choose **Remove checkout**. Only worktrees created by Interlinked are eligible. Worktrees and their records live under the owning computer's Interlinked data directory.
+Cleanup skips modified, untracked and ignored files, changed branches, live sessions, drafts and unfinished Git operations. To retry, open **Worktrees** in a different checkout of the same repository and choose **Remove checkout**. Only worktrees created by Interlinked are eligible. Worktrees and their records live under the owning computer's Interlinked data directory, unless you use the wtm model.
+
+### Use the wtm worktree model
+
+Turn on **Settings → Git worktrees → Use the wtm worktree model** to put new worktrees where `wtm new` would. It applies to **New worktree…**, to cards started in a new worktree and to transfers that bring code along. Existing worktrees stay where they are.
+
+| | Interlinked (default) | wtm |
+|---|---|---|
+| Folder | `<data_dir>/worktrees/<id>` | `<worktrees root>/<repository>/<branch>`, with `/` in the branch replaced by `-` |
+| Starting point when you don't choose one | The current commit | wtm's base branch for the repository, or else the main branch. Uses the last-fetched `origin` copy when there is one |
+| Branch name | As entered | As entered, after `<base>-` if wtm's `prefix_branch` is on for the repository and you don't choose a starting point |
+
+- Interlinked reads `~/.config/wtm/config.toml`, or else `~/.config/wtm/config`, on the computer that owns the checkout. Without either file, it uses wtm's default root, `~/code/worktrees`. The wtm command doesn't have to be installed.
+- The repository folder is named after the last part of the `origin` URL, or after the main checkout's folder if that gives no name. `wtm ls` and `wtm goto` therefore find these worktrees.
+- Interlinked doesn't fetch first. Fetch the base branch yourself if you need its newest commits.
+- An existing branch or folder is never reused or replaced. `wtm new` would delete a branch of the same name that isn't checked out.
+- Cleanup follows the same rules as above. A worktree you make with wtm is never cleaned up, even in a folder that Interlinked used before.
 
 ## Pull requests and CI
 
