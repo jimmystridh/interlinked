@@ -127,11 +127,28 @@ target/debug/interlinked --snap /tmp/x.png --scene settings --settle \
 - Adding a scene means adding it to both `scenes.rs` and the `scene!` list in `goldens.rs`.
 - After re-blessing, look at the changed PNGs. A re-bless is a visual review, not a formality.
 
+### Preparing a local test release
+
+On the development Mac, the signed Interlinked app tracks **local `main`**
+in the checkout named by `defaults read dev.interlinked.desktop InterlinkedUpdateRepository`.
+Follow the [local test release checklist](docs/local-signing.md#prepare-a-local-test-release).
+
+- Run the checks above and commit the change. If working on a branch, follow
+  the user's merge instructions. A branch push alone won't make an update available.
+- Verify that the configured checkout's `refs/heads/main` contains the intended
+  commit and is a strict descendant of the installed `InterlinkedRevision`.
+  Report the candidate SHA and subject. Preparing a release ends here.
+- Leave approval to **Interlinked → Check for Updates… → Build and Install on Quit**
+  unless the user requested installation. The updater builds the approved commit.
+  No tag, GitHub Release, Sparkle feed or manual bundle install is needed.
+- After installation, verify the revision in `/Applications/Interlinked.app`.
+  A staged bundle alone does not establish which version is installed.
+
 ### Building and installing the apps
 
 ```bash
 crates/interlinked/local-signing.sh --setup  # once per Mac, see docs/local-signing.md
-crates/interlinked/bundle.sh --install       # signed release; installs now or stages for quit
+crates/interlinked/bundle.sh --install       # first install or recovery of the signed app
 install -m 755 target/release/ah target/release/agent-history ~/.local/bin/
 ```
 

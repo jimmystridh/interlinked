@@ -35,7 +35,9 @@ open "target/release/bundle/Interlinked.app"
 
 Choose **Interlinked → Check for Updates…** in a signed release. You can
 [use a local checkout or a signed release feed](docs/local-signing.md#checking-for-updates).
-Local builds ask before compiling and install on quit.
+To [prepare a local test release](docs/local-signing.md#prepare-a-local-test-release),
+advance the configured checkout’s local `main` to the tested commit. The app
+asks before compiling and installs on quit.
 
 For a development bundle, use `crates/interlinked/bundle.sh --debug`.
 It writes to `target/debug/bundle/`. The development profile omits debug

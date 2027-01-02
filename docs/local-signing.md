@@ -32,6 +32,55 @@ first installation. The script signs the helper and verifies the whole bundle.
 If Interlinked is running, the verified copy waits for a full quit (⌘Q).
 Let the swap finish before reopening. Closing a window leaves the app running.
 
+## Prepare a local test release
+
+Use this workflow once the signed app is installed and the
+[local checkout is configured](#checking-for-updates). Run the repository
+checks and commit the changes. If a merge is needed, follow the user's merge
+instructions. The app reads committed history from the configured repository
+even when an agent works in a different worktree. It always reads local
+`main`, regardless of which branch is checked out. Uncommitted edits and
+commits only on `origin/main` are excluded. Any newer descendant can trigger
+an offer, including a documentation-only commit.
+
+From the checkout containing the change, run the following in a shell.
+Replace `HEAD` with the intended commit if necessary.
+
+```sh
+(
+  set -e
+  repo=$(defaults read dev.interlinked.desktop InterlinkedUpdateRepository)
+  plist=/Applications/Interlinked.app/Contents/Info.plist
+  installed=$(plutil -extract InterlinkedRevision raw "$plist")
+  intended=$(git rev-parse --verify 'HEAD^{commit}')
+  candidate=$(git -C "$repo" rev-parse --verify 'refs/heads/main^{commit}')
+  git -C "$repo" merge-base --is-ancestor "$intended" "$candidate"
+  git -C "$repo" merge-base --is-ancestor "$installed" "$candidate"
+  if [ "$installed" = "$candidate" ]; then
+    echo "Already installed: $installed"
+  else
+    git -C "$repo" log -1 --format='Ready for local testing: %H %s' "$candidate"
+  fi
+)
+```
+
+If either ancestry check fails, stop and inspect the history. The intended
+change may still be on a feature branch, or the installed build may be ahead
+of or diverged from local `main`. Do not reset the checkout to force an offer.
+A newer local `main` may include other changes, so report its exact tip and
+subject to the tester. No release tag or hosted artifact is required.
+
+To test immediately, choose **Interlinked → Check for Updates…** below
+**About Interlinked**. Confirm that the offered revision matches the candidate,
+then choose **Build and Install on Quit**. Wait for the ready message, quit
+with ⌘Q and reopen the installed app after the swap. Verify the signed app
+and compare the printed revision with the candidate recorded above.
+
+```sh
+codesign --verify --deep --strict /Applications/Interlinked.app
+plutil -extract InterlinkedRevision raw /Applications/Interlinked.app/Contents/Info.plist
+```
+
 ## Checking for updates
 
 In the signed release, choose **Interlinked → Check for Updates…** or the
