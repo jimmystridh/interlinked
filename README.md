@@ -80,6 +80,21 @@ folder or both. Unselected folders keep the usual login. Finish or stop
 running turns before switching. Forgetting a profile removes its entry from
 the list and leaves its local data and CLI login intact.
 
+## Capture an idea
+
+Press **Control–Option–I** from any Mac app while Interlinked is running, pick
+a Board, type the idea and press **Return**. It lands at the top of the Board’s
+backlog. Inside Interlinked, **⌥⌘I** or the light bulb beside **Boards** opens
+the same thing as a dialog. **Shift–Return** inserts a line break. Change or
+disable **Capture idea (global)** in Keyboard shortcuts.
+
+You don’t need to write a title. A single short line becomes the title. So does
+a short first line followed by an empty line. Anything longer is kept whole in
+the card’s notes, and a small model writes the title a few seconds later. To
+have a title written for an existing card, click the sparkle in its title field
+or right-click the card. The model is the one chosen under
+**Settings → Suggestions and card titles**.
+
 ## Continue a session
 
 On the Mac, click the folder beside search to filter by project. Search by
@@ -138,8 +153,16 @@ window is waiting for you. When the exact state is unknown, the row says
   and alerts. Older helpers still support manual **Refresh**.
 
 When sending fails, check the error and transcript before retrying. If the editor is occupied or more
-messages are queued, the interrupted prompt goes to the front of the paused
+messages are queued, the failed prompt goes to the front of the paused
 queue. Otherwise it returns to the editor.
+
+If Interlinked or a session worker quits or crashes during a turn, the session
+shows **Interrupted** in the sidebar and asks **Resume session?** above the
+composer. **Resume** sends `resume` ahead of the queue, which continues once
+that turn completes. **Dismiss** withdraws the offer and leaves the queue
+paused. Press **⌘⌥A** to step through the sessions that need you. Nothing is
+sent until you choose. A prompt the agent never received returns to the editor
+or the front of the queue.
 
 To change the working directory of an idle, unlinked Claude Code or Codex
 session on this Mac, click the folder in the footer or choose **⋯ → Move to
@@ -439,7 +462,8 @@ agents without a live native target have no Stop button. The composer's
 **Stop** still applies to the whole turn.
 
 Enable **Background service** before starting work to keep local jobs alive
-across a Mac app restart. Without it, local workers live in the app. SSH jobs
+across a Mac app restart. Without it, local workers live in the app, and
+quitting interrupts their turns. SSH jobs
 and direct hosts run on the owning computer. After work settles, the connection
 normally stays ready for two minutes, or up to eight while viewed. A later
 prompt resumes the same native Session. Session actions request idle release.
@@ -499,8 +523,9 @@ computer directly](docs/direct-hosts.md).
 
 ## Activity, goals and usage
 
-**Activity** lists sessions with work in progress, pending approvals, queued
-messages and goals. Open a session there or stop its turn. Turn on **Background service** to install
+**Activity** lists sessions with work in progress, pending approvals,
+interrupted turns, queued messages and goals. Open a session there, stop its
+turn or resume an interrupted one. Turn on **Background service** to install
 the per-user launch agent `dev.interlinked.background`. Closing the window
 keeps Interlinked running. After **⌘Q**, the service takes over the active
 profile and the connection to your phones. At login it starts automatically. Opening
@@ -631,13 +656,14 @@ Click it or press **Tab** to put it in your draft. Edit it and press **Return**
 when you’re ready to send. **Esc**, the close button or typing your own message
 dismisses the suggestion.
 
-Choose **Settings → Follow-up suggestions** in each Profile. **Luna** is the
+Choose **Settings → Suggestions and card titles** in each Profile. The choice
+also decides which model titles [captured ideas](#capture-an-idea). **Luna** is the
 default. It sends a short excerpt of recent messages to Codex on your Mac,
 including for Claude Code, Antigravity and remote Sessions. **Haiku** sends
 the excerpt to Claude instead. Both use the selected Profile’s CLI account
 and count toward usage. **Match** uses Luna for Codex, Haiku for Claude Code
 and skips other providers. **On device** uses Apple Intelligence when ready
-and keeps prediction on the Mac. **Off** disables suggestions. If a model
+and keeps prediction on the Mac. **Off** disables suggestions and written titles. If a model
 is unavailable, check this setting for its status. Interlinked never switches
 to another provider for a failed suggestion.
 

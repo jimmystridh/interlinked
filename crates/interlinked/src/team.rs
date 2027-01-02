@@ -280,6 +280,7 @@ impl App {
                 !c.record.draft.empty()
                     && c.record.job.is_none()
                     && c.record.accepted.is_none()
+                    && c.record.interrupted.is_none()
                     && c.record.queue.is_empty()
                     && c.error.is_none()
                     && !c.paused

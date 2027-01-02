@@ -406,6 +406,7 @@ impl App {
                 || record.job.is_some()
                 || record.start.is_some()
                 || record.active.is_some()
+                || record.interrupted.is_some()
                 || !record.queue.is_empty()
                 || !record.draft.empty()
                 || !record.stashes.is_empty()

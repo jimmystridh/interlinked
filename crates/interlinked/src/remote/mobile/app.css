@@ -459,7 +459,8 @@ aside h1 {
   font-weight: 500;
   color: var(--v2-text-text-accent);
 }
-.session .about b.waiting {
+.session .about b.waiting,
+.session .about b.interrupted {
   color: var(--v2-state-fg-warning);
 }
 .session .about b.failed {
@@ -1015,6 +1016,7 @@ pre.diff {
 #queue,
 #pending {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
 #queue:empty,

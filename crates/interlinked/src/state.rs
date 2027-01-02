@@ -806,6 +806,7 @@ impl App {
                 true
             }
             Message::FollowUp(id, result) => self.receive_suggestion(id, result),
+            Message::CardTitle(written) => self.card_title_written(written),
             Message::DeviceModel(profile, status) => {
                 if profile == self.service.profile
                     && self.followups.model == crate::followup::Model::OnDevice
@@ -836,6 +837,7 @@ impl App {
                 self.pairs.sync_activity(&mut entries);
                 let changed = self.catalog.live_mut().merge(entries);
                 self.rejoin_turns();
+                self.recover_interrupted();
                 self.link_recorded_sessions();
                 self.drain_queues();
                 self.drain_pending_renames();
@@ -868,6 +870,7 @@ impl App {
                 self.catalog.refresh_time(self.now_ms());
                 let changed = self.catalog.merge(entries);
                 self.rejoin_turns();
+                self.recover_interrupted();
                 self.link_recorded_sessions();
                 if first_load || !self.sidebar_is_busy() {
                     self.catalog.resort();
@@ -1631,17 +1634,23 @@ impl App {
     }
 
     pub fn ensure_composer(&mut self, key: &SessionKey) {
-        if self.supports(key, SessionOperation::Continue) {
-            self.composers.entry(key.clone()).or_insert_with(|| {
-                let choice = self.models.saved(key, self.pairs.active(key));
-                let record = self
-                    .work
-                    .records
-                    .get(&key.row_key())
-                    .cloned()
-                    .unwrap_or_default();
-                crate::conversation::Composer::restore(record, choice)
-            });
+        if self.composers.contains_key(key) || !self.supports(key, SessionOperation::Continue) {
+            return;
+        }
+        let choice = self.models.saved(key, self.pairs.active(key));
+        let record = self
+            .work
+            .records
+            .get(&key.row_key())
+            .cloned()
+            .unwrap_or_default();
+        let unfinished = record.unfinished();
+        self.composers.insert(
+            key.clone(),
+            crate::conversation::Composer::restore(record, choice),
+        );
+        if unfinished {
+            self.save_draft(key);
         }
     }
 

@@ -52,6 +52,8 @@ fn pane(s: &App, k: &'static Kit, second: bool) -> El {
             Some("Needs input")
         } else if c.running() {
             Some("Running")
+        } else if c.record.interrupted.is_some() {
+            Some("Interrupted")
         } else if !c.draft.text.is_empty() {
             Some("Draft")
         } else {

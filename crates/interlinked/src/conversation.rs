@@ -12,6 +12,7 @@ use crate::runner::{self, Approval, Channel, Reply, Update};
 use crate::state::App;
 use crate::workers::Message;
 use crate::workspace::Mode;
+use interlinked_host::jobs::worker_lost;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct WorkTime {
@@ -744,6 +745,7 @@ impl App {
         c.record.activity = None;
         c.record.parent_replied = false;
         c.record.accepted = None;
+        c.record.interrupted = None;
         let is_review = c.record.is_review(&draft);
         let turn_mode = if draft.plan || is_review || crate::questions::requested(&draft) {
             Mode::ReadOnly
@@ -1450,6 +1452,11 @@ impl App {
                     }
                 }
                 let review = composer.finish_review(!stopped && result.is_ok());
+                let lost = !stopped && result.as_ref().is_err_and(|e| worker_lost(e));
+                if lost && !review {
+                    composer.record.interrupt();
+                }
+                let interrupted = lost && composer.record.interrupted.is_some();
                 let active = composer
                     .record
                     .active
@@ -1463,15 +1470,7 @@ impl App {
                         composer.error=Some("The last follow-up was accepted. Check its result before sending again.".into());
                     }
                     if let Some(draft) = active {
-                        if composer.record.queue.is_empty()
-                            && composer.record.draft.empty()
-                            && composer.draft.text.is_empty()
-                        {
-                            composer.record.draft = draft;
-                            composer.reset_edit();
-                        } else {
-                            composer.record.queue.push_front(draft);
-                        }
+                        composer.hand_back(draft);
                         composer.preview = None;
                     }
                 }
@@ -1490,6 +1489,8 @@ impl App {
                 }
                 let alert = if stopped {
                     None
+                } else if interrupted {
+                    Some("Session interrupted")
                 } else if result.is_err() {
                     Some("Turn failed")
                 } else if goal_turn {
@@ -1516,9 +1517,18 @@ impl App {
                     }
                 } else if let Some(error) = result.err().filter(|_| !stopped) {
                     composer.follow_up = Default::default();
-                    composer.error = Some(error.clone());
+                    if interrupted {
+                        composer.preview = None;
+                    } else {
+                        composer.error = Some(error.clone());
+                    }
                     self.set_snooze(&key, None);
-                    self.session_toast(&key, "Couldn't continue session", Some(error), true);
+                    if interrupted {
+                        let title = self.catalog.any(&key).map(|e| e.title.clone());
+                        self.session_toast(&key, "Session interrupted", title, false);
+                    } else {
+                        self.session_toast(&key, "Couldn't continue session", Some(error), true);
+                    }
                 }
                 if let Some(title) = alert {
                     self.notify_session(&key, title);

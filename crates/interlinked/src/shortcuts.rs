@@ -19,6 +19,7 @@ pub enum Command {
     ToggleSidebar,
     Projects,
     QuickCapture,
+    CaptureAnywhere,
     BackToBoard,
     CardDrawer,
     Attention,
@@ -136,6 +137,11 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
                 command: Command::QuickCapture,
                 description: "Capture idea to board backlog",
                 keys: &[Keys::Modified('i', CMD | ALT)],
+            },
+            Binding {
+                command: Command::CaptureAnywhere,
+                description: "Capture idea (global)",
+                keys: &[Keys::Modified('i', CTRL | ALT)],
             },
             Binding {
                 command: Command::BackToBoard,
@@ -618,7 +624,7 @@ impl App {
         self.shortcuts.overrides = next;
         self.shortcuts.recording = None;
         self.shortcuts.error = None;
-        if command == Command::QuickPrompt {
+        if crate::quick::opens_panel(command) {
             self.bind_quick();
         }
     }
@@ -679,6 +685,7 @@ pub fn works_anywhere(command: Command) -> bool {
             | Command::Scratch
             | Command::QuickPrompt
             | Command::QuickCapture
+            | Command::CaptureAnywhere
             | Command::BackToBoard
             | Command::CardDrawer
             | Command::Buffer
@@ -730,7 +737,8 @@ pub fn run(s: &mut App, command: Command, tx: &mut Tx) -> bool {
             };
         }
         Command::Projects => crate::view::sidebar::open_project_menu(s, tx),
-        Command::QuickCapture => s.open_quick_capture(),
+        Command::QuickCapture => s.open_quick_capture(None),
+        Command::CaptureAnywhere => s.show_idea_panel(),
         Command::CardDrawer => return s.show_or_move_card_drawer(),
         Command::BackToBoard => {
             if s.boards.active_board.is_some() {
@@ -759,7 +767,7 @@ pub fn run(s: &mut App, command: Command, tx: &mut Tx) -> bool {
                 .live()
                 .entries()
                 .map(|e| e.key())
-                .filter(|k| s.pending_input(k).is_some())
+                .filter(|k| s.needs_input(k))
                 .collect::<Vec<_>>();
             if keys.is_empty() {
                 s.toast("No sessions need input", None, false);
@@ -809,7 +817,7 @@ pub fn run(s: &mut App, command: Command, tx: &mut Tx) -> bool {
             s.compact = !s.compact;
             s.save_view_settings();
         }
-        Command::QuickPrompt => s.show_quick(),
+        Command::QuickPrompt => s.show_quick(crate::quick::Panel::Prompt),
         Command::New
         | Command::Scratch
         | Command::Permissions

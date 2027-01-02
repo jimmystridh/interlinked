@@ -113,6 +113,25 @@ After that, cards move only when the user moves them. A Session linked to a
 card shows a card bar above its Transcript. ⌥⌘B returns to the board with that
 card selected.
 
+⌥⌘I, and the light bulb in the sidebar's Boards header, open Capture idea: a
+Board picker and one text field. ⌃⌥I opens the same as a floating panel over any
+app while Interlinked runs. Return saves to the top of the backlog. The picker
+starts on the Board in view, else the one the open Session belongs to by card or
+folder, else the last one opened. The floating panel keeps its draft when hidden
+and its Board between ideas. Without a Board, both open the Board editor.
+
+An idea is saved before any model runs. A line of up to 72 characters that stands
+alone, or is followed by an empty line, is the title. Anything else goes whole
+into the notes under a shortened first line, shown faint until the model chosen
+in Settings → Suggestions and card titles has written a title. The backlog's own
+idea field and Quick prompt's Backlog choices work the same way. The drawer's
+title field and the card's context menu can write a title from the notes at any
+time. A card renamed meanwhile keeps its name. In the drawer, undo brings the old
+title back. When the title was the whole idea, it moves to the notes. Failures
+leave the card as it was. With Off, the first line is always the title. Match
+follows the card's primary Session, then the Board's default agent, then Codex.
+The model receives up to 4,000 characters of the notes, never the images.
+
 Card details open in a drawer docked below or beside the board or the
 Session, never over it. ⌥⌘C opens the drawer, and moves it to the other edge
 when it is open. So does the button in its header. The edge and the size for
@@ -231,7 +250,7 @@ A parent reply leaves the job open. The queue, goals, completion notification
 and work timer advance only at the end of the job. A late Codex review is
 shown separately as data, keyed by child thread and turn. Claude Code delivers
 its own parent replies. Repeated journal events replace activity and preserve
-the unsent draft. An interrupted or uncertain send pauses automatic delivery.
+the unsent draft. An interrupted turn or uncertain send pauses automatic delivery.
 
 After settlement, idle workers disappear from activity. Compatible sends can
 reuse the connection for two minutes, extended to eight by recent views.
@@ -324,7 +343,7 @@ children finish. Finishing the worker cannot repeat the same suggestion.
 Existing drafts, buffers, queued work and pending requests take precedence.
 Opening history or replaying a saved job never starts a prediction.
 
-Settings → Follow-up suggestions is per Profile. Luna (the default) uses
+Settings → Suggestions and card titles is per Profile. Luna (the default) uses
 `gpt-6-luna` with low effort through ephemeral, read-only Codex exec.
 Haiku uses Claude Code in print mode with tools and Session persistence
 disabled. Both use the Mac Profile’s account even for other Harnesses
@@ -380,7 +399,25 @@ bounded and scrollable within the viewport, and their answer field and action
 buttons pinned below it. When an approval card is unfolded and visible, ⌘Y
 allows once (or submits a valid answer), ⇧⌘Y allows for the session when
 supported, ⇧⌘D declines, and Return submits from the answer input. File changes open on request. Queue delivery pauses on
-restart, failure or Stop. Interrupted sends are available for review.
+restart, failure or Stop.
+
+A turn is interrupted when its process ends without a result: the app quit or
+crashed without the background service, or the worker died. The saved job
+activity shows that the Harness took on the prompt, so it never returns to
+the queue. The Session keeps it as an interrupted turn instead, across further
+restarts. The composer asks **Resume session?** and the sidebar row, tab, pane,
+Card and Activity mark the Session as needing input. One toast covers the
+Sessions found together after a restart. **Resume** sends `resume` ahead of the queue,
+which follows when that turn succeeds. **Resume queue** does the same. A plan
+resumes in Plan mode, and a question is asked again. If the Session is busy
+elsewhere, the offer and the queue stay as they were. **Dismiss** leaves the
+queue paused. Sending another prompt withdraws the offer. Never resume
+automatically.
+
+Without that activity the Harness may not have the prompt. It returns to the
+empty composer, or to the front of the paused queue, with a request to check
+the Transcript first. So does the prompt of a turn that reported a failure.
+Interrupted reviews and goals keep their own controls.
 `workspace/drafts.json` stores these states using the same atomic update
 mechanism as settings. Pasted PNGs stay in `workspace/images/`.
 
@@ -653,7 +690,7 @@ Quit Completely asks for confirmation, turns off the login service and exits.
 Pause and Quit Completely are unavailable during active turns or approvals.
 Demo mode and individual Session workers have no menu bar item.
 
-The Activity sidebar entry lists turns, queued work, approvals and goals. A
+The Activity sidebar entry lists turns, interrupted turns, queued work, approvals and goals. A
 profile can opt into a per-user launch agent for the background service.
 The desktop and service use exclusive locks to hand the active profile and
 phone listener to one another. Local turns launched with the service enabled

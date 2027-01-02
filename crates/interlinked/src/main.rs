@@ -33,6 +33,8 @@ mod followup;
 mod goal;
 mod groups;
 mod handoff;
+mod ideas;
+mod interruption;
 mod jira;
 mod labeling;
 mod links;

@@ -54,9 +54,12 @@ crates/interlinked/src/
   state.rs      App state, Dialog, toasts, selection
   workers.rs    Background threads and the Message channel back to the UI
   boards.rs view/boards.rs   Kanban Boards, Cards and the docked card drawer
+  ideas.rs         Capturing ideas and the titles a small model writes for Cards
+  quick.rs         The floating Quick prompt and Capture idea panels (quick.m)
   catalog.rs    Sidebar ordering and grouping (Projects / Recent / Starred)
   visual.rs        Reply charts, diagrams and local image previews
   goal.rs          Session objectives and turn budgets
+  interruption.rs  Turns that ended with their process, and the offer to resume
   service.rs       Window lifetime and background preferences
   jira.rs          Jira Cloud search, issue context, comments and transitions
   native.rs        Notifications and speech via the native.m macOS bridge

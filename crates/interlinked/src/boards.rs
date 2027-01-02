@@ -17,6 +17,7 @@ use rune::{Key, KeyEvent, TextEdit, Tx};
 use uuid::Uuid;
 
 use crate::catalog::SessionKey;
+use crate::ideas::{QuickCapture, Titles};
 use crate::models::{Choice, ModelId};
 use crate::state::App;
 use crate::visual::{self, Bitmap, Picture};
@@ -128,6 +129,14 @@ impl CardInspector {
         if let Some(NotesEdit::Replace(notes)) = edit.notes {
             self.saved_notes = notes;
         }
+    }
+
+    /// Takes in a title the app wrote, as one step that Undo takes back.
+    pub fn retitle(&mut self, title: &str) {
+        if self.start_branch.text == branch_slug(&self.saved_title) {
+            self.start_branch = TextEdit::new(branch_slug(title));
+        }
+        self.title.replace_text_recorded(title);
     }
 
     /// Shows what an agent wrote, without dropping what the user is typing.
@@ -260,11 +269,6 @@ pub struct BoardEditor {
     pub confirm_delete: bool,
 }
 
-pub struct QuickCapture {
-    pub board_id: Option<String>,
-    pub text: TextEdit,
-}
-
 pub struct LinkSessionPicker {
     pub session_key: SessionKey,
     pub query: TextEdit,
@@ -315,6 +319,7 @@ pub struct Boards {
     pub drag: Option<CardDrag>,
     pub editor: Option<BoardEditor>,
     pub capture: Option<QuickCapture>,
+    pub titles: Titles,
     pub link_picker: Option<LinkSessionPicker>,
     pub thumbnails: Thumbnails,
     /// The card, or the drawer, that a file drag is over.
@@ -344,6 +349,7 @@ impl Boards {
             drag: None,
             editor: None,
             capture: None,
+            titles: Titles::default(),
             link_picker: None,
             thumbnails: Thumbnails::default(),
             drop_target: None,
@@ -487,14 +493,6 @@ pub fn branch_slug(title: &str) -> String {
         format!("board/{}", &Uuid::new_v4().simple().to_string()[..8])
     } else {
         format!("board/{slug}")
-    }
-}
-
-pub fn split_idea(raw: &str) -> (String, String) {
-    let trimmed = raw.trim();
-    match trimmed.split_once('\n') {
-        Some((first, rest)) => (first.trim().to_owned(), rest.trim().to_owned()),
-        None => (trimmed.to_owned(), String::new()),
     }
 }
 
@@ -890,6 +888,9 @@ impl App {
             let short = if status.is_empty() { "Running" } else { status };
             return CardLiveState::Running(short.to_owned());
         }
+        if self.interrupted(key) {
+            return CardLiveState::NeedsInput("Interrupted".into());
+        }
         if let Some((_, owner)) = self.owner(key) {
             return match owner.activity {
                 Activity::Waiting => CardLiveState::NeedsInput("Input needed".into()),
@@ -1070,104 +1071,6 @@ impl App {
                 self.toast("Board deleted", None, false);
             }
             Err(e) => self.toast("Couldn't delete board", Some(e.to_string()), true),
-        }
-    }
-
-    pub fn submit_backlog_quick_add(&mut self) {
-        let Some(board) = self.boards.active() else {
-            return;
-        };
-        let Some(col) = board.backlog_column() else {
-            return;
-        };
-        let board_id = board.id.clone();
-        let col_id = col.id.clone();
-        let (title, notes) = split_idea(&self.boards.quick_add.text);
-        if title.is_empty() {
-            return;
-        }
-        let now = self.now_ms();
-        match self
-            .boards
-            .store
-            .create_card(&board_id, &col_id, &title, &notes, None, true, now)
-        {
-            Ok(card) => {
-                self.boards.reload();
-                self.boards.selected_card = Some(card.id);
-                self.boards.quick_add = TextEdit::new("");
-                self.boards.quick_add.focused = true;
-            }
-            Err(e) => self.toast("Couldn't add idea", Some(e.to_string()), true),
-        }
-    }
-
-    pub fn board_quick_capture(
-        &mut self,
-        board_id: &str,
-        raw_text: &str,
-    ) -> anyhow::Result<String> {
-        let (title, notes) = split_idea(raw_text);
-        anyhow::ensure!(!title.is_empty(), "Enter an idea first.");
-        let board = self
-            .boards
-            .board(board_id)
-            .ok_or_else(|| anyhow::anyhow!("Board not found."))?;
-        let col_id = board
-            .backlog_column()
-            .ok_or_else(|| anyhow::anyhow!("Board has no columns."))?
-            .id
-            .clone();
-        let board_name = board.name.clone();
-        let card = self.boards.store.create_card(
-            board_id,
-            &col_id,
-            &title,
-            &notes,
-            None,
-            true,
-            self.now_ms(),
-        )?;
-        self.boards.reload();
-        if self.boards.active_board.as_deref() == Some(board_id) {
-            self.boards.selected_card = Some(card.id);
-        }
-        Ok(board_name)
-    }
-
-    pub fn open_quick_capture(&mut self) {
-        self.blur_composer();
-        if self.boards.list.is_empty() {
-            self.open_board_editor(None);
-            self.toast("Create a board first to capture ideas", None, false);
-            return;
-        }
-        let board_id = self
-            .boards
-            .active_board
-            .clone()
-            .or_else(|| self.boards.return_board.clone())
-            .or_else(|| self.boards.list.first().map(|b| b.id.clone()));
-        let mut text = TextEdit::new("");
-        text.focused = true;
-        self.boards.capture = Some(QuickCapture { board_id, text });
-    }
-
-    pub fn submit_quick_capture(&mut self) {
-        let Some(cap) = self.boards.capture.as_ref() else {
-            return;
-        };
-        let Some(board_id) = cap.board_id.clone() else {
-            self.toast("Choose a board first", None, true);
-            return;
-        };
-        let raw = cap.text.text.clone();
-        match self.board_quick_capture(&board_id, &raw) {
-            Ok(board_name) => {
-                self.boards.capture = None;
-                self.toast(&format!("Saved to {board_name} backlog"), None, false);
-            }
-            Err(e) => self.toast("Couldn't save idea", Some(e.to_string()), true),
         }
     }
 
@@ -2436,17 +2339,18 @@ mod tests {
         let top_card = board.cards_in_column(&backlog_id)[0].clone();
         assert_eq!(top_card.title, "Polish drag drop targets");
 
-        // Quick capture splits first line as title and remaining lines as Markdown notes.
+        // A longer idea stays whole in the notes, under a title the model writes.
         let visma_id = app.boards.list[1].id.clone();
         let saved_name = app
-            .board_quick_capture(&visma_id, "Send Q1 receipts\nInclude travel expenses")
+            .capture_idea(&visma_id, "Send Q1 receipts\nInclude travel expenses")
             .unwrap();
         assert_eq!(saved_name, "Visma administration");
+        app.drain();
         let visma = app.boards.board(&visma_id).unwrap();
         let visma_backlog = visma.backlog_column().unwrap().id.clone();
         let captured = visma.cards_in_column(&visma_backlog)[0];
-        assert_eq!(captured.title, "Send Q1 receipts");
-        assert_eq!(captured.notes, "Include travel expenses");
+        assert_eq!(captured.title, "Send Q1 receipts Include travel expenses");
+        assert_eq!(captured.notes, "Send Q1 receipts\nInclude travel expenses");
         let visma_card_id = captured.id.clone();
 
         // Pointer drag moves a card from Backlog to In Progress.

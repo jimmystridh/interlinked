@@ -79,6 +79,7 @@ pub(super) struct Row {
     pub run: Option<String>,
     pub started: Option<i64>,
     pub error: Option<String>,
+    pub interrupted: Option<String>,
     pub pending: Option<Pending>,
     /// Unsent text shared with the desktop's message box.
     pub draft: String,
@@ -252,6 +253,9 @@ pub(super) fn row(app: &App, entry: &Entry) -> Row {
         started,
         snooze: app.snoozes.until(&key),
         error: composer.and_then(|c| c.error.clone()),
+        interrupted: composer
+            .and_then(|c| c.record.interrupted.as_ref())
+            .map(Draft::display),
         pending: pending
             .or_else(|| super::continuity::pending(app, &key))
             .or_else(|| app.remote.rewinds.question(&thread_id(app, &key))),
@@ -651,6 +655,7 @@ impl Desktop {
                         info.pending = None;
                         info.notice = None;
                         info.error = None;
+                        info.interrupted = None;
                         info.external = None;
                         preview = None;
                         child
@@ -798,6 +803,14 @@ fn phone_draft(app: &App, message: &Value, model: Choice, old: Option<&Draft>) -
     Ok(draft)
 }
 
+fn resume(app: &mut App, key: &SessionKey) -> Result<()> {
+    ensure!(
+        app.resume_interrupted(key),
+        "Could not resume this session. Check the Mac."
+    );
+    Ok(())
+}
+
 pub(super) fn queue_command(
     app: &mut App,
     key: &SessionKey,
@@ -815,6 +828,7 @@ pub(super) fn queue_command(
             .context("Queued message changed")
     };
     match kind {
+        "queue.resume" if app.interrupted(key) => resume(app, key)?,
         "queue.resume" => app.composers.get_mut(key).unwrap().paused = false,
         "queued-run.cancel" => {
             let index = find(&cmd["runId"])?;
@@ -1224,6 +1238,8 @@ pub(super) fn execute(app: &mut App, cmd: &Value, hash: [u8; 32]) -> Result<Stri
         | "queued-run.start"
         | "queued-run.edit"
         | "queued-message.promote-to-steer" => queue_command(app, &key, kind, cmd)?,
+        "interrupted-run.resume" => resume(app, &key)?,
+        "interrupted-run.dismiss" => app.dismiss_interrupted(&key),
         "runtime-request.respond" if super::rewind::is_answer(cmd) => {
             super::rewind::answer(app, &key, &id, cmd)?
         }

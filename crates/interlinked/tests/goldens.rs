@@ -147,6 +147,7 @@ mod scenes_match_their_goldens {
     scene!(session_in_use, "session-in-use");
     scene!(follow_up, "follow-up");
     scene!(suggested_prompt, "suggested-prompt");
+    scene!(interrupted, "interrupted");
     scene!(worker_waiting, "worker-waiting");
     scene!(running_subagents, "running-subagents");
     scene!(worker_approval, "worker-approval");

@@ -138,10 +138,20 @@ pub fn overview(s: &App, k: &'static Kit) -> El {
         .iter()
         .filter(|(key, c)| {
             s.computers.reachable(key)
-                && (c.running() || !c.record.queue.is_empty() || c.record.goal.is_some())
+                && (c.running()
+                    || c.record.interrupted.is_some()
+                    || !c.record.queue.is_empty()
+                    || c.record.goal.is_some())
         })
         .collect::<Vec<_>>();
-    jobs.sort_by_key(|(key, c)| (c.approvals.is_empty(), !c.running(), key.row_key()));
+    jobs.sort_by_key(|(key, c)| {
+        (
+            c.approvals.is_empty(),
+            c.record.interrupted.is_none(),
+            !c.running(),
+            key.row_key(),
+        )
+    });
     body = body.child(title(k, "Sessions"));
     if jobs.is_empty() {
         return body.child(note(k, "No active turns, queues or goals."));
@@ -168,10 +178,18 @@ pub fn overview(s: &App, k: &'static Kit) -> El {
                 }
             }));
         }
+        if c.can_resume() {
+            let key = key.clone();
+            row = row.child(action(k, "Resume", move |s| {
+                s.resume_interrupted(&key);
+            }));
+        }
         let status = if let Some(a) = c.approvals.front() {
             a.prompt.notice()
         } else if c.running() {
             &c.status
+        } else if c.record.interrupted.is_some() {
+            "Interrupted"
         } else if c.paused {
             "Paused"
         } else {

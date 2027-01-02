@@ -1,5 +1,5 @@
 //! Predictions live with the composer. Only an accepted suggestion becomes a draft.
-mod generator;
+pub mod generator;
 
 use agent_history_lib::{Harness, Part, Role, Settings, Transcript};
 use serde::{Deserialize, Serialize};
@@ -44,7 +44,7 @@ impl Model {
         }
     }
 
-    fn resolve(self, harness: Harness) -> Option<Self> {
+    pub fn resolve(self, harness: Harness) -> Option<Self> {
         match (self, harness) {
             (Self::SameProvider, Harness::Codex) => Some(Self::Luna),
             (Self::SameProvider, Harness::Claude) => Some(Self::Haiku),
@@ -75,11 +75,11 @@ impl Preferences {
 
     pub fn detail(&self) -> &'static str {
         match self.model {
-            Model::Luna => "Codex Luna suggests a prompt after each reply. This uses your Mac’s Codex quota and sends recent messages, including those from remote Sessions.",
-            Model::Haiku => "Claude Haiku suggests a prompt after each reply. This uses your Mac’s Claude quota and sends recent messages, including those from remote Sessions.",
-            Model::SameProvider => "Match the Session’s provider. Recent messages go to Codex Luna or Claude Haiku using this Mac’s account. Other providers are skipped.",
-            Model::OnDevice => "Use Apple Intelligence on this Mac only. Suggestions pause when the model is unavailable.",
-            Model::Off => "Don’t generate suggested prompts.",
+            Model::Luna => "Codex Luna suggests a prompt after each reply and titles the ideas you capture. This uses your Mac’s Codex quota and sends recent messages, including those from remote Sessions, and the text of the idea.",
+            Model::Haiku => "Claude Haiku suggests a prompt after each reply and titles the ideas you capture. This uses your Mac’s Claude quota and sends recent messages, including those from remote Sessions, and the text of the idea.",
+            Model::SameProvider => "Match the Session’s provider, or the Board’s default agent when titling an idea. Recent messages and ideas go to Codex Luna or Claude Haiku using this Mac’s account. Other providers are skipped.",
+            Model::OnDevice => "Use Apple Intelligence on this Mac only. Suggestions and card titles pause when the model is unavailable.",
+            Model::Off => "Don’t suggest prompts or write card titles. The first line of an idea becomes its title.",
         }
     }
 }
@@ -208,6 +208,7 @@ impl App {
         for c in self.composers.values_mut() {
             c.follow_up = FollowUp::None;
         }
+        self.boards.titles = Default::default();
         self.followups = Preferences {
             model,
             status: None,
@@ -285,7 +286,9 @@ impl App {
         }
         let roots = self.roots.clone();
         std::thread::spawn(move || {
-            let result = generator::generate(model, &roots, &messages, cancelled);
+            let input = serde_json::json!(messages).to_string();
+            let result =
+                generator::generate(model, generator::NEXT_MESSAGE, &roots, input, cancelled);
             out.send(Message::FollowUp(id, result));
         });
     }

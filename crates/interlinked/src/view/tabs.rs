@@ -98,7 +98,7 @@ pub fn view(s: &App, k: &'static Kit) -> Option<El> {
         let close = key.clone();
         let drag = key.clone();
         let status = s.composers.get(key).and_then(|c| {
-            if !c.approvals.is_empty() {
+            if !c.approvals.is_empty() || c.record.interrupted.is_some() {
                 Some("!")
             } else if c.running() {
                 Some("●")

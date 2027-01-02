@@ -21,6 +21,12 @@ use crate::runner::{Channel, Reply, Update};
 
 const POLL: Duration = Duration::from_millis(100);
 const KEEP: Duration = Duration::from_secs(86400);
+const WORKER_LOST: &str = "The worker exited unexpectedly";
+
+/// A worker that died with its turn, as opposed to one that reported a failure.
+pub fn worker_lost(error: &str) -> bool {
+    error.contains(WORKER_LOST)
+}
 
 pub fn continuations(data: &Path) -> Vec<(Uuid, Uuid)> {
     fs::read_dir(data.join("workers-v1/continuations"))
@@ -448,7 +454,7 @@ pub fn follow(
             continue;
         }
         if unlocked {
-            bail!("The worker exited unexpectedly. Check the transcript before retrying.");
+            bail!("{WORKER_LOST}. Check the transcript before retrying.");
         }
         unlocked = match File::open(dir.join("worker"))?.try_lock() {
             Ok(()) => true,

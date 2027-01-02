@@ -99,7 +99,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("board-capture", |s| {
         s.seed_demo_boards();
-        s.open_quick_capture();
+        s.open_quick_capture(None);
     }),
     ("board-link-session", |s| {
         s.seed_demo_boards();
@@ -554,6 +554,20 @@ pub const SCENES: &[Scene] = &[
             ..Default::default()
         });
         s.panel = Some(crate::workspace::Panel::Queue);
+    }),
+    ("interrupted", |s| {
+        open(s, "Fix flaky webhook");
+        let key = s.selected.clone().unwrap();
+        let c = s.composers.get_mut(&key).unwrap();
+        c.paused = true;
+        c.record.interrupted = Some(crate::workspace::Draft {
+            text: "Run the webhook suite twice and fix whatever still fails.".into(),
+            ..Default::default()
+        });
+        c.record.queue.push_back(crate::workspace::Draft {
+            text: "Then open a pull request.".into(),
+            ..Default::default()
+        });
     }),
     ("worker-waiting", |s| worker(s, false, false)),
     ("running-subagents", |s| {

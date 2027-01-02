@@ -15,7 +15,7 @@ workspace. Disconnecting the phone leaves work and requests on the host.
 A second host or an SSH follower can observe only what the existing sharing
 and pairing grants allow. A live request belongs to one Session and job.
 Reconnecting cannot submit the original prompt again. If the machine or
-worker dies, check the native Transcript before deciding whether to resend.
+worker dies, the Session offers to resume. Check the native Transcript first.
 
 Use matching builds for the Mac, direct host and SSH helper to see child
 results and reuse idle connections. Older helpers keep their existing

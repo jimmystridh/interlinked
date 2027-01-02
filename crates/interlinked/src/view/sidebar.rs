@@ -688,11 +688,7 @@ pub fn view(s: &App, k: &'static Kit) -> El {
         .iter()
         .filter(|(key, c)| c.running() && s.computers.reachable(key))
         .count();
-    let waiting = s
-        .composers
-        .keys()
-        .filter(|key| s.pending_input(key).is_some())
-        .count();
+    let waiting = s.composers.keys().filter(|key| s.needs_input(key)).count();
     let mut activity = SidebarRow::new(if count == 0 {
         "Activity".into()
     } else {
@@ -858,6 +854,13 @@ impl InputNeeded {
         }
         if s.running(key) {
             return s.pending_input(key).map(|p| Self::request(p, false));
+        }
+        if s.interrupted(key) {
+            return Some(Self {
+                label: "Interrupted".into(),
+                short: "Resume?",
+                symbol: &icons::CIRCLE_EXCLAMATION,
+            });
         }
         if let Some(prompt) = crate::remote::continuity::pending_prompt(s, key) {
             return Some(Self::request(prompt, true));

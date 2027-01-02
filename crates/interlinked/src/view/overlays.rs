@@ -691,7 +691,7 @@ fn settings_dialog(
         &models.map(|m| m.label()),
         models.iter().position(|m| *m == s.followups.model),
     )
-    .label("Follow-up suggestions")
+    .label("Suggestions and card titles")
     .width(None)
     .help(2, "Match the Session’s provider")
     .help(3, "Use Apple Intelligence on this Mac")
@@ -787,7 +787,7 @@ fn settings_dialog(
                         .key("settings-wtm-worktrees"),
                 ),
         )
-        .child(section("Follow-up suggestions"))
+        .child(section("Suggestions and card titles"))
         .child(suggestions)
         .child(
             text(s.followups.detail())
@@ -1177,7 +1177,7 @@ pub fn toasts(s: &App, k: &'static Kit, layer: &mut Vec<El>) {
             || toast.session.as_ref().is_some_and(|key| {
                 s.composers
                     .get(key)
-                    .is_some_and(|c| !c.approvals.is_empty())
+                    .is_some_and(|c| !c.approvals.is_empty() || c.record.interrupted.is_some())
             }) {
             &icons::WARNING
         } else {

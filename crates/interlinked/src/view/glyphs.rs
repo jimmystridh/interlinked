@@ -99,3 +99,15 @@ pub static NOTES: Icon = Icon {
     view: 16.,
     body: r#"<path d="M3 4.5H13M3 8H11M3 11.5H8.5" stroke="currentColor" stroke-linecap="round"/>"#,
 };
+
+pub static IDEA: Icon = Icon {
+    name: "interlinked-idea",
+    view: 16.,
+    body: r#"<path d="M6 11.5V10.3C4.7 9.6 3.9 8.2 3.9 6.6a4.1 4.1 0 0 1 8.2 0c0 1.6-.8 3-2.1 3.7v1.2ZM6.5 13.8H9.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+pub static WRITE_TITLE: Icon = Icon {
+    name: "interlinked-write-title",
+    view: 16.,
+    body: r#"<path d="M7 3.5L8.2 7.3L12 8.5L8.2 9.7L7 13.5L5.8 9.7L2 8.5L5.8 7.3ZM12.5 2V5M11 3.5H14" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
