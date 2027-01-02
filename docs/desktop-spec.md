@@ -108,6 +108,14 @@ After that, cards move only when the user moves them. A Session linked to a
 card shows a card bar above its Transcript. ⌥⌘B returns to the board with that
 card selected.
 
+Right-click a Session in the Card drawer for the same actions as its sidebar
+row, including **Move to directory…** when supported. When a local Session
+linked to a Card opens, Interlinked checks its Working directory in the
+background. If the folder is missing, for example after worktree deletion,
+the Card bar offers **Relocate…**. The move dialog suggests the Card's folder
+or the Board's default folder. Choose another folder if needed and confirm
+the move. This keeps the Session ID and leaves Git branches and files alone.
+
 Card details open in a drawer docked below or beside the board or the
 Session, never over it. ⌥⌘C opens the drawer, and moves it to the other edge
 when it is open. So does the button in its header. The edge and the size for

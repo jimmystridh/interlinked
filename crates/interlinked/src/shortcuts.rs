@@ -1004,7 +1004,7 @@ impl App {
                 query.split_whitespace().all(|word| {
                     label.contains(word)
                         || (b.command == Command::Repath
-                            && "change working directory folder repath".contains(word))
+                            && "change working directory folder repath relocate".contains(word))
                 })
             })
             .collect::<Vec<_>>();
