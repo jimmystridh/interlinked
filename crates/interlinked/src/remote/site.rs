@@ -367,6 +367,7 @@ mod tests {
     fn browser_pairs_sends_and_recovers() {
         use super::super::tests::{fixture, pump, start};
         let mut app = fixture();
+        app.seed_demo_boards();
         let selected = app.selected.clone().unwrap();
         let plan = "1. Freeze the clock\n2. Run the tests ten times";
         let record = &mut app.composers.get_mut(&selected).unwrap().record;

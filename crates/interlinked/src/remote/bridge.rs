@@ -919,16 +919,25 @@ fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
     );
     let mode = super::preferences::permission(app, &cmd["runtimeMode"])?;
     let project = field(cmd, "projectId")?;
-    let cwd = app
-        .catalog
-        .live()
-        .entries()
-        .filter(|e| exposed(app, e))
-        .filter_map(|e| e.meta.path.as_ref())
-        .find(|path| wire::project_id(path) == project)
-        .context("Unknown project")?
-        .clone();
     let model = choice(app, &cmd["modelSelection"], None)?;
+    let owned = (project == "scratch").then(Uuid::new_v4);
+    let cwd = if let Some(uuid) = owned {
+        interlinked_host::scratch::run(
+            app.history(),
+            uuid,
+            interlinked_host::scratch::Operation::Create,
+        )?
+        .path
+    } else {
+        app.catalog
+            .live()
+            .entries()
+            .filter(|e| exposed(app, e))
+            .filter_map(|e| e.meta.path.as_ref())
+            .find(|path| wire::project_id(path) == project)
+            .context("Unknown project")?
+            .clone()
+    };
     if let Some((name, _)) = crate::computers::split(&cwd) {
         ensure!(
             app.computers
@@ -943,6 +952,15 @@ fn create(app: &mut App, id: &str, cmd: &Value) -> Result<SessionKey> {
         id: app.computers.draft_id(&cwd),
     };
     let record = Record {
+        scratch: owned.map(|uuid| crate::scratch::Session {
+            key: key.clone(),
+            cwd: cwd.clone(),
+            owned: Some(uuid),
+            last: app.now_ms(),
+            archived: None,
+            cleaned: false,
+            retained: false,
+        }),
         start: Some(Start {
             key: key.clone(),
             cwd,
@@ -1135,8 +1153,18 @@ pub(super) fn execute(app: &mut App, cmd: &Value, hash: [u8; 32]) -> Result<Stri
         return Ok(id.clone());
     }
     let kind = field(cmd, "type")?;
-    if kind == "thread.fork" {
-        let id = super::context::fork(app, cmd)?;
+    if matches!(kind, "thread.fork" | "board.capture") {
+        let id = if kind == "board.capture" {
+            let board = field(cmd, "boardId")?;
+            let idea = cmd["text"]
+                .as_str()
+                .filter(|s| s.len() <= 128 * 1024)
+                .context("Invalid idea")?;
+            app.save_idea(board, idea, false)?;
+            board.to_owned()
+        } else {
+            super::context::fork(app, cmd)?
+        };
         app.remote
             .commands
             .remember(command.to_owned(), hash, id.clone());

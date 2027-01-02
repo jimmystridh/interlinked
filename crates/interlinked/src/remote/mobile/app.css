@@ -322,6 +322,22 @@ aside h1 {
   font-weight: 640;
   letter-spacing: -0.02em;
 }
+#navigate {
+  background: none;
+  box-shadow: none;
+  padding: 0;
+  min-height: 36px;
+  font: inherit;
+  letter-spacing: inherit;
+}
+#navigate .icon {
+  transform: rotate(90deg);
+  color: var(--muted);
+}
+.card-notes {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 #connection {
   min-height: 0;
   padding: 2px 0;

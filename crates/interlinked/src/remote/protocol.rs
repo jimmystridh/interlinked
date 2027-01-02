@@ -100,6 +100,38 @@ async fn unary(client: &Client, tag: &str, payload: &Value) -> Result<Value> {
     }
     let desktop = &client.desktop;
     match tag {
+        "boards.list" => {
+            desktop
+                .request(|app| {
+                    let boards = app
+                        .boards
+                        .list
+                        .iter()
+                        .map(|b| json!({"id":b.id,"name":b.name}))
+                        .collect::<Vec<_>>();
+                    Ok(json!({"boards":boards,"suggested":app.likely_board()}))
+                })
+                .await
+        }
+        "boards.get" => {
+            let id = payload["boardId"]
+                .as_str()
+                .context("Missing Board")?
+                .to_owned();
+            desktop.request(move |app| {
+                let board = app.boards.board(&id).context("Board not found")?;
+                let columns = board.columns.iter().map(|c| json!({"id":c.id,"name":c.name})).collect::<Vec<_>>();
+                let cards = board.cards.iter().map(|card| {
+                    let threads = card.sessions.iter().filter_map(|session| {
+                        let key = crate::catalog::SessionKey { harness: session.harness, id: session.session_id.clone() };
+                        let entry = app.catalog.live().get(&key)?;
+                        super::bridge::exposed(app, entry).then(|| super::bridge::thread_id(app, &key))
+                    }).collect::<Vec<_>>();
+                    json!({"column":card.column_id,"title":card.title,"notes":card.notes,"threads":threads})
+                }).collect::<Vec<_>>();
+                Ok(json!({"columns":columns,"cards":cards}))
+            }).await
+        }
         "preview.list" => {
             let id = thread_id(payload)?;
             desktop
@@ -121,6 +153,9 @@ async fn unary(client: &Client, tag: &str, payload: &Value) -> Result<Value> {
             Ok(desktop.thread(thread_id(payload)?, None).await?["projection"].take())
         }
         DISPATCH => {
+            if payload["type"] == "board.capture" {
+                return Ok(json!({"boardId":desktop.command(payload.clone()).await?}));
+            }
             let message = if payload["type"] == "thread.create" {
                 &payload["initialMessage"]
             } else {

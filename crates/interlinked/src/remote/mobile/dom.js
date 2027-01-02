@@ -114,6 +114,8 @@ function dismiss(dialog) {
   if (index < 0) return;
   const [layer] = layers.splice(index, 1);
   layer.onclose?.();
+  const notice = dialog.querySelector("#toast");
+  if (notice) document.body.append(notice);
   dialog.close();
   dialog.remove();
 }

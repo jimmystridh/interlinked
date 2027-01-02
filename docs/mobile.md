@@ -31,6 +31,8 @@ Interlinked runs Tailscale Serve only while it needs it, and stops it on exit. K
 
 ## What you can do
 
+- Tap **Sessions ▾** at the top left to browse **Boards** by column, read Card notes and open linked Sessions available on this phone. **New Idea** adds a Card to the selected Board’s backlog. Create and configure Boards on the computer.
+- Tap **+** for a **New Session**. Choose an existing Project or **Scratch** for a fresh workspace on the paired computer. Permissions default to **Ask first**. Phones with **Change permissions** can also choose **Edit files**, **Automatic** or **Full access**.
 - **Sessions** lists everything by date or Project, with those that need you on top. Filter by status or search. Swipe right to star a Session and left to mark it unread. Tablets show the list beside the conversation.
 - **A Session** shows live replies, grouped steps with their output and diffs, and approvals and questions above the message box. Answer secret questions on the Mac. While a turn runs you can queue a follow-up, steer or stop. Resume or dismiss a turn that was interrupted by a crash or restart. Pick the model and reasoning effort below the message, attach files, or dictate where the browser supports it.
 - **Plan** makes the next messages plan first without changing files. The plan, its checklist and running agents show above the message box.

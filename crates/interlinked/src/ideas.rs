@@ -174,6 +174,15 @@ impl App {
     /// Saves an idea at the top of the Board's backlog and returns the
     /// Board's name.
     pub fn capture_idea(&mut self, board_id: &str, raw: &str) -> anyhow::Result<String> {
+        self.save_idea(board_id, raw, true)
+    }
+
+    pub(crate) fn save_idea(
+        &mut self,
+        board_id: &str,
+        raw: &str,
+        select: bool,
+    ) -> anyhow::Result<String> {
         let board = self.boards.board(board_id).context("Board not found.")?;
         let can_write_titles = self.title_model(board, None).is_some();
         let idea = Idea::read(raw, can_write_titles).context("Enter an idea first.")?;
@@ -189,7 +198,7 @@ impl App {
             self.now_ms(),
         )?;
         self.boards.reload();
-        if self.boards.active_board.as_deref() == Some(board_id) {
+        if select && self.boards.active_board.as_deref() == Some(board_id) {
             self.boards.selected_card = Some(card.id.clone());
         }
         if idea.needs_title {

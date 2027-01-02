@@ -429,6 +429,45 @@ fn the_phone_cannot_answer_private_questions_or_reply_to_the_wrong_id() {
 }
 
 #[test]
+fn phone_scratch_respects_permissions_and_retries() {
+    let mut app = fixture();
+    let selected = app.selected.clone();
+    let cmd = json!({"type":"thread.create","commandId":"create","threadId":"phone","projectId":"scratch",
+        "modelSelection":{"instanceId":"codex","model":wire::DEFAULT},"runtimeMode":"auto-accept-edits","interactionMode":"default"});
+    assert!(bridge::execute(&mut app, &cmd, [1; 32]).is_err());
+    app.remote.manage = true;
+    for _ in 0..2 {
+        bridge::execute(&mut app, &cmd, [1; 32]).unwrap();
+    }
+    let key = bridge::lookup(&app, "phone").unwrap();
+    let scratch = app.scratch_session(&key).unwrap();
+    assert!(scratch.owned.is_some());
+    assert!(std::path::Path::new(&scratch.cwd).is_dir());
+    assert!(matches!(
+        app.composers[&key].record.mode,
+        crate::workspace::Mode::Edits
+    ));
+    assert_eq!(app.selected, selected);
+}
+
+#[test]
+fn phone_captures_an_idea_once_without_selecting_it() {
+    let mut app = fixture();
+    app.seed_demo_boards();
+    let board = app.boards.list[0].id.clone();
+    app.boards.active_board = Some(board.clone());
+    let selected = app.boards.selected_card.clone();
+    let count = app.boards.list[0].cards.len();
+    let cmd =
+        json!({"type":"board.capture","commandId":"capture","boardId":board,"text":"Phone idea"});
+    for _ in 0..2 {
+        bridge::execute(&mut app, &cmd, [1; 32]).unwrap();
+    }
+    assert_eq!(app.boards.board(&board).unwrap().cards.len(), count + 1);
+    assert_eq!(app.boards.selected_card, selected);
+}
+
+#[test]
 fn phone_keeps_live_sessions_and_drafts_while_desktop_browses_the_archive() {
     use agent_history_lib::SessionScope;
     let mut app = fixture();

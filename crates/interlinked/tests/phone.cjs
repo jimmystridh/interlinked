@@ -58,6 +58,28 @@ async function run() {
     assert.match(await page.inputValue("#code"), /^\d{4} \d{4} \d{4}$/);
     await page.fill("#name", "Test phone");
     await page.click("#join button");
+    await session.first().waitFor();
+    await page.click("#new");
+    const dialog = page.locator("dialog").last();
+    await dialog.getByLabel("Project").selectOption("scratch");
+    assert.equal(await dialog.getByLabel("Permissions").inputValue(), "approval-required");
+    assert.equal(await dialog.getByLabel("Permissions").isDisabled(), true);
+    assert.deepEqual(
+      await dialog.getByLabel("Permissions").locator("option").allTextContents(),
+      ["Ask first", "Edit files", "Automatic", "Full access"],
+    );
+    await dialog.getByLabel("Close", { exact: true }).click();
+    await page.click("#navigate");
+    await dialog.getByText("New Idea", { exact: true }).click();
+    await dialog.getByLabel("Board").selectOption({ label: "Interlinked" });
+    await dialog.getByLabel("Idea", { exact: true }).fill("Phone fixture idea");
+    await dialog.getByText("Save idea").click();
+    await page.click("#navigate");
+    await dialog.getByText("Boards", { exact: true }).click();
+    await dialog.getByText("Interlinked", { exact: true }).click();
+    await dialog.getByText("Phone fixture idea").click();
+    for (let i = 0; i < 3; i++)
+      await dialog.getByLabel("Close", { exact: true }).click();
     await session.click();
     await page.waitForSelector("#feed article");
     await page.locator("#work > summary").click();

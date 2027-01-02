@@ -1235,10 +1235,122 @@ function queued(run) {
 
 const work = () => new Work(link, current, project(selected()));
 
+function navigation() {
+  const box = sheet("Navigate");
+  const open = (action) => () => {
+    box.close();
+    return action();
+  };
+  box.show(
+    el(
+      "div",
+      { class: "menu" },
+      item("new", "Sessions", null, box.close, icon("check")),
+      item("folder", "Boards", "Browse project Cards", open(() => boards())),
+      item("plus", "New Idea", "Add to a backlog", open(() => boards(true))),
+    ),
+  );
+}
+
+async function boards(capture = false) {
+  const box = sheet(capture ? "New Idea" : "Boards");
+  box.show(el("p", {}, "Loading Boards…"));
+  const { boards, suggested } = await link.call("boards.list", {});
+  if (!box.open) return;
+  if (!boards.length) {
+    box.show(el("p", {}, "Create a Board on the computer to start collecting ideas."));
+    return;
+  }
+  if (capture) return newIdea(box, boards, suggested);
+  box.show(
+    button("New Idea", () => newIdea(sheet("New Idea"), boards, suggested, box), {
+      symbol: "plus",
+    }),
+    el("div", { class: "menu" }, boards.map((board) =>
+      item("folder", board.name, null, () => showBoard(boards, board), icon("chevron")),
+    )),
+  );
+}
+
+async function showBoard(boards, board) {
+  const box = sheet(board.name);
+  const refresh = async () => {
+    const { columns, cards } = await link.call("boards.get", { boardId: board.id });
+    if (!box.open) return;
+    box.show(
+      !cards.length && el("p", {}, "No Cards yet. Add an idea to the backlog."),
+      columns.map((column) => {
+        const group = cards.filter((card) => card.column === column.id);
+        if (!group.length) return null;
+        return [
+          el("strong", {}, column.name + " · " + group.length),
+          el("div", { class: "menu" }, group.map((card) =>
+            item("file", card.title, null, () => showCard(card), icon("chevron")),
+          )),
+        ];
+      }),
+    );
+  };
+  box.actions.append(
+    iconButton("refresh", "Refresh Cards", refresh),
+    iconButton("plus", "New Idea", () =>
+      newIdea(sheet("New Idea"), boards, board.id, box, refresh)),
+  );
+  await refresh();
+}
+
+function showCard(card) {
+  const sessions = card.threads.map((id) => catalog.sessions.get(id)).filter(Boolean);
+  sheet(
+    "Card",
+    {},
+    el("strong", { class: "card-notes" }, card.title),
+    card.notes && el("div", { class: "card-notes" }, card.notes),
+    sessions.length > 0 && el("strong", {}, "Linked Sessions"),
+    sessions.map((session) =>
+      item("new", session.title, null, () => {
+        closeSheets();
+        go({ session: session.id }, !!history.state?.session);
+      }, icon("chevron")),
+    ),
+  );
+}
+
+function newIdea(box, boards, suggested, parent, refresh) {
+  const board = el("select", {}, boards.map((b) => new Option(b.name, b.id)));
+  board.value = suggested ?? boards[0].id;
+  const idea = el("textarea", { rows: 5, placeholder: "What’s the idea?", "aria-label": "Idea" });
+  let pending;
+  const save = button("Save idea", async () => {
+    if (!idea.value.trim()) throw Error("Enter an idea first.");
+    pending ??= { type: "board.capture", commandId: uuid(), boardId: board.value, text: idea.value };
+    idea.disabled = board.disabled = true;
+    try {
+      await dispatch(pending);
+    } catch (error) {
+      if (error.rejected) {
+        pending = null;
+        idea.disabled = board.disabled = false;
+      }
+      throw error;
+    }
+    box.close();
+    toast("Saved to " + board.selectedOptions[0].text);
+    if (!parent?.open) return;
+    if (refresh && board.value === suggested) await refresh();
+    else {
+      parent.close();
+      await showBoard(boards, boards.find((b) => b.id === board.value));
+    }
+  }, { class: "primary" });
+  box.show(idea, el("label", {}, "Board", board), save);
+  idea.focus();
+}
+
 function newSession() {
   const pending = key("launch", "");
   const saved = JSON.parse(localStorage[pending] || "null");
-  const folder = el("select", {});
+  const folder = el("select", {}, new Option("Scratch", "scratch"));
   for (const entry of [...catalog.projects.values()].sort((a, b) =>
     a.title.localeCompare(b.title),
   ))
@@ -1268,11 +1380,26 @@ function newSession() {
     type: "checkbox",
     checked: saved?.interactionMode === "plan",
   });
-  for (const field of [folder, model, prompt, plan]) field.disabled = !!saved;
+  const permissions = el("select", {});
+  for (const [value, title] of MODES) {
+    const option = new Option(title, value);
+    option.disabled = !access.manage && value !== "approval-required";
+    permissions.append(option);
+  }
+  permissions.value = saved?.runtimeMode ?? "approval-required";
+  const detail = el("p");
+  permissions.onchange = () => {
+    detail.textContent = MODES.find(([mode]) => mode === permissions.value)?.[2];
+  };
+  permissions.onchange();
+  for (const field of [folder, model, prompt, plan, permissions]) field.disabled = !!saved;
+  permissions.disabled = !!saved || !access.manage;
   const launch = button(
     saved ? "Retry" : "Start",
     async () => {
       if (!prompt.value.trim()) throw Error("Write the first message.");
+      if (!folder.value) throw Error("Choose a Project or Scratch.");
+      if (!saved && permissions.value === "full-access" && !(await confirmFullAccess())) return;
       const [instanceId, slug] = JSON.parse(model.value);
       const payload = saved ?? {
         type: "thread.create",
@@ -1281,7 +1408,7 @@ function newSession() {
         projectId: folder.value,
         modelSelection: { instanceId, model: slug },
         interactionMode: plan.checked ? "plan" : "default",
-        runtimeMode: "approval-required",
+        runtimeMode: permissions.value,
         initialMessage: { messageId: uuid(), text: prompt.value },
       };
       localStorage[pending] = JSON.stringify(payload);
@@ -1312,7 +1439,9 @@ function newSession() {
     el("label", {}, "Project", folder),
     el("label", {}, "Model", model),
     config.plan && el("label", { class: "pill" }, plan, "Plan first"),
-    el("p", {}, "It asks before running commands or changing files."),
+    el("label", {}, "Permissions", permissions),
+    detail,
+    !access.manage && el("small", {}, "Enable “Change permissions” for this phone on the computer to use other modes."),
     el(
       "div",
       { class: "buttons" },
@@ -1496,6 +1625,15 @@ async function fork(id) {
   toast("This is the fork");
 }
 
+function confirmFullAccess() {
+  return ask(
+    "Give full access?",
+    "This Session runs every command without asking.",
+    "Allow",
+    true,
+  );
+}
+
 function permissions(session) {
   const box = sheet("Permissions");
   box.show(
@@ -1517,12 +1655,7 @@ function permissions(session) {
             if (value === session.runtimeMode) return box.close();
             if (
               value === "full-access" &&
-              !(await ask(
-                "Give full access?",
-                "This Session runs every command without asking.",
-                "Allow",
-                true,
-              ))
+              !(await confirmFullAccess())
             )
               return;
             await command(
@@ -1672,6 +1805,7 @@ function phoneSettings() {
   );
 }
 
+$("navigate").onclick = guard(navigation);
 $("new").onclick = guard(newSession);
 $("more").onclick = guard(sessionMenu);
 $("settings").onclick = phoneSettings;
