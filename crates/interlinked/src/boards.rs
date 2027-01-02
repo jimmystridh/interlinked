@@ -4,11 +4,12 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use agent_history_lib::{
-    Activity, Board, BoardCard, BoardConfig, BoardStore, CardEdit, CardImage, CardSession,
-    ColumnKind, Harness, NotesEdit, SessionOperation, SessionScope, BOARDS_FILE,
+    Activity, AgentHistory, Board, BoardCard, BoardConfig, BoardStore, CardEdit, CardImage,
+    CardSession, ColumnKind, Harness, NotesEdit, SessionOperation, SessionScope, BOARDS_FILE,
     MAX_CARD_IMAGE_BYTES,
 };
 use interlinked_host::source::{self, trees, Request, Response};
@@ -518,6 +519,16 @@ fn pasted_images(data: &rune::ClipboardContent) -> Vec<NewImage> {
 }
 
 /// The card's text, then where the agent finds the card itself.
+/// A discarded draft keeps its worktree in use until the save reaches the disk.
+fn remove_card_worktree(
+    history: &AgentHistory,
+    drafts_saved: &mpsc::Receiver<Result<(), String>>,
+    id: Uuid,
+) -> anyhow::Result<()> {
+    drafts_saved.recv()?.map_err(anyhow::Error::msg)?;
+    trees::discard(history, id)
+}
+
 fn card_prompt(board: &Board, card: &BoardCard) -> String {
     let id = card.id.get(..8).unwrap_or(&card.id);
     let reference = format!(
@@ -1995,7 +2006,6 @@ impl App {
             .worktree_id
             .as_deref()
             .and_then(|s| Uuid::parse_str(s).ok());
-        let worktree_path = card.worktree_path.clone();
 
         // Discard unsent local drafts immediately.
         let mut archived_count = 0usize;
@@ -2030,6 +2040,7 @@ impl App {
         }
         let history = self.workers.history.clone();
         let out = self.workers.outbox();
+        let drafts_saved = self.work.checkpoint();
         std::thread::spawn(move || {
             let mut errors = Vec::new();
             for (meta, pair) in to_archive {
@@ -2037,15 +2048,9 @@ impl App {
                     errors.push(format!("{}: {e}", meta.id));
                 }
             }
-            if let (Some(wt_id), Some(wt_path)) = (worktree_id, worktree_path) {
-                if !demo {
-                    if let Err(e) = source::execute(
-                        &history,
-                        &wt_path,
-                        Request::Trees(trees::Request::Remove { id: wt_id }),
-                    ) {
-                        errors.push(format!("Worktree: {e:#}"));
-                    }
+            if let Some(id) = worktree_id.filter(|_| !demo) {
+                if let Err(e) = remove_card_worktree(&history, &drafts_saved, id) {
+                    errors.push(format!("Worktree: {e:#}"));
                 }
             }
             let result = if errors.is_empty() {
@@ -2350,6 +2355,61 @@ impl App {
 mod tests {
     use super::*;
     use crate::demo_app;
+
+    #[test]
+    fn a_discarded_draft_releases_the_worktree_of_its_card() {
+        let mut app = demo_app(false);
+        let root = app.demo.as_ref().unwrap().path().join("fresh-repo");
+        std::fs::create_dir(&root).unwrap();
+        for args in [
+            &["init", "--initial-branch=main"][..],
+            &[
+                "-c",
+                "user.name=Example",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "base",
+            ],
+        ] {
+            let output = std::process::Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+        let created = source::execute(
+            app.history(),
+            root.to_str().unwrap(),
+            Request::Trees(trees::Request::Create {
+                branch: "board/idea".into(),
+                base: String::new(),
+                cleanup: true,
+                layout: trees::Layout::default(),
+            }),
+        )
+        .unwrap();
+        let Response::Trees(trees::Response::Created(tree)) = created else {
+            panic!("{created:?}")
+        };
+        let choice = Choice::default_for(Harness::Codex);
+        let draft = app.create_local(tree.path.clone(), choice, None, None, None, "Idea".into());
+        let remove = |app: &App| {
+            let saved = app.work.checkpoint();
+            remove_card_worktree(app.history(), &saved, tree.id)
+        };
+        assert!(remove(&app).unwrap_err().to_string().contains("draft"));
+
+        app.discard_local(&draft);
+        remove(&app).unwrap();
+        assert!(!Path::new(&tree.path).exists());
+        remove(&app).unwrap();
+    }
 
     #[test]
     fn quick_add_capture_drag_and_start_flow_work_end_to_end() {

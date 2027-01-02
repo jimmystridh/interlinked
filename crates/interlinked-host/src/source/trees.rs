@@ -97,9 +97,12 @@ fn directory(history: &AgentHistory) -> PathBuf {
     history.data_dir().join("worktrees")
 }
 
+fn record(history: &AgentHistory, id: Uuid) -> PathBuf {
+    directory(history).join(format!("{id}.json"))
+}
+
 fn load(history: &AgentHistory, id: Uuid) -> Result<Tree> {
-    let folder = directory(history);
-    let meta: Tree = serde_json::from_slice(&fs::read(folder.join(format!("{id}.json")))?)?;
+    let meta: Tree = serde_json::from_slice(&fs::read(record(history, id))?)?;
     ensure!(
         meta.id == id && Path::new(&meta.path).is_absolute(),
         "Unknown worktree"
@@ -290,7 +293,7 @@ pub(super) fn execute_for(
             };
             let mut tmp = tempfile::NamedTempFile::new_in(&folder)?;
             serde_json::to_writer(&mut tmp, &tree)?;
-            let manifest = folder.join(format!("{id}.json"));
+            let manifest = record(history, id);
             tmp.persist_noclobber(&manifest)?;
             if let Err(e) = repo.git(&[
                 "worktree",
@@ -309,7 +312,7 @@ pub(super) fn execute_for(
             mark(&tree)?;
             for replaced in saved(history)? {
                 if replaced.path == tree.path && replaced.id != id {
-                    fs::remove_file(folder.join(format!("{}.json", replaced.id)))?;
+                    fs::remove_file(record(history, replaced.id))?;
                 }
             }
             Ok(Response::Created(tree))
@@ -325,6 +328,19 @@ pub(super) fn execute_for(
             Ok(Response::Removed)
         }
     }
+}
+
+/// Removes a managed worktree for a caller that has no other checkout at hand.
+/// Archiving its last Session may already have removed it.
+pub fn discard(history: &AgentHistory, id: Uuid) -> Result<()> {
+    if !record(history, id).try_exists()? {
+        return Ok(());
+    }
+    let tree = load(history, id)?;
+    if Path::new(&tree.path).try_exists()? {
+        remove(history, &tree)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn archived(history: &AgentHistory, path: &str) {
