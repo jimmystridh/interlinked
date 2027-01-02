@@ -46,6 +46,7 @@ pub enum Message {
     CodexDefault(crate::models::Choice),
     FollowUp(uuid::Uuid, Result<Option<String>, &'static str>),
     DeviceModel(u64, &'static str),
+    CardTitle(crate::ideas::WrittenTitle),
     Browser(Box<crate::browser::Event>),
     PullUpdate(Box<crate::pr_watch::Update>),
     Source(Box<crate::source::ResultEvent>),
@@ -54,6 +55,7 @@ pub enum Message {
         generation: u64,
         missing: Option<String>,
     },
+    BoardScratch(Box<crate::boards::BoardScratchCreated>),
     BoardCleanup(Box<crate::boards::WorktreeRemoved>),
     BoardsChanged,
     CardImagesAdded {

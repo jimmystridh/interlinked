@@ -1,5 +1,6 @@
 //! One source control window is pinned to one local or SSH checkout.
 use interlinked_host::protocol;
+use interlinked_host::source::trees::Layout;
 use interlinked_host::source::{self, git, pulls, review, trees, Request, Response};
 use rune::TextEdit;
 use uuid::Uuid;
@@ -72,6 +73,7 @@ pub struct Window {
     pub commits: Vec<(String, String)>,
     pub trees: Vec<trees::Tree>,
     pub cleanup: bool,
+    pub layout: Layout,
     pub repo: String,
     pub default_branch: String,
     pub pulls: Vec<pulls::Pull>,
@@ -122,6 +124,7 @@ impl Window {
             commits: Vec::new(),
             trees: Vec::new(),
             cleanup: false,
+            layout: Layout::default(),
             repo: String::new(),
             default_branch: String::new(),
             pulls: Vec::new(),
@@ -143,6 +146,14 @@ impl Window {
         );
         result.set(Field::TreeBase, "HEAD");
         result
+    }
+
+    pub fn with_layout(mut self, layout: Layout) -> Self {
+        self.layout = layout;
+        if layout == Layout::Wtm {
+            self.set(Field::TreeBase, "");
+        }
+        self
     }
 
     pub fn edit(&self, field: Field) -> &TextEdit {
@@ -437,12 +448,9 @@ impl App {
             return false;
         }
         let choice = self.choice(&key);
-        self.panel = Some(Panel::Source(Box::new(Window::new(
-            Some(key),
-            cwd,
-            choice,
-            tab,
-        ))));
+        self.panel = Some(Panel::Source(Box::new(
+            Window::new(Some(key), cwd, choice, tab).with_layout(self.worktree_layout),
+        )));
         true
     }
 
@@ -468,12 +476,9 @@ impl App {
             .default_choice(self.project_folder(&cwd))
             .filter(|c| c.id.harness == *harness)
             .unwrap_or_else(|| Choice::default_for(*harness));
-        self.panel = Some(Panel::Source(Box::new(Window::new(
-            None,
-            cwd,
-            choice,
-            Tab::Worktrees,
-        ))));
+        self.panel = Some(Panel::Source(Box::new(
+            Window::new(None, cwd, choice, Tab::Worktrees).with_layout(self.worktree_layout),
+        )));
         self.source_request(Request::Git(git::Request::Status));
     }
 
@@ -769,6 +774,24 @@ mod tests {
             matches!(next,Some(Request::Review(review::Request::Read(name))) if name=="AGENTS.md")
         );
         assert!(w.rule.is_none());
+    }
+
+    #[test]
+    fn the_wtm_setting_is_remembered_and_leaves_the_base_to_wtm() {
+        let mut s = demo();
+        s.show_source(Tab::Worktrees);
+        assert_eq!(s.source_mut().unwrap().value(Field::TreeBase), "HEAD");
+
+        s.toggle_wtm_worktrees();
+        let saved = s.settings.section(crate::state::SETTINGS_SECTION);
+        assert_eq!(
+            Layout::from_setting(saved["worktree_layout"].as_str().unwrap()),
+            Layout::Wtm
+        );
+        s.show_source(Tab::Worktrees);
+        let w = s.source_mut().unwrap();
+        assert_eq!(w.layout, Layout::Wtm);
+        assert_eq!(w.value(Field::TreeBase), "");
     }
 
     #[test]

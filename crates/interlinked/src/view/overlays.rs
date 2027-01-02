@@ -1,5 +1,6 @@
 //! The search palette, dialogs, find bar and toasts.
 
+use interlinked_host::source::trees::Layout;
 use rune::{col, row, text, Cursor, El, Key, KeyEvent, Tx};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Dialog as KitDialog, Kit, Progress,
@@ -690,7 +691,7 @@ fn settings_dialog(
         &models.map(|m| m.label()),
         models.iter().position(|m| *m == s.followups.model),
     )
-    .label("Follow-up suggestions")
+    .label("Suggestions and card titles")
     .width(None)
     .help(2, "Match the Session’s provider")
     .help(3, "Use Apple Intelligence on this Mac")
@@ -746,7 +747,47 @@ fn settings_dialog(
                 .build(k)
                 .key("manage-scratch"),
         )
-        .child(section("Follow-up suggestions"))
+        .child(section("Git worktrees"))
+        .child(
+            row()
+                .w_full()
+                .gap(16.0)
+                .center_y()
+                .justify_between()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text("Use the wtm worktree model")
+                                .font(k.ty.ui)
+                                .color(k.c.text_base),
+                        )
+                        .child(
+                            text(match s.worktree_layout {
+                                Layout::Interlinked => {
+                                    "New worktrees go in Interlinked's data folder, from the current commit."
+                                }
+                                Layout::Wtm => {
+                                    "New worktrees go in wtm's folders and start from its base branch."
+                                }
+                            })
+                            .font(k.ty.small)
+                            .color(k.c.text_faint)
+                            .wrap(),
+                        ),
+                )
+                .child(
+                    Switch::new(s.worktree_layout == Layout::Wtm)
+                        .label("Use the wtm worktree model")
+                        .hide_label()
+                        .on_toggle(App::toggle_wtm_worktrees)
+                        .build(k)
+                        .key("settings-wtm-worktrees"),
+                ),
+        )
+        .child(section("Suggestions and card titles"))
         .child(suggestions)
         .child(
             text(s.followups.detail())

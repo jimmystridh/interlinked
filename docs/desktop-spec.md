@@ -12,6 +12,11 @@ thread. Unsent inline review comments go to the composer. Publishing to
 GitHub requires a separate confirmation. Managed worktree cleanup follows
 successful archive of the full linked Session group and retains the branch.
 Restoring the group first recovers a missing managed checkout.
+New worktrees go in the data directory, or where `wtm new` would put them when
+Settings › Git worktrees is on (`desktop.worktree_layout`: `interlinked` or
+`wtm`). The choice travels with the request and the host reads wtm's
+configuration on its own computer. See
+[the wtm model](source-control.md#use-the-wtm-worktree-model).
 
 ## Scope
 
@@ -50,7 +55,7 @@ when the new directory is absent. Profiles retain their paired phones. The Jira 
 - Startup uses a private, disposable `catalog-v1.json` in the profile data directory. It stores local Claude Code and Droid file metadata, plus JSONL sidebar previews with at most 120 characters of title or first prompt and the activity time. The desktop app and background service rediscover files and check their size and modification time before reuse. A missing or unreadable cache triggers a fresh scan. Search reuses the first live listing and adds the archive separately.
 - A slow Git lookup cannot block the session list or search. Live and archived Sessions share four background workers that check each Working directory once. The catalog waits up to 40 ms total for new lookups. Until the repository is known, the sidebar groups a Session by its recorded Working directory. A late result updates the grouping on refresh without reopening the Session.
 - To diagnose startup, launch with `INTERLINKED_TRACE_STARTUP=1`. The app reports the first window, catalog, transcript and content row to stderr. The trace includes counts and omits paths, titles and message text.
-- Settings window (⌘,): Harness commands, terminal, theme (system/light/dark), search-tool-output default, index status + rebuild, Semantic search (turn on, rebuild, remove).
+- Settings window (⌘,): Harness commands, terminal, theme (system/light/dark), search-tool-output default, the wtm worktree model, index status + rebuild, Semantic search (turn on, rebuild, remove).
 
 ## Window layout
 
@@ -115,6 +120,25 @@ background. If the folder is missing, for example after worktree deletion,
 the Card bar offers **Relocate…**. The move dialog suggests the Card's folder
 or the Board's default folder. Choose another folder if needed and confirm
 the move. This keeps the Session ID and leaves Git branches and files alone.
+
+⌥⌘I, and the light bulb in the sidebar's Boards header, open Capture idea: a
+Board picker and one text field. ⌃⌥I opens the same as a floating panel over any
+app while Interlinked runs. Return saves to the top of the backlog. The picker
+starts on the Board in view, else the one the open Session belongs to by card or
+folder, else the last one opened. The floating panel keeps its draft when hidden
+and its Board between ideas. Without a Board, both open the Board editor.
+
+An idea is saved before any model runs. A line of up to 72 characters that stands
+alone, or is followed by an empty line, is the title. Anything else goes whole
+into the notes under a shortened first line, shown faint until the model chosen
+in Settings → Suggestions and card titles has written a title. The backlog's own
+idea field and Quick prompt's Backlog choices work the same way. The drawer's
+title field and the card's context menu can write a title from the notes at any
+time. A card renamed meanwhile keeps its name. In the drawer, undo brings the old
+title back. When the title was the whole idea, it moves to the notes. Failures
+leave the card as it was. With Off, the first line is always the title. Match
+follows the card's primary Session, then the Board's default agent, then Codex.
+The model receives up to 4,000 characters of the notes, never the images.
 
 Card details open in a drawer docked below or beside the board or the
 Session, never over it. ⌥⌘C opens the drawer, and moves it to the other edge
@@ -327,7 +351,7 @@ children finish. Finishing the worker cannot repeat the same suggestion.
 Existing drafts, buffers, queued work and pending requests take precedence.
 Opening history or replaying a saved job never starts a prediction.
 
-Settings → Follow-up suggestions is per Profile. Luna (the default) uses
+Settings → Suggestions and card titles is per Profile. Luna (the default) uses
 `gpt-6-luna` with low effort through ephemeral, read-only Codex exec.
 Haiku uses Claude Code in print mode with tools and Session persistence
 disabled. Both use the Mac Profile’s account even for other Harnesses

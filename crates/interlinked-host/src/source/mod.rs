@@ -4,6 +4,7 @@ pub mod mobile;
 pub mod pulls;
 pub mod review;
 pub mod trees;
+mod wtm;
 
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};

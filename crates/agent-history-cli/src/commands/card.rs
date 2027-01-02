@@ -594,6 +594,7 @@ mod tests {
                     name: name.to_string(),
                     folders: Vec::new(),
                     default_folder: None,
+                    default_computer: None,
                     default_worktree: false,
                     default_harness: None,
                     default_model: None,

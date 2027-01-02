@@ -41,6 +41,7 @@ extern void interlinked_browser_event(uint64_t, const char *, NSString *);
 @property NSTextView *input;
 @property NSPopUpButton *model, *effort, *project;
 @property NSTextField *hint;
+@property BOOL ideas;
 @property NSButton *send;
 @property NSArray *rows;
 @property NSString *path;
@@ -49,11 +50,13 @@ extern void interlinked_browser_event(uint64_t, const char *, NSString *);
 @property BOOL pending;
 @end
 
-static QuickPrompt *prompt;
-static EventHotKeyRef registeredKey;
+// The values match Panel in quick.rs.
+enum { PromptPanel, IdeaPanel, PanelCount };
+static QuickPrompt *panels[PanelCount];
+static EventHotKeyRef registeredKeys[PanelCount];
+static UInt32 registrations[PanelCount];
 static EventHandlerRef installed;
-static UInt32 registration;
-static NSString *const hint = @"Return to send    ⇧ Return for a new line    Esc to hide";
+static uint64_t generations;
 
 @implementation QuickPrompt
 - (NSPopUpButton *)picker:(NSString *)name width:(CGFloat)width action:(SEL)action {
@@ -67,16 +70,21 @@ static NSString *const hint = @"Return to send    ⇧ Return for a new line    E
     [button.widthAnchor constraintEqualToConstant:width].active = YES;
     return button;
 }
-- (instancetype)init {
+- (NSString *)defaultHint {
+    return self.ideas ? @"Return to save    ⇧ Return for a new line    Esc to hide"
+                      : @"Return to send    ⇧ Return for a new line    Esc to hide";
+}
+- (instancetype)initForIdeas:(BOOL)ideas {
     if (!(self = [super init]))
         return nil;
+    _ideas = ideas;
     _panel = [[QuickPanel alloc]
         initWithContentRect:NSMakeRect(0, 0, 622, 196)
                   styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskFullSizeContentView |
                             NSWindowStyleMaskNonactivatingPanel
                     backing:NSBackingStoreBuffered
                       defer:NO];
-    _panel.title = @"Interlinked Quick Prompt";
+    _panel.title = ideas ? @"Interlinked Capture Idea" : @"Interlinked Quick Prompt";
     _panel.titleVisibility = NSWindowTitleHidden;
     _panel.titlebarAppearsTransparent = YES;
     _panel.movableByWindowBackground = YES;
@@ -89,9 +97,9 @@ static NSString *const hint = @"Return to send    ⇧ Return for a new line    E
     surface.material = NSVisualEffectMaterialHUDWindow;
     surface.state = NSVisualEffectStateActive;
     _panel.contentView = surface;
-    NSTextField *name = [NSTextField labelWithString:@"Interlinked"];
+    NSTextField *name = [NSTextField labelWithString:ideas ? @"Capture idea" : @"Interlinked"];
     name.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
-    _hint = [NSTextField labelWithString:hint];
+    _hint = [NSTextField labelWithString:self.defaultHint];
     _hint.font = [NSFont systemFontOfSize:11];
     _hint.textColor = NSColor.secondaryLabelColor;
     _hint.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -115,18 +123,25 @@ static NSString *const hint = @"Return to send    ⇧ Return for a new line    E
     _input.autoresizingMask = NSViewWidthSizable;
     _input.verticallyResizable = YES;
     _input.delegate = self;
-    _input.accessibilityLabel = @"Prompt";
+    _input.accessibilityLabel = ideas ? @"Idea" : @"Prompt";
     scroll.documentView = _input;
     [scroll.widthAnchor constraintEqualToConstant:582].active = YES;
     [scroll.heightAnchor constraintEqualToConstant:86].active = YES;
-    _model = [self picker:@"Model" width:224 action:@selector(changeModel:)];
-    _effort = [self picker:@"Reasoning effort" width:119 action:@selector(refocus:)];
-    _project = [self picker:@"Project directory" width:160 action:@selector(changeProject:)];
-    _send = [NSButton buttonWithTitle:@"Send" target:self action:@selector(submit:)];
+    if (ideas) {
+        _project = [self picker:@"Board" width:300 action:@selector(changeIdeaBoard:)];
+    } else {
+        _model = [self picker:@"Model" width:224 action:@selector(changeModel:)];
+        _effort = [self picker:@"Reasoning effort" width:119 action:@selector(refocus:)];
+        _project = [self picker:@"Project directory" width:160 action:@selector(changeProject:)];
+    }
+    _send = [NSButton buttonWithTitle:ideas ? @"Save idea" : @"Send" target:self action:@selector(submit:)];
     _send.bezelStyle = NSBezelStyleRounded;
     _send.bezelColor = NSColor.controlAccentColor;
-    NSStackView *controls = [NSStackView stackViewWithViews:@[ _model, _effort, _project, _send ]];
+    NSStackView *controls =
+        [NSStackView stackViewWithViews:ideas ? @[ _project, _send ] : @[ _model, _effort, _project, _send ]];
     controls.spacing = 5;
+    if (ideas)
+        controls.distribution = NSStackViewDistributionEqualSpacing;
     NSStackView *stack = [NSStackView stackViewWithViews:@[ header, scroll, controls ]];
     stack.orientation = NSUserInterfaceLayoutOrientationVertical;
     stack.alignment = NSLayoutAttributeLeading;
@@ -159,11 +174,33 @@ static NSString *const hint = @"Return to send    ⇧ Return for a new line    E
     [self.panel setFrameOrigin:NSMakePoint(NSMidX(area) - 311, NSMinY(area) + 0.62 * area.size.height - 98)];
     [self.panel makeKeyAndOrderFront:nil];
     [self refocus:nil];
-    if (!self.input.string.length || !self.rows.count) {
-        self.generation++;
+    if (self.ideas) {
+        self.generation = ++generations;
+        self.send.enabled = self.boardId != nil;
+        interlinked_browser_event(self.generation, "quick-idea", nil);
+    } else if (!self.input.string.length || !self.rows.count) {
+        self.generation = ++generations;
         self.send.enabled = NO;
         interlinked_browser_event(self.generation, "quick-open", self.path);
     }
+}
+- (void)changeIdeaBoard:(id)sender {
+    self.boardId = self.project.selectedItem.representedObject;
+    [self refocus:nil];
+}
+- (void)configureIdeaBoards:(NSDictionary *)options {
+    [self.project removeAllItems];
+    for (NSDictionary *board in options[@"boards"]) {
+        NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:board[@"name"] action:nil keyEquivalent:@""];
+        item.representedObject = board[@"id"];
+        [self.project.menu addItem:item];
+    }
+    NSInteger chosen = self.boardId ? [self.project indexOfItemWithRepresentedObject:self.boardId] : -1;
+    if (chosen < 0)
+        chosen = [self.project indexOfItemWithRepresentedObject:options[@"board"]];
+    [self.project selectItemAtIndex:MAX(chosen, 0)];
+    self.boardId = self.project.selectedItem.representedObject;
+    self.send.enabled = self.boardId != nil;
 }
 - (void)changeModel:(id)sender {
     [self.effort removeAllItems];
@@ -330,24 +367,33 @@ static NSString *const hint = @"Return to send    ⇧ Return for a new line    E
 }
 @end
 
-void interlinked_quick_show(void) {
-    if (!prompt)
-        prompt = [QuickPrompt new];
-    [prompt toggle];
+void interlinked_quick_show(uint8_t panel) {
+    if (!panels[panel])
+        panels[panel] = [[QuickPrompt alloc] initForIdeas:panel == IdeaPanel];
+    [panels[panel] toggle];
 }
 
 static OSStatus pressed(__unused EventHandlerCallRef handler, EventRef event, __unused void *context) {
     EventHotKeyID key;
     if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL, sizeof(key), NULL, &key) !=
             noErr ||
-        key.signature != 'ILQP' || key.id != registration)
+        key.signature != 'ILQP')
         return eventNotHandledErr;
-    interlinked_quick_show();
-    return noErr;
+    for (uint8_t panel = 0; panel < PanelCount; panel++) {
+        if (key.id == registrations[panel]) {
+            interlinked_quick_show(panel);
+            return noErr;
+        }
+    }
+    return eventNotHandledErr;
 }
 
 void interlinked_quick_update(uint64_t token, const char *json) {
-    if (!prompt || prompt.generation != token)
+    QuickPrompt *prompt = nil;
+    for (uint8_t panel = 0; panel < PanelCount; panel++)
+        if (panels[panel].generation == token)
+            prompt = panels[panel];
+    if (!prompt)
         return;
     NSDictionary *data =
         [NSJSONSerialization JSONObjectWithData:[@(json) dataUsingEncoding:NSUTF8StringEncoding]
@@ -358,35 +404,45 @@ void interlinked_quick_update(uint64_t token, const char *json) {
             [prompt configure:data];
         return;
     }
+    if (data[@"boards"]) {
+        if (!prompt.pending)
+            [prompt configureIdeaBoards:data];
+        return;
+    }
     prompt.pending = NO;
     prompt.send.enabled = prompt.input.editable = prompt.model.enabled = prompt.project.enabled = YES;
     prompt.effort.enabled = prompt.effort.numberOfItems > 1;
-    prompt.hint.stringValue = data[@"error"] ?: hint;
+    prompt.hint.stringValue = data[@"error"] ?: prompt.defaultHint;
     if (data[@"error"]) {
         [prompt refocus:nil];
         return;
     }
     prompt.input.string = @"";
     [prompt.input.undoManager removeAllActions];
-    [prompt choosePath:nil];
-    [prompt.model selectItemAtIndex:0];
-    [prompt changeModel:nil];
+    if (!prompt.ideas) {
+        [prompt choosePath:nil];
+        [prompt.model selectItemAtIndex:0];
+        [prompt changeModel:nil];
+    }
     [prompt.panel orderOut:nil];
     if (![data[@"silent"] boolValue])
         [NSApp activateIgnoringOtherApps:YES];
 }
 
-bool interlinked_quick_bind(uint8_t letter, uint8_t bits, uint64_t profile) {
+bool interlinked_quick_bind(uint8_t panel, uint8_t letter, uint8_t bits, uint64_t profile) {
     static uint64_t current;
+    static UInt32 registration;
     if (current != profile) {
-        [prompt.panel orderOut:nil];
-        prompt = nil;
+        for (uint8_t i = 0; i < PanelCount; i++) {
+            [panels[i].panel orderOut:nil];
+            panels[i] = nil;
+        }
         current = profile;
     }
-    ++registration;
-    if (registeredKey) {
-        UnregisterEventHotKey(registeredKey);
-        registeredKey = NULL;
+    registrations[panel] = ++registration;
+    if (registeredKeys[panel]) {
+        UnregisterEventHotKey(registeredKeys[panel]);
+        registeredKeys[panel] = NULL;
     }
     if (!bits)
         return YES;
@@ -404,7 +460,7 @@ bool interlinked_quick_bind(uint8_t letter, uint8_t bits, uint64_t profile) {
         return NO;
     UInt32 mods = (bits & 1 ? cmdKey : 0) | (bits & 2 ? controlKey : 0) | (bits & 4 ? optionKey : 0) |
                   (bits & 8 ? shiftKey : 0);
-    EventHotKeyID key = {'ILQP', registration};
+    EventHotKeyID key = {'ILQP', registrations[panel]};
     return RegisterEventHotKey(codes[pos - names], mods, key, GetApplicationEventTarget(), 0,
-                               &registeredKey) == noErr;
+                               &registeredKeys[panel]) == noErr;
 }
