@@ -193,15 +193,6 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     let command = s.shortcuts.command_for(event);
-    if command == Some(shortcuts::Command::Steer)
-        && !s
-            .selected
-            .as_ref()
-            .and_then(|k| s.composers.get(k))
-            .is_some_and(|c| c.draft.focused)
-    {
-        return false;
-    }
     if s.project_picker.is_some() {
         if event.key == Key::Escape {
             s.project_picker = None;
@@ -237,14 +228,23 @@ fn on_key(s: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
-    if event.key == Key::Escape
-        && s.dialog.is_none()
+    if s.dialog.is_none()
         && s.palette.is_none()
         && s.label_picker.is_none()
         && !terminal_focused(tx)
-        && s.handle_board_key(event, tx)
+        && ((event.key == Key::Escape && s.handle_board_key(event, tx))
+            || (!tx.text_focused() && s.close_card_on_cmd_return(event)))
     {
         return true;
+    }
+    if command == Some(shortcuts::Command::Steer)
+        && !s
+            .selected
+            .as_ref()
+            .and_then(|k| s.composers.get(k))
+            .is_some_and(|c| c.draft.focused)
+    {
+        return false;
     }
     if s.dialog.is_none() && s.palette.is_none() && s.label_picker.is_none() && s.tabs.len() > 1 {
         if let Some(i) = shortcuts::tab_number(event).filter(|i| *i < s.tabs.len()) {

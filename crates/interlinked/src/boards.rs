@@ -12,7 +12,7 @@ use agent_history_lib::{
     MAX_CARD_IMAGE_BYTES,
 };
 use interlinked_host::source::{self, trees, Request, Response};
-use rune::{Key, KeyEvent, TextEdit, Tx};
+use rune::{Key, KeyEvent, Mods, TextEdit, Tx};
 use uuid::Uuid;
 
 use crate::catalog::SessionKey;
@@ -169,6 +169,14 @@ fn set_text(edit: &mut TextEdit, text: String) {
     };
     (edit.anchor, edit.focus) = (within(edit.anchor), within(edit.focus));
     edit.text = text;
+}
+
+pub fn is_cmd_return(event: &KeyEvent) -> bool {
+    let cmd = Mods {
+        cmd: true,
+        ..Default::default()
+    };
+    event.key == Key::Enter && event.mods == cmd
 }
 
 pub enum NewImage {
@@ -1249,6 +1257,14 @@ impl App {
     pub fn close_card_inspector(&mut self) {
         self.save_inspector_edits();
         self.boards.inspector = None;
+    }
+
+    pub fn close_card_on_cmd_return(&mut self, event: &KeyEvent) -> bool {
+        let closes = is_cmd_return(event) && self.boards.inspector.is_some();
+        if closes {
+            self.close_card_inspector();
+        }
+        closes
     }
 
     pub fn toggle_inspector_layout(&mut self) {
@@ -2744,6 +2760,61 @@ mod tests {
         let saved = app.boards.find_card(&card.id).unwrap().1.notes.clone();
         assert!(saved.starts_with("Mine first.") && saved.ends_with("Second finding"));
         assert_eq!(notes(&app), saved);
+    }
+
+    #[test]
+    fn cmd_return_closes_the_card_from_its_fields_and_from_the_board() {
+        let mut rt = rune::App::new(crate::spec(|| {
+            let mut app = demo_app(false);
+            app.seed_demo_boards();
+            app.open_board(app.boards.list[0].id.clone());
+            app
+        }))
+        .headless_runtime(WINDOW, rune::Env::new(true, 1.));
+        let focus_fields: [fn(&mut CardInspector); 3] = [
+            |_| {},
+            |card| card.title.focused = true,
+            |card| card.notes.focused = true,
+        ];
+        for focus in focus_fields {
+            rt.update(|s, _| {
+                s.show_or_move_card_drawer();
+                focus(s.boards.inspector.as_mut().unwrap());
+            });
+            rt.frame(1. / 60.);
+            rt.key(cmd_return());
+            rt.frame(1. / 60.);
+            assert!(rt.state.boards.inspector.is_none());
+            assert!(rt.state.boards.active_board.is_some());
+        }
+    }
+
+    #[test]
+    fn cmd_return_in_the_composer_leaves_the_card_beside_it_open() {
+        let mut rt = rune::App::new(crate::spec(|| {
+            let mut app = demo_app(false);
+            app.seed_demo_boards();
+            let (key, card_id) = linked_session(&app);
+            app.select(key.clone());
+            app.open_card_inspector(&card_id, false);
+            app.focus_prompt(&key);
+            app
+        }))
+        .headless_runtime(WINDOW, rune::Env::new(true, 1.));
+        rt.frame(1. / 60.);
+        rt.key(cmd_return());
+        rt.frame(1. / 60.);
+        assert!(rt.state.boards.inspector.is_some());
+    }
+
+    fn cmd_return() -> KeyEvent {
+        KeyEvent {
+            key: Key::Enter,
+            mods: Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        }
     }
 
     #[test]

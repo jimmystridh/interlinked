@@ -119,7 +119,9 @@ An idea is saved before any model runs. A line of up to 72 characters that stand
 alone, or is followed by an empty line, is the title. Anything else goes whole
 into the notes under a shortened first line, shown faint until the model chosen
 in Settings → Suggestions and card titles has written a title. The backlog's own
-idea field and Quick prompt's Backlog choices work the same way. The drawer's
+idea field and Quick prompt's Backlog choices work the same way. In the
+backlog's field, Return adds the idea and opens its card with the caret in the
+notes; ⌘Return adds it and stays in the field for the next one. The drawer's
 title field and the card's context menu can write a title from the notes at any
 time. A card renamed meanwhile keeps its name. In the drawer, undo brings the old
 title back. When the title was the whole idea, it moves to the notes. Failures
@@ -133,8 +135,10 @@ when it is open. So does the button in its header. The edge and the size for
 each edge are remembered. The drawer leaves at least 40% of the window height,
 or 55% of its width, to the rest. Selecting another card, or a Session linked to
 another card, updates the open drawer. Selecting a Session without a card closes
-it. Edits save when typing pauses. Esc closes the drawer after any dialog in
-front of it, and goes to the shell when the terminal has focus.
+it. Edits save when typing pauses. Return adds a line in the notes. Esc closes
+the drawer after any dialog in front of it, and goes to the shell when the
+terminal has focus. ⌘Return closes it from any of its fields, or when no text
+field has focus. In the composer, ⌘Return still steers.
 
 A card can hold PNG, JPEG, GIF and WebP images of up to 20 MB each, stored as
 copies in `card-images/` beside `boards.sqlite`. Paste one in the drawer's title

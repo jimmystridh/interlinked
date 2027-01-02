@@ -14,8 +14,8 @@ use rune_kit::{
 use rune_theme_opencode::icons;
 
 use crate::boards::{
-    branch_slug, is_git_repo, session_key, CardInspector, CardLiveState, InspectorLayout,
-    COLUMN_GAP, COLUMN_WIDTH, IMAGE_EXTENSIONS,
+    branch_slug, is_cmd_return, is_git_repo, session_key, CardInspector, CardLiveState,
+    InspectorLayout, COLUMN_GAP, COLUMN_WIDTH, IMAGE_EXTENSIONS,
 };
 use crate::models::PROVIDERS;
 use crate::shortcuts::{with_hint, Command};
@@ -758,7 +758,14 @@ fn column_view(
                     .placeholder("+ Add idea…")
                     .width(None)
                     .on_edit_opt(|s: &mut App| Some(&mut s.boards.quick_add))
-                    .on_submit(|s: &mut App, _| s.submit_backlog_quick_add())
+                    .on_key(|s: &mut App, event, _| {
+                        let adds_another = is_cmd_return(event);
+                        if adds_another {
+                            s.submit_backlog_quick_add();
+                        }
+                        adds_another
+                    })
+                    .on_submit(|s: &mut App, _| s.submit_backlog_quick_add_and_open())
                     .build(k)
                     .grow(1.)
                     .key("backlog-quick-add"),
@@ -1656,7 +1663,7 @@ fn card_drawer(
     let close = IconButton::new(&icons::CLOSE_SMALL)
         .variant(IconButtonVariant::GhostMuted)
         .label("Close card")
-        .help("Close card (Esc)")
+        .help("Close card (⌘↩ or Esc)")
         .on_press(App::close_card_inspector)
         .build(k)
         .key("close-inspector");
@@ -1738,6 +1745,7 @@ fn card_drawer(
                     TextArea::new(&insp.notes)
                         .placeholder("Capture ideas, context, acceptance criteria…")
                         .rows(notes_rows(layout, size, !card.images.is_empty()))
+                        .return_inserts_newline(true)
                         .on_edit_opt(|s: &mut App| {
                             s.boards.inspector.as_mut().map(|i| &mut i.notes)
                         })
@@ -1857,6 +1865,7 @@ fn card_drawer(
     };
     let drawer = col()
         .key("card-drawer")
+        .on_key_preview(|s: &mut App, event, _| s.close_card_on_cmd_return(event))
         .min_h(0.)
         .fill(if is_image_drop_target(s, &card.id) {
             k.c.surface_raised_hover

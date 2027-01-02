@@ -347,20 +347,37 @@ impl App {
         }
     }
 
-    pub fn submit_backlog_quick_add(&mut self) {
+    /// Adds the idea and leaves the field ready for the next one. False when
+    /// nothing was added.
+    pub fn submit_backlog_quick_add(&mut self) -> bool {
         let Some(board_id) = self.boards.active_board.clone() else {
-            return;
+            return false;
         };
         let raw = self.boards.quick_add.text.clone();
         if raw.trim().is_empty() {
+            return false;
+        }
+        if let Err(e) = self.capture_idea(&board_id, &raw) {
+            self.toast("Couldn't add idea", Some(e.to_string()), true);
+            return false;
+        }
+        self.boards.quick_add = TextEdit::new("");
+        self.boards.quick_add.focused = true;
+        true
+    }
+
+    /// Adds the idea and opens its card, ready for notes.
+    pub fn submit_backlog_quick_add_and_open(&mut self) {
+        if !self.submit_backlog_quick_add() {
             return;
         }
-        match self.capture_idea(&board_id, &raw) {
-            Ok(_) => {
-                self.boards.quick_add = TextEdit::new("");
-                self.boards.quick_add.focused = true;
-            }
-            Err(e) => self.toast("Couldn't add idea", Some(e.to_string()), true),
+        let Some(card_id) = self.boards.selected_card.clone() else {
+            return;
+        };
+        self.open_card_inspector(&card_id, false);
+        if let Some(inspector) = self.boards.inspector.as_mut() {
+            self.boards.quick_add.focused = false;
+            inspector.notes.focused = true;
         }
     }
 }
@@ -614,5 +631,48 @@ mod tests {
         press(Key::Enter, false);
         assert!(rt.state.boards.capture.is_none());
         assert_eq!(newest_card(&rt.state, &board_id).notes, "First\nSecond");
+    }
+
+    #[test]
+    fn return_opens_the_new_card_for_notes_and_cmd_return_adds_another() {
+        let mut rt = rune::App::new(crate::spec(|| {
+            let mut app = board_app();
+            app.open_board(app.boards.list[0].id.clone());
+            app.boards.quick_add.focused = true;
+            app
+        }))
+        .headless_runtime((1280., 820.), rune::Env::new(true, 1.));
+        rt.frame(1. / 60.);
+        let board_id = rt.state.boards.list[0].id.clone();
+        let mut press = |key, cmd| {
+            let mods = Mods {
+                cmd,
+                ..Default::default()
+            };
+            rt.key(KeyEvent { key, mods });
+            rt.frame(1. / 60.);
+            let newest = newest_card(&rt.state, &board_id);
+            (newest, rt.state.boards.inspector.is_some())
+        };
+        let typed = |text: &str| Key::Text(text.into());
+
+        press(typed("First idea"), false);
+        let (first, open) = press(Key::Enter, true);
+        assert_eq!((first.title.as_str(), open), ("First idea", false));
+
+        press(typed("Second idea"), false);
+        let (second, open) = press(Key::Enter, false);
+        assert_eq!((second.title.as_str(), open), ("Second idea", true));
+
+        press(typed("Line one"), false);
+        press(Key::Enter, false);
+        press(typed("Line two"), false);
+        let (second, open) = press(Key::Enter, true);
+        assert_eq!((second.notes.as_str(), open), ("Line one\nLine two", false));
+
+        press(typed("n"), false);
+        press(typed("Third idea"), false);
+        let (third, open) = press(Key::Enter, true);
+        assert_eq!((third.title.as_str(), open), ("Third idea", false));
     }
 }

@@ -88,6 +88,11 @@ backlog. Inside Interlinked, **⌥⌘I** or the light bulb beside **Boards** ope
 the same thing as a dialog. **Shift–Return** inserts a line break. Change or
 disable **Capture idea (global)** in Keyboard shortcuts.
 
+On a Board, press **n** and type in the backlog’s idea field. **Return** adds
+the idea and opens its card with the cursor in the notes. **⌘Return** adds it
+and keeps the field ready for the next one. In the open card, **Return** in the
+notes starts a new line and **⌘Return** closes the card.
+
 You don’t need to write a title. A single short line becomes the title. So does
 a short first line followed by an empty line. Anything longer is kept whole in
 the card’s notes, and a small model writes the title a few seconds later. To
